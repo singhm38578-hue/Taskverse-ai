@@ -1,0 +1,519 @@
+import React, { useState } from 'react';
+import {
+  BrainCircuit,
+  Check,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+  ArrowRight,
+  Loader2,
+  AlertTriangle,
+} from 'lucide-react';
+import {
+  AIAgent,
+  AgentOutput,
+  ExecutionMode,
+  PageRoute,
+  PlanTaskDraft,
+  ProviderHealthInfo,
+  TaskItem,
+  WorkPlan,
+} from '../types';
+import {
+  MetaLine,
+  NoticeStrip,
+  PageHeader,
+  cardClass,
+  formatShortDate,
+  inputClass,
+  primaryButtonClass,
+  secondaryButtonClass,
+} from '../components/ui';
+
+const EXAMPLES = [
+  'Research 10 competitors, compare their pricing and prepare a business report.',
+  'Design a 30-day launch marketing campaign for a new B2B productivity app.',
+  'Plan a customer support playbook to reduce ticket response times.',
+  'Draft technical architecture and QA test checklist for an invoicing API.',
+];
+
+export function AIManagerPage({
+  agents,
+  tasks,
+  plans,
+  outputs,
+  providerStatus,
+  defaultMode,
+  onGeneratePlan,
+  onCancelPlan,
+  onApprovePlan,
+  onRunTask,
+  onRunSequence,
+  onGrantApproval,
+  onSelectTask,
+  onNavigate,
+}: {
+  agents: AIAgent[];
+  tasks: TaskItem[];
+  plans: WorkPlan[];
+  outputs: AgentOutput[];
+  providerStatus: ProviderHealthInfo | null;
+  defaultMode: ExecutionMode;
+  onGeneratePlan: (objective: string, mode: ExecutionMode) => Promise<WorkPlan | null>;
+  onCancelPlan?: () => void;
+  onApprovePlan: (planId: string) => void;
+  onRunTask: (taskId: string, mode: ExecutionMode) => Promise<boolean>;
+  onRunSequence: (planId: string, mode: ExecutionMode) => Promise<void>;
+  onGrantApproval: (taskId: string) => void;
+  onSelectTask: (taskId: string) => void;
+  onNavigate: (route: PageRoute) => void;
+}) {
+  const [objective, setObjective] = useState(EXAMPLES[0]);
+  const [mode, setMode] = useState<ExecutionMode>(
+    providerStatus?.configured ? defaultMode : 'demo_simulated'
+  );
+  const [planning, setPlanning] = useState(false);
+  const [runningSeqId, setRunningSeqId] = useState<string | null>(null);
+  const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
+  const [planError, setPlanError] = useState('');
+
+  const handlePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (objective.trim().length < 10) {
+      setPlanError('Enter a clear work objective (at least 10 characters).');
+      return;
+    }
+    setPlanError('');
+    setPlanning(true);
+    try {
+      await onGeneratePlan(objective.trim(), mode);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to generate execution plan.';
+      setPlanError(message);
+    } finally {
+      setPlanning(false);
+    }
+  };
+
+  const handleSingleRun = async (taskId: string, runMode: ExecutionMode) => {
+    setRunningTaskId(taskId);
+    try {
+      await onRunTask(taskId, runMode);
+    } finally {
+      setRunningTaskId(null);
+    }
+  };
+
+  const handleRunPlan = async (planId: string, runMode: ExecutionMode) => {
+    setRunningSeqId(planId);
+    try {
+      await onRunSequence(planId, runMode);
+    } finally {
+      setRunningSeqId(null);
+    }
+  };
+
+  const outputById = new Map(outputs.map((o) => [o.id, o]));
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="AI Manager"
+        description="Describe a business objective. The AI Manager breaks it into sequential tasks, maps specialized agents and dependencies, asks for your approval, and executes tasks in order."
+        actions={
+          <button
+            type="button"
+            onClick={() => onNavigate('execution-logs')}
+            className={secondaryButtonClass()}
+          >
+            Execution History
+          </button>
+        }
+      />
+
+      {/* Provider Status Banner */}
+      {providerStatus?.configured ? (
+        <NoticeStrip
+          tone="info"
+          title={`Live AI Ready (${providerStatus.model})`}
+          message={`Server-side Gemini execution is active. Rate limit: ${providerStatus.rateLimitPerHour} requests/hour · Timeout: ${providerStatus.timeoutSeconds}s.`}
+        />
+      ) : (
+        <NoticeStrip
+          tone="warning"
+          title="Live AI Provider Not Configured"
+          message={
+            providerStatus?.message ||
+            'No live AI key detected. Select Simulated Demo Mode to preview plans and agent handoffs honestly, or attach GEMINI_API_KEY in Settings > Secrets for live execution.'
+          }
+        />
+      )}
+
+      {/* Objective Input Form */}
+      <form onSubmit={handlePlan} className={`${cardClass()} p-6 space-y-4`}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <label
+            htmlFor="mgr-objective"
+            className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+          >
+            Describe your work objective
+          </label>
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#090E1C] border border-slate-200 dark:border-[#1E2942] shrink-0">
+            <button
+              type="button"
+              onClick={() => setMode('live')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
+                mode === 'live'
+                  ? 'bg-white dark:bg-[#1E2942] text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Live Gemini
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('demo_simulated')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
+                mode === 'demo_simulated'
+                  ? 'bg-white dark:bg-[#1E2942] text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Simulated Demo
+            </button>
+          </div>
+        </div>
+
+        <textarea
+          id="mgr-objective"
+          rows={3}
+          value={objective}
+          onChange={(e) => setObjective(e.target.value)}
+          placeholder="Example: Research 10 competitors, compare their pricing and prepare a business report."
+          className={inputClass()}
+        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-slate-500 dark:text-slate-400 mr-1">Examples:</span>
+          {EXAMPLES.map((ex) => (
+            <button
+              key={ex}
+              type="button"
+              onClick={() => setObjective(ex)}
+              className="rounded-md border border-slate-200 dark:border-[#2A3856] bg-slate-50 dark:bg-[#090E1C] px-2.5 py-1 text-xs text-slate-600 dark:text-slate-300 hover:border-violet-500 transition-colors cursor-pointer"
+            >
+              {ex.slice(0, 44)}{ex.length > 44 ? '...' : ''}
+            </button>
+          ))}
+        </div>
+
+        {planError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/35 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{planError}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            {agents.length} specialized agents available · Mode:{' '}
+            <span className="font-medium text-slate-700 dark:text-slate-200">
+              {mode === 'live' ? 'Live Gemini (real API call)' : 'Simulated Demo (clearly labeled)'}
+            </span>
+          </span>
+          <div className="flex items-center gap-2">
+            {planning && onCancelPlan && (
+              <button
+                type="button"
+                onClick={onCancelPlan}
+                className={secondaryButtonClass()}
+              >
+                Cancel Request
+              </button>
+            )}
+            <button type="submit" disabled={planning} className={primaryButtonClass()}>
+              {planning ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <BrainCircuit className="h-4 w-4" />
+              )}
+              {planning ? 'Generating Plan...' : 'Generate Execution Plan'}
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Plans List */}
+      {plans.length === 0 ? (
+        <div className={`${cardClass()} px-6 py-12 text-center`}>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            No execution plans yet
+          </h2>
+          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            Submit a work objective above to generate a structured multi-agent execution plan with
+            task dependencies and resource estimates.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {plans.map((plan) => {
+            const isApproved = plan.status !== 'Awaiting Approval';
+            const planTasks = plan.taskIds
+              .map((id) => taskById.get(id))
+              .filter((t): t is TaskItem => Boolean(t));
+            const planRunMode: ExecutionMode = plan.isSimulated ? 'demo_simulated' : mode;
+            const totalEstTokens = plan.draftSteps.reduce((s, x) => s + x.estimatedTokens, 0);
+
+            return (
+              <section key={plan.id} className={`${cardClass()} overflow-hidden`}>
+                <div className="px-6 py-5 border-b border-slate-200 dark:border-[#1E2942] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-violet-700 dark:text-violet-400">
+                      {plan.isSimulated
+                        ? 'SIMULATED DEMO PLAN — Not generated by a live AI model'
+                        : `Live Plan · ${plan.model}`}
+                    </div>
+                    <h2 className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                      {plan.objective}
+                    </h2>
+                    <div className="mt-1.5">
+                      <MetaLine
+                        items={[
+                          `Status: ${plan.status}`,
+                          `${plan.draftSteps.length} sequential steps`,
+                          `Est. ~${totalEstTokens.toLocaleString()} tokens`,
+                          formatShortDate(plan.createdAt),
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    {!isApproved ? (
+                      <button
+                        type="button"
+                        onClick={() => onApprovePlan(plan.id)}
+                        className={primaryButtonClass()}
+                      >
+                        <Check className="h-4 w-4" />
+                        Approve Plan & Queue Tasks
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={runningSeqId === plan.id || runningTaskId !== null}
+                        onClick={() => handleRunPlan(plan.id, planRunMode)}
+                        className={primaryButtonClass()}
+                      >
+                        {runningSeqId === plan.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Play className="h-4 w-4" />
+                        )}
+                        {runningSeqId === plan.id ? 'Executing Sequentially...' : 'Run Approved Sequence'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#0B1120] text-sm text-slate-600 dark:text-slate-300">
+                  {plan.summary}
+                </div>
+
+                {/* Draft steps before approval */}
+                {!isApproved ? (
+                  <div className="divide-y divide-slate-200 dark:divide-[#1E2942]">
+                    {plan.draftSteps.map((step: PlanTaskDraft) => (
+                      <div key={step.stepIndex} className="px-6 py-4">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              {step.stepIndex}. {step.title}
+                            </div>
+                            <div className="mt-1">
+                              <MetaLine
+                                items={[
+                                  `Agent: ${step.assignedAgentName || step.assignedRole}`,
+                                  step.dependsOnStepIndices.length > 0
+                                    ? `Depends on step ${step.dependsOnStepIndices.join(', ')}`
+                                    : 'No prerequisites',
+                                  `~${step.estimatedTokens} est. tokens`,
+                                  step.requiresHumanApproval ? 'Human approval required' : 'Auto-eligible',
+                                ]}
+                              />
+                            </div>
+                          </div>
+                          {step.requiresHumanApproval && (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400 shrink-0">
+                              <ShieldAlert className="h-3.5 w-3.5" />
+                              Approval gate
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {step.description}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  /* Approved executable task timeline */
+                  <div className="divide-y divide-slate-200 dark:divide-[#1E2942]">
+                    {planTasks.map((task, idx) => {
+                      const out = task.latestOutputId ? outputById.get(task.latestOutputId) : undefined;
+                      const depsUnmet = (task.dependencies || []).filter((depId) => {
+                        const depTask = taskById.get(depId);
+                        return !depTask || (depTask.status !== 'Completed' && depTask.status !== 'Approved');
+                      });
+                      const blockedByApproval =
+                        Boolean(task.requiresHumanApproval) && !task.approvalGranted;
+                      const isThisRunning = runningTaskId === task.id || task.status === 'Running';
+
+                      return (
+                        <div key={task.id} className="px-6 py-5 space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                {idx + 1}. {task.title}
+                              </div>
+                              <div className="mt-1">
+                                <MetaLine
+                                  items={[
+                                    `Agent: ${task.assigneeName}`,
+                                    task.dependencies && task.dependencies.length > 0
+                                      ? `${task.dependencies.length} dependency link(s)`
+                                      : 'Start step',
+                                    `Attempts: ${task.attempts || 0}`,
+                                    task.lastRunMode === 'demo_simulated'
+                                      ? 'Simulated'
+                                      : task.lastRunMode === 'live'
+                                      ? 'Live Gemini'
+                                      : null,
+                                  ]}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <span
+                                className={`text-xs font-semibold ${
+                                  task.status === 'Completed' || task.status === 'Approved'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : task.status === 'Failed' || task.status === 'Blocked'
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : task.status === 'Running'
+                                    ? 'text-violet-700 dark:text-violet-400'
+                                    : 'text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {task.status}
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectTask(task.id);
+                                  onNavigate('task-details');
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
+                              >
+                                Details
+                                <ArrowRight className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {task.description}
+                          </p>
+
+                          {task.errorMessage && (
+                            <div className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-800 dark:text-rose-200">
+                              <span className="font-semibold">Error: </span>
+                              {task.errorMessage}
+                            </div>
+                          )}
+
+                          {out && (
+                            <div className="rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] p-3.5">
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 mb-1.5">
+                                <span>
+                                  {out.isSimulated
+                                    ? 'SIMULATED OUTPUT'
+                                    : `Verified AI Output (${out.model})`}
+                                </span>
+                                <span className="font-mono tabular-nums">
+                                  {out.latencyMs}ms · ~{out.estimatedOutputTokens} out tokens
+                                </span>
+                              </div>
+                              <pre className="whitespace-pre-wrap font-sans text-xs text-slate-700 dark:text-slate-200 max-h-40 overflow-y-auto leading-relaxed">
+                                {out.content}
+                              </pre>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                            {blockedByApproval && (
+                              <button
+                                type="button"
+                                onClick={() => onGrantApproval(task.id)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500 cursor-pointer"
+                              >
+                                <ShieldAlert className="h-3.5 w-3.5" />
+                                Approve Gate to Unlock
+                              </button>
+                            )}
+
+                            {(task.status === 'Pending' || task.status === 'Blocked') &&
+                              depsUnmet.length === 0 &&
+                              !blockedByApproval && (
+                                <button
+                                  type="button"
+                                  disabled={isThisRunning || runningSeqId !== null}
+                                  onClick={() => handleSingleRun(task.id, planRunMode)}
+                                  className={secondaryButtonClass()}
+                                >
+                                  {isThisRunning ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Play className="h-3.5 w-3.5" />
+                                  )}
+                                  Run Task
+                                </button>
+                              )}
+
+                            {task.status === 'Failed' && (
+                              <button
+                                type="button"
+                                disabled={isThisRunning || runningSeqId !== null}
+                                onClick={() => handleSingleRun(task.id, planRunMode)}
+                                className={secondaryButtonClass()}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                Retry Task
+                              </button>
+                            )}
+
+                            {depsUnmet.length > 0 && task.status !== 'Completed' && (
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                Waiting for {depsUnmet.length} prerequisite task(s) to complete.
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

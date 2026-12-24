@@ -1,0 +1,6 @@
+{
+  "name": "TASKVERSE AI",
+  "description": "Build Your Team. Automate Your Work. Grow Together. A Global AI Workforce Operating System for designing, governing, and monitoring human and AI agent teams.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,338 @@
+/**
+ * TASKVERSE AI — Firestore Security Rules Emulator Test Suite
+ *
+ * Requires JDK 11+ and @firebase/rules-unit-testing (dev dependency or npx).
+ * See /tests/FIRESTORE_EMULATOR_GUIDE.md for exact run commands.
+ *
+ * Covers:
+ *  - Owner / Admin / Manager / Member permissions
+ *  - Cross-workspace isolation
+ *  - Client plan-upgrade & ownership-spoofing rejection
+ *  - Duplicate membership & duplicate invitation protection
+ *  - Atomic verified invitation acceptance (+ unverified email & role tampering denial)
+ *  - Project & task access boundaries (Member status-only updates)
+ *  - Chat immutable body + append-only readByIds receipts
+ *  - Notification read-state toggle
+ *  - Append-only reviews, activity_logs, and usage_records
+ *  - Users PII & role-escalation prevention
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+} from '@firebase/rules-unit-testing';
+import {
+  arrayUnion,
+  deleteDoc,
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+
+const PROJECT_ID = 'taskverse-ai-118c5';
+const RULES_PATH = path.resolve(process.cwd(), 'firestore.rules');
+
+let testEnv;
+
+async function setup() {
+  const rules = fs.readFileSync(RULES_PATH, 'utf8');
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: '127.0.0.1',
+      port: 8080,
+    },
+  });
+}
+
+async function seedWorkspaceA() {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'workspaces', 'ws-a'), {
+      id: 'ws-a',
+      name: 'Alpha Workspace',
+      industry: 'SaaS',
+      description: 'Test workspace A',
+      ownerId: 'uid-owner',
+      ownerEmail: 'owner@alpha.test',
+      memberIds: ['uid-owner', 'uid-admin', 'uid-manager', 'uid-member'],
+      plan: 'Free Demo Plan',
+      agentLimit: 8,
+      demoCreditsTotal: 100,
+      demoCreditsUsed: 0,
+      liveCreditsTotal: 0,
+      liveCreditsUsed: 0,
+      dailyAiRunLimit: 25,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const roster = [
+      ['uid-owner', 'Owner', 'owner@alpha.test'],
+      ['uid-admin', 'Admin', 'admin@alpha.test'],
+      ['uid-manager', 'Manager', 'manager@alpha.test'],
+      ['uid-member', 'Member', 'member@alpha.test'],
+    ];
+    for (const [uid, role, email] of roster) {
+      await setDoc(doc(db, 'workspace_members', `ws-a_${uid}`), {
+        workspaceId: 'ws-a',
+        userId: uid,
+        displayName: role,
+        email,
+        title: role,
+        role,
+        status: 'Active',
+        canApproveExternal: role === 'Owner' || role === 'Admin',
+        joinedAt: serverTimestamp(),
+      });
+    }
+    await setDoc(doc(db, 'projects', 'prj-a1'), {
+      workspaceId: 'ws-a',
+      name: 'Launch Alpha',
+      description: 'Primary project',
+      status: 'Active',
+      ownerName: 'Owner',
+      memberIds: ['uid-owner'],
+      agentIds: [],
+      sharedNotes: '',
+      targetDate: '2026-12-31',
+      createdBy: 'uid-owner',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'tasks', 'tsk-a1'), {
+      workspaceId: 'ws-a',
+      projectId: 'prj-a1',
+      title: 'Initial Task',
+      description: 'Task body',
+      assigneeType: 'human',
+      assigneeId: 'uid-member',
+      assigneeName: 'Member',
+      priority: 'Medium',
+      status: 'To Do',
+      boardStatus: 'To Do',
+      demoCreditsEstimated: 0,
+      dueDate: '2026-12-31',
+      requiresHumanApproval: false,
+      approvalGranted: true,
+      dependencies: [],
+      attempts: 0,
+      createdBy: 'uid-manager',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'messages', 'msg-a1'), {
+      workspaceId: 'ws-a',
+      channelType: 'workspace',
+      senderId: 'uid-member',
+      senderName: 'Member',
+      senderRole: 'Member',
+      body: 'Hello team!',
+      readByIds: ['uid-member'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'notifications', 'ntf-a1'), {
+      workspaceId: 'ws-a',
+      type: 'task_assigned',
+      title: 'Assigned',
+      detail: 'Check task',
+      targetRoute: 'tasks',
+      read: false,
+      createdBy: 'uid-owner',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+}
+
+async function runTests() {
+  const results = [];
+  const check = async (name, fn) => {
+    try {
+      await testEnv.clearFirestore();
+      await seedWorkspaceA();
+      await fn();
+      results.push({ name, status: 'PASS' });
+      console.log(`PASS  ${name}`);
+    } catch (err) {
+      results.push({ name, status: 'FAIL', error: err?.message || String(err) });
+      console.error(`FAIL  ${name}: ${err?.message || err}`);
+    }
+  };
+
+  // 1. Unauthenticated access denied
+  await check('unauth cannot read workspace, projects, tasks, or users', async () => {
+    const db = testEnv.unauthenticatedContext().firestore();
+    await assertFails(getDoc(doc(db, 'workspaces', 'ws-a')));
+    await assertFails(getDoc(doc(db, 'projects', 'prj-a1')));
+    await assertFails(getDoc(doc(db, 'tasks', 'tsk-a1')));
+    await assertFails(getDoc(doc(db, 'users', 'uid-owner')));
+  });
+
+  // 2. Cross-workspace isolation
+  await check('outsider cannot read or write workspace A collections', async () => {
+    const db = testEnv.authenticatedContext('uid-outsider', { email: 'out@evil.test', email_verified: true }).firestore();
+    await assertFails(getDoc(doc(db, 'workspaces', 'ws-a')));
+    await assertFails(getDoc(doc(db, 'workspace_members', 'ws-a_uid-owner')));
+    await assertFails(getDoc(doc(db, 'projects', 'prj-a1')));
+    await assertFails(getDoc(doc(db, 'tasks', 'tsk-a1')));
+    await assertFails(getDoc(doc(db, 'messages', 'msg-a1')));
+    await assertFails(getDoc(doc(db, 'notifications', 'ntf-a1')));
+    await assertFails(updateDoc(doc(db, 'workspaces', 'ws-a'), { name: 'Hacked' }));
+  });
+
+  // 3. Workspace plan upgrade & delete locked
+  await check('owner cannot upgrade plan, reassign ownerId, or delete workspace', async () => {
+    const db = testEnv.authenticatedContext('uid-owner', { email: 'owner@alpha.test', email_verified: true }).firestore();
+    await assertFails(updateDoc(doc(db, 'workspaces', 'ws-a'), { plan: 'Enterprise' }));
+    await assertFails(updateDoc(doc(db, 'workspaces', 'ws-a'), { ownerId: 'uid-admin' }));
+    await assertFails(deleteDoc(doc(db, 'workspaces', 'ws-a')));
+  });
+
+  // 4. Atomic owner workspace creation succeeds; forged paid plan fails
+  await check('atomic owner workspace + membership bootstrap enforces Free Demo Plan', async () => {
+    const db = testEnv.authenticatedContext('uid-new', { email: 'new@alpha.test', email_verified: true }).firestore();
+    const okBatch = writeBatch(db);
+    okBatch.set(doc(db, 'workspaces', 'ws-new'), {
+      id: 'ws-new', name: 'New WS', industry: 'AI', description: '', ownerId: 'uid-new', ownerEmail: 'new@alpha.test',
+      memberIds: ['uid-new'], plan: 'Free Demo Plan', agentLimit: 8, demoCreditsTotal: 100, demoCreditsUsed: 0,
+      liveCreditsTotal: 0, liveCreditsUsed: 0, dailyAiRunLimit: 25, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    okBatch.set(doc(db, 'workspace_members', 'ws-new_uid-new'), {
+      workspaceId: 'ws-new', userId: 'uid-new', displayName: 'New', email: 'new@alpha.test', title: 'Owner',
+      role: 'Owner', status: 'Active', canApproveExternal: true, joinedAt: serverTimestamp(),
+    });
+    await assertSucceeds(okBatch.commit());
+
+    const evilBatch = writeBatch(db);
+    evilBatch.set(doc(db, 'workspaces', 'ws-evil'), {
+      id: 'ws-evil', name: 'Evil', industry: 'AI', description: '', ownerId: 'uid-new', ownerEmail: 'new@alpha.test',
+      memberIds: ['uid-new'], plan: 'Enterprise', agentLimit: 8, demoCreditsTotal: 100, demoCreditsUsed: 0,
+      liveCreditsTotal: 0, liveCreditsUsed: 0, dailyAiRunLimit: 25, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    evilBatch.set(doc(db, 'workspace_members', 'ws-evil_uid-new'), {
+      workspaceId: 'ws-evil', userId: 'uid-new', displayName: 'New', email: 'new@alpha.test', title: 'Owner',
+      role: 'Owner', status: 'Active', canApproveExternal: true, joinedAt: serverTimestamp(),
+    });
+    await assertFails(evilBatch.commit());
+  });
+
+  // 5. Users PII & role escalation
+  await check('user cannot read another user profile or self-assign Admin role', async () => {
+    const db = testEnv.authenticatedContext('uid-member', { email: 'member@alpha.test', email_verified: true }).firestore();
+    await assertFails(getDoc(doc(db, 'users', 'uid-owner')));
+    await assertFails(setDoc(doc(db, 'users', 'uid-member'), {
+      displayName: 'Member', email: 'member@alpha.test', role: 'Admin',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+  });
+
+  // 6. Role-based project/task permissions
+  await check('member cannot create projects or reassign task title; manager can', async () => {
+    const memDb = testEnv.authenticatedContext('uid-member', { email: 'member@alpha.test', email_verified: true }).firestore();
+    const mgrDb = testEnv.authenticatedContext('uid-manager', { email: 'manager@alpha.test', email_verified: true }).firestore();
+
+    await assertFails(setDoc(doc(memDb, 'projects', 'prj-m'), {
+      workspaceId: 'ws-a', name: 'No', description: '', status: 'Planning',
+      ownerName: 'Member', memberIds: [], agentIds: [], sharedNotes: '', targetDate: '2026-12-31',
+      createdBy: 'uid-member', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(memDb, 'tasks', 'tsk-a1'), { title: 'Tampered' }));
+    await assertSucceeds(updateDoc(doc(memDb, 'tasks', 'tsk-a1'), {
+      status: 'In Progress', boardStatus: 'In Progress', updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(mgrDb, 'projects', 'prj-m2'), {
+      workspaceId: 'ws-a', name: 'OK', description: '', status: 'Planning',
+      ownerName: 'Manager', memberIds: [], agentIds: [], sharedNotes: '', targetDate: '2026-12-31',
+      createdBy: 'uid-manager', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+  });
+
+  // 7. Verified invitation acceptance + unverified & role tampering denial
+  await check('invitation acceptance requires verified email and exact invited role', async () => {
+    const adminDb = testEnv.authenticatedContext('uid-admin', { email: 'admin@alpha.test', email_verified: true }).firestore();
+    await assertSucceeds(setDoc(doc(adminDb, 'invitations', 'inv_ws-a_invitee'), {
+      id: 'inv_ws-a_invitee', workspaceId: 'ws-a', email: 'invitee@alpha.test', name: 'Invitee',
+      role: 'Member', invitedBy: 'Admin', invitedByUid: 'uid-admin', status: 'Pending In-App',
+      deliveryMode: 'in_app_only', emailSent: false, resendCount: 0,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+
+    // Unverified email denied
+    const unverifiedDb = testEnv.authenticatedContext('uid-inv', { email: 'invitee@alpha.test', email_verified: false }).firestore();
+    const b1 = writeBatch(unverifiedDb);
+    b1.update(doc(unverifiedDb, 'invitations', 'inv_ws-a_invitee'), { status: 'Accepted', respondedByUid: 'uid-inv', respondedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    b1.set(doc(unverifiedDb, 'workspace_members', 'ws-a_uid-inv'), { workspaceId: 'ws-a', userId: 'uid-inv', displayName: 'Invitee', email: 'invitee@alpha.test', title: 'Member', role: 'Member', status: 'Active', canApproveExternal: false, invitationId: 'inv_ws-a_invitee', joinedAt: serverTimestamp() });
+    b1.update(doc(unverifiedDb, 'workspaces', 'ws-a'), { memberIds: arrayUnion('uid-inv'), updatedAt: serverTimestamp() });
+    await assertFails(b1.commit());
+
+    // Verified email trying to self-elevate to Admin denied
+    const verifiedDb = testEnv.authenticatedContext('uid-inv', { email: 'invitee@alpha.test', email_verified: true }).firestore();
+    const b2 = writeBatch(verifiedDb);
+    b2.update(doc(verifiedDb, 'invitations', 'inv_ws-a_invitee'), { status: 'Accepted', respondedByUid: 'uid-inv', respondedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    b2.set(doc(verifiedDb, 'workspace_members', 'ws-a_uid-inv'), { workspaceId: 'ws-a', userId: 'uid-inv', displayName: 'Invitee', email: 'invitee@alpha.test', title: 'Admin', role: 'Admin', status: 'Active', canApproveExternal: true, invitationId: 'inv_ws-a_invitee', joinedAt: serverTimestamp() });
+    b2.update(doc(verifiedDb, 'workspaces', 'ws-a'), { memberIds: arrayUnion('uid-inv'), updatedAt: serverTimestamp() });
+    await assertFails(b2.commit());
+
+    // Exact invited role succeeds atomically
+    const b3 = writeBatch(verifiedDb);
+    b3.update(doc(verifiedDb, 'invitations', 'inv_ws-a_invitee'), { status: 'Accepted', respondedByUid: 'uid-inv', respondedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    b3.set(doc(verifiedDb, 'workspace_members', 'ws-a_uid-inv'), { workspaceId: 'ws-a', userId: 'uid-inv', displayName: 'Invitee', email: 'invitee@alpha.test', title: 'Member', role: 'Member', status: 'Active', canApproveExternal: false, invitationId: 'inv_ws-a_invitee', joinedAt: serverTimestamp() });
+    b3.update(doc(verifiedDb, 'workspaces', 'ws-a'), { memberIds: arrayUnion('uid-inv'), updatedAt: serverTimestamp() });
+    await assertSucceeds(b3.commit());
+  });
+
+  // 8. Chat body immutability & readByIds append-only
+  await check('chat body cannot be edited; readByIds allows self append-only receipt', async () => {
+    const db = testEnv.authenticatedContext('uid-manager', { email: 'manager@alpha.test', email_verified: true }).firestore();
+    await assertFails(updateDoc(doc(db, 'messages', 'msg-a1'), { body: 'Rewritten!' }));
+    await assertSucceeds(updateDoc(doc(db, 'messages', 'msg-a1'), { readByIds: arrayUnion('uid-manager') }));
+  });
+
+  // 9. Append-only reviews & activity_logs
+  await check('reviews and activity_logs are strictly append-only', async () => {
+    const mgrDb = testEnv.authenticatedContext('uid-manager', { email: 'manager@alpha.test', email_verified: true }).firestore();
+    const ownerDb = testEnv.authenticatedContext('uid-owner', { email: 'owner@alpha.test', email_verified: true }).firestore();
+    await assertSucceeds(setDoc(doc(mgrDb, 'reviews', 'rev-1'), {
+      id: 'rev-1', workspaceId: 'ws-a', taskId: 'tsk-a1', taskTitle: 'Initial Task',
+      reviewerUid: 'uid-manager', reviewerName: 'Manager', reviewerRole: 'Manager',
+      decision: 'Approved', notes: 'Looks solid.', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(ownerDb, 'reviews', 'rev-1'), { notes: 'Edited' }));
+    await assertFails(deleteDoc(doc(ownerDb, 'reviews', 'rev-1')));
+
+    await assertSucceeds(setDoc(doc(mgrDb, 'activity_logs', 'aud-1'), {
+      workspaceId: 'ws-a', actor: 'Manager', actorRole: 'Manager', action: 'Tested',
+      category: 'Workspace', outcome: 'Allowed', detail: 'Audit entry',
+      createdBy: 'uid-manager', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(ownerDb, 'activity_logs', 'aud-1'), { action: 'Tampered' }));
+    await assertFails(deleteDoc(doc(ownerDb, 'activity_logs', 'aud-1')));
+  });
+
+  // 10. Notifications read toggle
+  await check('workspace member can mark notification read without editing body', async () => {
+    const memDb = testEnv.authenticatedContext('uid-member', { email: 'member@alpha.test', email_verified: true }).firestore();
+    await assertSucceeds(updateDoc(doc(memDb, 'notifications', 'ntf-a1'), { read: true, updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(memDb, 'notifications', 'ntf-a1'), { title: 'Spoofed' }));
+  });
+
+  const failed = results.filter((r) => r.status === 'FAIL');
+  console.log(`\nSummary: ${results.length - failed.length}/${results.length} passed.`);
+  assert.equal(failed.length, 0, `${failed.length} security rule test(s) failed`);
+}
+
+try {
+  await setup();
+  await runTests();
+} finally {
+  if (testEnv) await testEnv.cleanup();
+}

@@ -1,0 +1,1724 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { executeAgentTask, getProviderStatus } from './aiEngine.ts';
+
+export type EngineNodeType =
+  | 'trigger'
+  | 'schedule'
+  | 'action'
+  | 'agent'
+  | 'condition'
+  | 'approval'
+  | 'delay'
+  | 'notification'
+  | 'end';
+
+export type TriggerEventType =
+  | 'manual'
+  | 'scheduled'
+  | 'task_created'
+  | 'task_status_changed'
+  | 'project_created'
+  | 'agent_task_completed'
+  | 'human_approval_received'
+  | 'workspace_event';
+
+export type ConditionOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'greater_than'
+  | 'less_than'
+  | 'is_empty'
+  | 'is_not_empty';
+
+export interface ConditionRule {
+  id: string;
+  field: string;
+  operator: ConditionOperator;
+  value: string;
+}
+
+export type InternalActionType =
+  | 'create_task'
+  | 'update_task'
+  | 'assign_task'
+  | 'assign_ai_agent'
+  | 'add_task_comment'
+  | 'create_project'
+  | 'update_project'
+  | 'generate_ai_content'
+  | 'request_human_approval'
+  | 'create_notification'
+  | 'send_internal_message';
+
+export type ExternalActionType =
+  | 'external_email'
+  | 'external_slack'
+  | 'external_webhook'
+  | 'external_payment';
+
+export interface WorkflowNodeRecord {
+  id: string;
+  workflowId?: string;
+  type: EngineNodeType;
+  label: string;
+  description: string;
+  configSummary: string;
+  // Trigger / Schedule
+  triggerType?: TriggerEventType;
+  scheduleFrequency?: 'once' | 'daily' | 'weekly';
+  scheduleTime?: string; // HH:MM
+  scheduleDayOfWeek?: number; // 0-6 (Sun-Sat)
+  scheduleOnceAt?: string; // ISO or YYYY-MM-DDTHH:MM
+  scheduleTimezone?: string;
+  // Action
+  actionKind?: InternalActionType | ExternalActionType;
+  actionPayload?: {
+    title?: string;
+    description?: string;
+    assigneeType?: 'agent' | 'human';
+    assigneeId?: string;
+    assigneeName?: string;
+    priority?: 'Low' | 'Medium' | 'High' | 'Urgent';
+    status?: string;
+    commentBody?: string;
+    projectName?: string;
+    messageBody?: string;
+    channel?: 'workspace' | 'project';
+    irreversible?: boolean;
+  };
+  externalAction?: boolean;
+  // AI Agent node
+  agentId?: string;
+  agentName?: string;
+  agentRole?: string;
+  taskInstructions?: string;
+  inputVariables?: string;
+  outputFormat?: 'markdown' | 'bullet_summary' | 'json';
+  timeoutSeconds?: number;
+  outputDestination?: 'execution_log' | 'task_output' | 'notification';
+  // Condition node
+  conditionCombinator?: 'AND' | 'OR';
+  conditions?: ConditionRule[];
+  // Approval node
+  requiresApproval?: boolean;
+  reviewerRole?: 'Owner' | 'Admin' | 'Manager' | 'Reviewer';
+  reviewerName?: string;
+  approvalDeadlineHours?: number;
+  // Delay node
+  delaySeconds?: number;
+  // Notification node
+  notificationTitle?: string;
+  notificationBody?: string;
+}
+
+export interface WorkflowEdgeRecord {
+  id: string;
+  workflowId?: string;
+  from: string;
+  to: string;
+  label?: string;
+  branch?: 'default' | 'true' | 'false';
+}
+
+export interface WorkflowRecord {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string;
+  status: 'Draft' | 'Validated Draft' | 'Active' | 'Paused' | 'Disabled' | 'Execution Disconnected';
+  isTemplate?: boolean;
+  templateId?: string;
+  triggerType: TriggerEventType;
+  version: number;
+  maxRetries: number;
+  timeoutSeconds: number;
+  executionMode: 'live' | 'demo_simulated';
+  nodes: WorkflowNodeRecord[];
+  edges: WorkflowEdgeRecord[];
+  ownerName: string;
+  lastValidationMessage?: string;
+  lastRunAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkflowVersionRecord {
+  id: string;
+  workflowId: string;
+  workspaceId: string;
+  version: number;
+  name: string;
+  nodesCount: number;
+  edgesCount: number;
+  savedBy: string;
+  snapshotSummary: string;
+  createdAt: string;
+}
+
+export interface ExecutionStepRecord {
+  id: string;
+  executionId: string;
+  workflowId: string;
+  workspaceId: string;
+  nodeId: string;
+  nodeLabel: string;
+  nodeType: EngineNodeType;
+  orderIndex: number;
+  status: 'Pending' | 'Running' | 'Completed' | 'Waiting Approval' | 'Skipped' | 'Failed' | 'Blocked' | 'Cancelled';
+  costClass: 'internal_free' | 'live_ai_metered' | 'demo_simulated';
+  inputSnapshot?: string;
+  outputSnapshot?: string;
+  errorMessage?: string;
+  attempts: number;
+  durationMs: number;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface InternalEffect {
+  type: InternalActionType;
+  label: string;
+  data: Record<string, unknown>;
+}
+
+export interface WorkflowExecutionRecord {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  workflowVersion: number;
+  triggerEvent: TriggerEventType;
+  triggerPayload?: Record<string, unknown>;
+  idempotencyKey: string;
+  executionMode: 'live' | 'demo_simulated';
+  status: 'Running' | 'Completed' | 'Waiting Approval' | 'Failed' | 'Blocked' | 'Rejected' | 'Cancelled';
+  currentNodeId?: string;
+  failedNodeId?: string;
+  errorMessage?: string;
+  retryCount: number;
+  maxRetries: number;
+  nextRetryBackoffMs?: number;
+  actorName: string;
+  actorRole: string;
+  internalEffects: InternalEffect[];
+  durationMs: number;
+  startedAt: string;
+  completedAt?: string;
+}
+
+export interface WorkflowScheduleRecord {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  frequency: 'once' | 'daily' | 'weekly';
+  timeOfDay: string; // HH:MM
+  dayOfWeek?: number;
+  onceAt?: string;
+  timezone: string;
+  status: 'Paused' | 'Active' | 'Manual Only';
+  nextRunAt: string | null;
+  lastRunAt?: string;
+  backgroundSchedulerAvailable: false;
+  updatedAt: string;
+}
+
+export interface ApprovalHistoryItem {
+  actor: string;
+  role: string;
+  decision: 'Requested' | 'Approved' | 'Rejected' | 'Changes Requested';
+  comment: string;
+  timestamp: string;
+}
+
+export interface WorkflowApprovalRecord {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  executionId: string;
+  nodeId: string;
+  nodeLabel: string;
+  reviewerRole: 'Owner' | 'Admin' | 'Manager' | 'Reviewer';
+  reviewerName?: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Changes Requested';
+  deadlineAt: string;
+  comments: string;
+  history: ApprovalHistoryItem[];
+  requestedAt: string;
+  decidedAt?: string;
+}
+
+export interface WorkflowEventRecord {
+  id: string;
+  workspaceId: string;
+  eventType: TriggerEventType;
+  idempotencyKey: string;
+  summary: string;
+  matchedWorkflowIds: string[];
+  triggeredExecutionIds: string[];
+  duplicateSkipped: boolean;
+  timestamp: string;
+}
+
+export interface WorkflowSecretMetadata {
+  id: string;
+  workspaceId: string;
+  name: string;
+  scope: string;
+  configured: boolean;
+  storageLocation: 'server_env_only';
+  updatedAt: string;
+}
+
+export interface WorkspaceQuotas {
+  maxActiveWorkflows: number;
+  maxExecutionsPerHour: number;
+  maxRetriesPerExecution: number;
+  executionsThisHour: number;
+}
+
+interface WorkflowStore {
+  workflows: WorkflowRecord[];
+  workflow_versions: WorkflowVersionRecord[];
+  workflow_nodes: WorkflowNodeRecord[];
+  workflow_connections: WorkflowEdgeRecord[];
+  workflow_executions: WorkflowExecutionRecord[];
+  workflow_execution_steps: ExecutionStepRecord[];
+  workflow_schedules: WorkflowScheduleRecord[];
+  workflow_approvals: WorkflowApprovalRecord[];
+  workflow_events: WorkflowEventRecord[];
+  workflow_secrets_metadata: WorkflowSecretMetadata[];
+  processedEventKeys: string[];
+}
+
+const STORE_DIR = path.resolve(process.cwd(), 'data');
+const STORE_PATH = path.join(STORE_DIR, 'workflows-store.json');
+
+const EXTERNAL_ACTION_KEYS = new Set<string>([
+  'external_email',
+  'external_slack',
+  'external_webhook',
+  'external_payment',
+]);
+
+const VALID_OPERATORS = new Set<ConditionOperator>([
+  'equals',
+  'not_equals',
+  'contains',
+  'greater_than',
+  'less_than',
+  'is_empty',
+  'is_not_empty',
+]);
+
+function makeId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function emptyStore(): WorkflowStore {
+  const now = new Date().toISOString();
+  const starterWfId = 'wf-order-followup-starter';
+  const nodes: WorkflowNodeRecord[] = [
+    {
+      id: 'wn-1',
+      workflowId: starterWfId,
+      type: 'trigger',
+      label: 'New Task Created',
+      description: 'Starts when a new task is created in this workspace.',
+      configSummary: 'Trigger: task_created',
+      triggerType: 'task_created',
+    },
+    {
+      id: 'wn-2',
+      workflowId: starterWfId,
+      type: 'condition',
+      label: 'High Priority Check',
+      description: 'Only routes urgent or high-priority tasks into the approval flow.',
+      configSummary: 'priority equals High OR priority equals Urgent',
+      conditionCombinator: 'OR',
+      conditions: [
+        { id: 'c-1', field: 'priority', operator: 'equals', value: 'High' },
+        { id: 'c-2', field: 'priority', operator: 'equals', value: 'Urgent' },
+      ],
+    },
+    {
+      id: 'wn-3',
+      workflowId: starterWfId,
+      type: 'agent',
+      label: 'AI Triage Brief',
+      description: 'Uses an AI agent to draft an actionable triage summary.',
+      configSummary: 'Format: bullet_summary · Destination: execution_log',
+      agentName: 'Orchestra Manager',
+      agentRole: 'Project Manager Agent',
+      taskInstructions: 'Summarize the incoming task, risks, suggested owner, and immediate next 3 steps.',
+      outputFormat: 'bullet_summary',
+      timeoutSeconds: 30,
+      outputDestination: 'execution_log',
+    },
+    {
+      id: 'wn-4',
+      workflowId: starterWfId,
+      type: 'approval',
+      label: 'Manager Approval Gate',
+      description: 'Requires Manager, Admin, or Owner sign-off before sending the team notification.',
+      configSummary: 'Reviewer role: Manager · Deadline: 24h',
+      requiresApproval: true,
+      reviewerRole: 'Manager',
+      approvalDeadlineHours: 24,
+    },
+    {
+      id: 'wn-5',
+      workflowId: starterWfId,
+      type: 'notification',
+      label: 'Notify Team Workspace',
+      description: 'Creates a real in-app notification for workspace members.',
+      configSummary: 'Internal in-app notification',
+      notificationTitle: 'Approved high-priority workflow brief ready',
+      notificationBody: 'A high-priority task was triaged and approved through automation.',
+    },
+    {
+      id: 'wn-6',
+      workflowId: starterWfId,
+      type: 'end',
+      label: 'Workflow Complete',
+      description: 'Records final status and duration.',
+      configSummary: 'Audit outcome saved',
+    },
+  ];
+  const edges: WorkflowEdgeRecord[] = [
+    { id: 'we-1', workflowId: starterWfId, from: 'wn-1', to: 'wn-2' },
+    { id: 'we-2', workflowId: starterWfId, from: 'wn-2', to: 'wn-3', label: 'True', branch: 'true' },
+    { id: 'we-3', workflowId: starterWfId, from: 'wn-3', to: 'wn-4' },
+    { id: 'we-4', workflowId: starterWfId, from: 'wn-4', to: 'wn-5', label: 'Approved' },
+    { id: 'we-5', workflowId: starterWfId, from: 'wn-5', to: 'wn-6' },
+  ];
+
+  return {
+    workflows: [
+      {
+        id: starterWfId,
+        workspaceId: 'ws-northstar',
+        name: 'High-Priority Task Triage',
+        description: 'Triages high-priority tasks with an AI agent, pauses for human approval, then creates an internal notification.',
+        status: 'Validated Draft',
+        triggerType: 'task_created',
+        version: 1,
+        maxRetries: 2,
+        timeoutSeconds: 35,
+        executionMode: 'demo_simulated',
+        nodes,
+        edges,
+        ownerName: 'Rohan Mehta',
+        lastValidationMessage: 'Starter validated workflow. Click Test Run or Activate to start catching task_created events.',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    workflow_versions: [
+      {
+        id: 'wv-1',
+        workflowId: starterWfId,
+        workspaceId: 'ws-northstar',
+        version: 1,
+        name: 'High-Priority Task Triage',
+        nodesCount: nodes.length,
+        edgesCount: edges.length,
+        savedBy: 'System Seed',
+        snapshotSummary: 'Initial validated Phase 4 starter workflow.',
+        createdAt: now,
+      },
+    ],
+    workflow_nodes: nodes,
+    workflow_connections: edges,
+    workflow_executions: [],
+    workflow_execution_steps: [],
+    workflow_schedules: [],
+    workflow_approvals: [],
+    workflow_events: [],
+    workflow_secrets_metadata: [
+      {
+        id: 'sec-gemini',
+        workspaceId: 'ws-northstar',
+        name: 'GEMINI_API_KEY',
+        scope: 'Server-side AI Agent workflow nodes',
+        configured: getProviderStatus().configured,
+        storageLocation: 'server_env_only',
+        updatedAt: now,
+      },
+      {
+        id: 'sec-email',
+        workspaceId: 'ws-northstar',
+        name: 'SMTP_EMAIL_PROVIDER',
+        scope: 'Outbound email external actions (not connected)',
+        configured: false,
+        storageLocation: 'server_env_only',
+        updatedAt: now,
+      },
+      {
+        id: 'sec-slack',
+        workspaceId: 'ws-northstar',
+        name: 'SLACK_WEBHOOK_URL',
+        scope: 'Outbound Slack external actions (not connected)',
+        configured: false,
+        storageLocation: 'server_env_only',
+        updatedAt: now,
+      },
+    ],
+    processedEventKeys: [],
+  };
+}
+
+let storeCache: WorkflowStore | null = null;
+
+function ensureLoaded(): WorkflowStore {
+  if (storeCache) return storeCache;
+  try {
+    if (fs.existsSync(STORE_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8')) as Partial<WorkflowStore>;
+      storeCache = {
+        ...emptyStore(),
+        ...raw,
+      };
+      // Refresh live env metadata honestly
+      storeCache.workflow_secrets_metadata = storeCache.workflow_secrets_metadata.map((s) =>
+        s.name === 'GEMINI_API_KEY'
+          ? { ...s, configured: getProviderStatus().configured }
+          : s
+      );
+      return storeCache;
+    }
+  } catch {
+    // Fall through to fresh store on corrupted file
+  }
+  storeCache = emptyStore();
+  persistStore();
+  return storeCache;
+}
+
+function persistStore(): void {
+  if (!storeCache) return;
+  try {
+    fs.mkdirSync(STORE_DIR, { recursive: true });
+    const tmp = `${STORE_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(storeCache, null, 2), 'utf8');
+    fs.renameSync(tmp, STORE_PATH);
+  } catch {
+    // Keep operating in-memory if filesystem write fails
+  }
+}
+
+export function getWorkspaceQuotas(workspaceId: string): WorkspaceQuotas {
+  const store = ensureLoaded();
+  const oneHourAgo = Date.now() - 60 * 60 * 1000;
+  const executionsThisHour = store.workflow_executions.filter(
+    (e) => e.workspaceId === workspaceId && new Date(e.startedAt).getTime() >= oneHourAgo
+  ).length;
+  return {
+    maxActiveWorkflows: 10,
+    maxExecutionsPerHour: 40,
+    maxRetriesPerExecution: 3,
+    executionsThisHour,
+  };
+}
+
+export function getWorkspaceWorkflowState(workspaceId: string) {
+  const store = ensureLoaded();
+  const wsSecrets = store.workflow_secrets_metadata.filter((s) => s.workspaceId === workspaceId);
+  const secrets =
+    wsSecrets.length > 0
+      ? wsSecrets.map((s) =>
+          s.name === 'GEMINI_API_KEY'
+            ? { ...s, configured: getProviderStatus().configured }
+            : s
+        )
+      : [
+          {
+            id: `sec-gemini-${workspaceId}`,
+            workspaceId,
+            name: 'GEMINI_API_KEY',
+            scope: 'Server-side AI Agent workflow nodes',
+            configured: getProviderStatus().configured,
+            storageLocation: 'server_env_only' as const,
+            updatedAt: new Date().toISOString(),
+          },
+        ];
+
+  return {
+    workflows: store.workflows.filter((w) => w.workspaceId === workspaceId),
+    workflow_versions: store.workflow_versions.filter((v) => v.workspaceId === workspaceId),
+    workflow_executions: store.workflow_executions
+      .filter((e) => e.workspaceId === workspaceId)
+      .slice(0, 80),
+    workflow_execution_steps: store.workflow_execution_steps.filter(
+      (s) => s.workspaceId === workspaceId
+    ),
+    workflow_schedules: store.workflow_schedules.filter((s) => s.workspaceId === workspaceId),
+    workflow_approvals: store.workflow_approvals.filter((a) => a.workspaceId === workspaceId),
+    workflow_events: store.workflow_events
+      .filter((e) => e.workspaceId === workspaceId)
+      .slice(0, 80),
+    workflow_secrets_metadata: secrets,
+    quotas: getWorkspaceQuotas(workspaceId),
+    schedulerInfo: {
+      backgroundCronActive: false,
+      mode: 'manual_or_event_driven',
+      note: 'No always-on background cron daemon or paid cloud scheduler is attached. Schedules calculate accurate next run times by timezone and can be triggered manually.',
+    },
+    persistenceMode: 'server_json_store',
+    firebaseConnected: false,
+  };
+}
+
+export function validateWorkflowGraph(input: {
+  name?: string;
+  nodes: WorkflowNodeRecord[];
+  edges: WorkflowEdgeRecord[];
+}): {
+  valid: boolean;
+  issues: string[];
+  warnings: string[];
+  orderedNodeIds: string[];
+  hasExternalAction: boolean;
+} {
+  const nodes = Array.isArray(input.nodes) ? input.nodes : [];
+  const edges = Array.isArray(input.edges) ? input.edges : [];
+  const issues: string[] = [];
+  const warnings: string[] = [];
+  let hasExternalAction = false;
+
+  if (nodes.length === 0) {
+    return {
+      valid: false,
+      issues: ['Workflow must contain at least one Trigger or Schedule node and one End node.'],
+      warnings: [],
+      orderedNodeIds: [],
+      hasExternalAction: false,
+    };
+  }
+
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const triggers = nodes.filter((n) => n.type === 'trigger' || n.type === 'schedule');
+  const ends = nodes.filter((n) => n.type === 'end');
+
+  if (triggers.length === 0) {
+    issues.push('Add at least one Trigger or Schedule node to start the workflow.');
+  }
+  if (ends.length === 0) {
+    issues.push('Add an End node to define completion cleanly.');
+  }
+
+  // Validate edges
+  const outgoing = new Map<string, string[]>();
+  const inDegree = new Map<string, number>();
+  nodes.forEach((n) => {
+    outgoing.set(n.id, []);
+    inDegree.set(n.id, 0);
+  });
+
+  edges.forEach((e) => {
+    if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) {
+      issues.push(`Connection "${e.id}" references a deleted or missing node.`);
+      return;
+    }
+    if (e.from === e.to) {
+      issues.push('Self-connecting node loops are not allowed.');
+      return;
+    }
+    outgoing.get(e.from)!.push(e.to);
+    inDegree.set(e.to, (inDegree.get(e.to) || 0) + 1);
+  });
+
+  // Topological sort & cycle detection (sequential DAG)
+  const queue: string[] = [];
+  inDegree.forEach((deg, id) => {
+    if (deg === 0) queue.push(id);
+  });
+  const orderedNodeIds: string[] = [];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    orderedNodeIds.push(curr);
+    for (const next of outgoing.get(curr) || []) {
+      const d = (inDegree.get(next) || 1) - 1;
+      inDegree.set(next, d);
+      if (d === 0) queue.push(next);
+    }
+  }
+  if (orderedNodeIds.length !== nodes.length) {
+    issues.push('Workflow contains a circular loop. Remove backward edges so execution stays sequential.');
+  }
+
+  // Per-node validation
+  const approvalIndex = nodes.findIndex((n) => n.type === 'approval');
+  nodes.forEach((n, idx) => {
+    if (n.type === 'condition') {
+      const rules = Array.isArray(n.conditions) ? n.conditions : [];
+      if (rules.length === 0) {
+        issues.push(`Condition node "${n.label}" must define at least one rule.`);
+      } else {
+        rules.forEach((r) => {
+          if (!r.field || !r.field.trim()) {
+            issues.push(`Condition node "${n.label}" has a rule with an empty field name.`);
+          }
+          if (!VALID_OPERATORS.has(r.operator)) {
+            issues.push(`Condition node "${n.label}" uses an invalid operator "${r.operator}".`);
+          }
+        });
+      }
+    }
+    if (n.type === 'agent') {
+      if (!n.taskInstructions || n.taskInstructions.trim().length < 5) {
+        issues.push(`AI Agent node "${n.label}" requires task instructions (at least 5 characters).`);
+      }
+    }
+    if (n.type === 'action') {
+      const isExternal = Boolean(n.externalAction) || (n.actionKind && EXTERNAL_ACTION_KEYS.has(n.actionKind));
+      if (isExternal) {
+        hasExternalAction = true;
+        warnings.push(
+          `External action node "${n.label}" references an unconfigured external connector. Runtime execution will block this node honestly.`
+        );
+        if (approvalIndex === -1 || approvalIndex > idx) {
+          warnings.push(`Add a Human Approval node before external action "${n.label}".`);
+        }
+      }
+    }
+    if (n.type === 'schedule') {
+      if (!n.scheduleFrequency) {
+        warnings.push(`Schedule node "${n.label}" has no frequency selected; defaulting to manual-only.`);
+      }
+      warnings.push(
+        `Schedule node "${n.label}": no always-on background cron daemon is active. Trigger manually or connect a cloud scheduler.`
+      );
+    }
+  });
+
+  if (nodes.length > 1 && edges.length === 0) {
+    warnings.push('No node connections defined. Execution will fall back to visual list order only after connecting nodes.');
+  }
+
+  return {
+    valid: issues.length === 0,
+    issues,
+    warnings,
+    orderedNodeIds: orderedNodeIds.length === nodes.length ? orderedNodeIds : nodes.map((n) => n.id),
+    hasExternalAction,
+  };
+}
+
+function getFieldValue(obj: Record<string, unknown>, pathStr: string): unknown {
+  const parts = pathStr.trim().split('.');
+  let curr: unknown = obj;
+  for (const part of parts) {
+    if (curr === null || curr === undefined || typeof curr !== 'object') return undefined;
+    curr = (curr as Record<string, unknown>)[part];
+  }
+  return curr;
+}
+
+export function evaluateConditionGroup(
+  rules: ConditionRule[],
+  combinator: 'AND' | 'OR',
+  payload: Record<string, unknown>
+): { passed: boolean; details: string[] } {
+  const details: string[] = [];
+  const results = rules.map((r) => {
+    const raw = getFieldValue(payload, r.field);
+    const actualStr = raw === undefined || raw === null ? '' : String(raw);
+    const expectedStr = r.value ?? '';
+    let pass = false;
+
+    switch (r.operator) {
+      case 'equals':
+        pass = actualStr.toLowerCase() === expectedStr.toLowerCase();
+        break;
+      case 'not_equals':
+        pass = actualStr.toLowerCase() !== expectedStr.toLowerCase();
+        break;
+      case 'contains':
+        pass = actualStr.toLowerCase().includes(expectedStr.toLowerCase());
+        break;
+      case 'greater_than': {
+        const a = Number(raw);
+        const b = Number(expectedStr);
+        pass = !Number.isNaN(a) && !Number.isNaN(b) && a > b;
+        break;
+      }
+      case 'less_than': {
+        const a = Number(raw);
+        const b = Number(expectedStr);
+        pass = !Number.isNaN(a) && !Number.isNaN(b) && a < b;
+        break;
+      }
+      case 'is_empty':
+        pass = actualStr.trim() === '';
+        break;
+      case 'is_not_empty':
+        pass = actualStr.trim() !== '';
+        break;
+    }
+    details.push(`${r.field} (${actualStr || 'empty'}) ${r.operator} "${expectedStr}" => ${pass ? 'TRUE' : 'FALSE'}`);
+    return pass;
+  });
+
+  const passed = combinator === 'OR' ? results.some(Boolean) : results.every(Boolean);
+  return { passed, details };
+}
+
+export function computeNextScheduledRun(input: {
+  frequency: 'once' | 'daily' | 'weekly';
+  timeOfDay: string; // HH:MM
+  dayOfWeek?: number;
+  onceAt?: string;
+  timezone: string;
+}): string | null {
+  try {
+    if (input.frequency === 'once') {
+      if (!input.onceAt) return null;
+      const dt = new Date(input.onceAt);
+      return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+    }
+    const [hhRaw, mmRaw] = (input.timeOfDay || '09:00').split(':');
+    const hh = Math.max(0, Math.min(23, Number(hhRaw) || 9));
+    const mm = Math.max(0, Math.min(59, Number(mmRaw) || 0));
+
+    // Step forward day-by-day to find next matching wall-clock time in the target timezone (UTC-offset safe estimate)
+    const now = new Date();
+    for (let offset = 0; offset <= 8; offset++) {
+      const candidate = new Date(now.getTime() + offset * 86400000);
+      candidate.setUTCHours(hh, mm, 0, 0);
+      if (candidate.getTime() <= now.getTime()) continue;
+      if (input.frequency === 'weekly' && typeof input.dayOfWeek === 'number') {
+        const dayStr = new Intl.DateTimeFormat('en-US', {
+          weekday: 'short',
+          timeZone: input.timezone || 'UTC',
+        }).format(candidate);
+        const map: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+        if (map[dayStr] !== input.dayOfWeek) continue;
+      }
+      return candidate.toISOString();
+    }
+    return new Date(now.getTime() + 86400000).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+export function saveWorkflowRecord(input: {
+  id?: string;
+  workspaceId: string;
+  name: string;
+  description: string;
+  triggerType?: TriggerEventType;
+  maxRetries?: number;
+  timeoutSeconds?: number;
+  executionMode?: 'live' | 'demo_simulated';
+  nodes: WorkflowNodeRecord[];
+  edges: WorkflowEdgeRecord[];
+  actorName: string;
+  templateId?: string;
+  status?: WorkflowRecord['status'];
+}): WorkflowRecord {
+  const store = ensureLoaded();
+  const now = new Date().toISOString();
+  const id = input.id && !input.id.startsWith('new') ? input.id : makeId('wf');
+  const existing = store.workflows.find((w) => w.id === id && w.workspaceId === input.workspaceId);
+
+  const normalizedNodes: WorkflowNodeRecord[] = (input.nodes || []).map((n) => ({
+    ...n,
+    workflowId: id,
+  }));
+  const normalizedEdges: WorkflowEdgeRecord[] = (input.edges || []).map((e) => ({
+    ...e,
+    workflowId: id,
+  }));
+
+  const triggerNode = normalizedNodes.find((n) => n.type === 'trigger' || n.type === 'schedule');
+  const triggerType: TriggerEventType =
+    input.triggerType ||
+    (triggerNode?.type === 'schedule' ? 'scheduled' : triggerNode?.triggerType || 'manual');
+
+  const validation = validateWorkflowGraph({
+    name: input.name,
+    nodes: normalizedNodes,
+    edges: normalizedEdges,
+  });
+
+  const nextVersion = existing ? existing.version + 1 : 1;
+  const record: WorkflowRecord = {
+    id,
+    workspaceId: input.workspaceId,
+    name: input.name.trim() || 'Untitled Workflow',
+    description: input.description.trim(),
+    status: input.status || (existing?.status === 'Active' && validation.valid ? 'Active' : validation.valid ? 'Validated Draft' : 'Draft'),
+    isTemplate: false,
+    templateId: input.templateId || existing?.templateId,
+    triggerType,
+    version: nextVersion,
+    maxRetries: Math.max(0, Math.min(3, Number(input.maxRetries ?? existing?.maxRetries ?? 2))),
+    timeoutSeconds: Math.max(5, Math.min(35, Number(input.timeoutSeconds ?? existing?.timeoutSeconds ?? 30))),
+    executionMode: input.executionMode || existing?.executionMode || 'demo_simulated',
+    nodes: normalizedNodes,
+    edges: normalizedEdges,
+    ownerName: existing?.ownerName || input.actorName,
+    lastValidationMessage: validation.valid
+      ? 'Graph passed structural validation.'
+      : validation.issues.join(' '),
+    lastRunAt: existing?.lastRunAt,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  };
+
+  store.workflows = existing
+    ? store.workflows.map((w) => (w.id === id ? record : w))
+    : [record, ...store.workflows];
+
+  store.workflow_nodes = [
+    ...store.workflow_nodes.filter((n) => n.workflowId !== id),
+    ...normalizedNodes,
+  ];
+  store.workflow_connections = [
+    ...store.workflow_connections.filter((e) => e.workflowId !== id),
+    ...normalizedEdges,
+  ];
+  store.workflow_versions.unshift({
+    id: makeId('wv'),
+    workflowId: id,
+    workspaceId: input.workspaceId,
+    version: nextVersion,
+    name: record.name,
+    nodesCount: normalizedNodes.length,
+    edgesCount: normalizedEdges.length,
+    savedBy: input.actorName,
+    snapshotSummary: `${validation.valid ? 'Validated' : 'Draft'} v${nextVersion} (${normalizedNodes.length} nodes, ${normalizedEdges.length} connections)`,
+    createdAt: now,
+  });
+
+  // Sync schedule node automatically
+  const schedNode = normalizedNodes.find((n) => n.type === 'schedule');
+  if (schedNode) {
+    upsertScheduleRecord({
+      workspaceId: input.workspaceId,
+      workflowId: id,
+      workflowName: record.name,
+      frequency: schedNode.scheduleFrequency || 'daily',
+      timeOfDay: schedNode.scheduleTime || '09:00',
+      dayOfWeek: schedNode.scheduleDayOfWeek,
+      onceAt: schedNode.scheduleOnceAt,
+      timezone: schedNode.scheduleTimezone || 'UTC',
+      status: record.status === 'Active' ? 'Manual Only' : 'Paused',
+    });
+  }
+
+  persistStore();
+  return record;
+}
+
+export function duplicateWorkflowRecord(workflowId: string, workspaceId: string, actorName: string): WorkflowRecord | null {
+  const store = ensureLoaded();
+  const src = store.workflows.find((w) => w.id === workflowId && w.workspaceId === workspaceId);
+  if (!src) return null;
+
+  const newWfId = makeId('wf');
+  const idMap = new Map<string, string>();
+  const nodes: WorkflowNodeRecord[] = src.nodes.map((n) => {
+    const newId = makeId('wn');
+    idMap.set(n.id, newId);
+    return { ...n, id: newId, workflowId: newWfId };
+  });
+  const edges: WorkflowEdgeRecord[] = src.edges.map((e) => ({
+    ...e,
+    id: makeId('we'),
+    workflowId: newWfId,
+    from: idMap.get(e.from) || e.from,
+    to: idMap.get(e.to) || e.to,
+  }));
+
+  return saveWorkflowRecord({
+    id: newWfId,
+    workspaceId,
+    name: `${src.name} (Copy)`,
+    description: src.description,
+    triggerType: src.triggerType,
+    maxRetries: src.maxRetries,
+    timeoutSeconds: src.timeoutSeconds,
+    executionMode: src.executionMode,
+    nodes,
+    edges,
+    actorName,
+    status: 'Draft',
+  });
+}
+
+export function setWorkflowActiveState(
+  workflowId: string,
+  workspaceId: string,
+  active: boolean
+): { ok: boolean; workflow?: WorkflowRecord; error?: string } {
+  const store = ensureLoaded();
+  const wf = store.workflows.find((w) => w.id === workflowId && w.workspaceId === workspaceId);
+  if (!wf) return { ok: false, error: 'Workflow not found in this workspace.' };
+
+  if (active) {
+    const validation = validateWorkflowGraph(wf);
+    if (!validation.valid) {
+      return { ok: false, error: `Cannot activate invalid workflow: ${validation.issues.join(' ')}` };
+    }
+    const quotas = getWorkspaceQuotas(workspaceId);
+    const activeCount = store.workflows.filter(
+      (w) => w.workspaceId === workspaceId && w.status === 'Active' && w.id !== workflowId
+    ).length;
+    if (activeCount >= quotas.maxActiveWorkflows) {
+      return { ok: false, error: `Workspace limit reached (${quotas.maxActiveWorkflows} active workflows).` };
+    }
+  }
+
+  wf.status = active ? 'Active' : 'Paused';
+  wf.updatedAt = new Date().toISOString();
+  persistStore();
+  return { ok: true, workflow: wf };
+}
+
+export function deleteWorkflowRecord(workflowId: string, workspaceId: string): boolean {
+  const store = ensureLoaded();
+  const idx = store.workflows.findIndex((w) => w.id === workflowId && w.workspaceId === workspaceId);
+  if (idx === -1) return false;
+  store.workflows.splice(idx, 1);
+  store.workflow_nodes = store.workflow_nodes.filter((n) => n.workflowId !== workflowId);
+  store.workflow_connections = store.workflow_connections.filter((e) => e.workflowId !== workflowId);
+  store.workflow_schedules = store.workflow_schedules.filter((s) => s.workflowId !== workflowId);
+  persistStore();
+  return true;
+}
+
+export function upsertScheduleRecord(input: {
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  frequency: 'once' | 'daily' | 'weekly';
+  timeOfDay: string;
+  dayOfWeek?: number;
+  onceAt?: string;
+  timezone: string;
+  status: 'Paused' | 'Active' | 'Manual Only';
+}): WorkflowScheduleRecord {
+  const store = ensureLoaded();
+  const existing = store.workflow_schedules.find(
+    (s) => s.workflowId === input.workflowId && s.workspaceId === input.workspaceId
+  );
+  const nextRunAt =
+    input.status === 'Paused'
+      ? null
+      : computeNextScheduledRun({
+          frequency: input.frequency,
+          timeOfDay: input.timeOfDay,
+          dayOfWeek: input.dayOfWeek,
+          onceAt: input.onceAt,
+          timezone: input.timezone,
+        });
+
+  const rec: WorkflowScheduleRecord = {
+    id: existing?.id || makeId('sch'),
+    workspaceId: input.workspaceId,
+    workflowId: input.workflowId,
+    workflowName: input.workflowName,
+    frequency: input.frequency,
+    timeOfDay: input.timeOfDay || '09:00',
+    dayOfWeek: input.dayOfWeek,
+    onceAt: input.onceAt,
+    timezone: input.timezone || 'UTC',
+    status: input.status === 'Active' ? 'Manual Only' : input.status,
+    nextRunAt,
+    lastRunAt: existing?.lastRunAt,
+    backgroundSchedulerAvailable: false,
+    updatedAt: new Date().toISOString(),
+  };
+
+  store.workflow_schedules = existing
+    ? store.workflow_schedules.map((s) => (s.id === existing.id ? rec : s))
+    : [rec, ...store.workflow_schedules];
+
+  persistStore();
+  return rec;
+}
+
+export function registerSecretMetadata(input: {
+  workspaceId: string;
+  name: string;
+  scope: string;
+}): WorkflowSecretMetadata {
+  const store = ensureLoaded();
+  const cleanName = input.name.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 64);
+  const envConfigured = Boolean(process.env[cleanName] && process.env[cleanName]!.trim().length > 5);
+  const existing = store.workflow_secrets_metadata.find(
+    (s) => s.workspaceId === input.workspaceId && s.name === cleanName
+  );
+  const rec: WorkflowSecretMetadata = {
+    id: existing?.id || makeId('sec'),
+    workspaceId: input.workspaceId,
+    name: cleanName,
+    scope: input.scope.trim().slice(0, 140) || 'Workflow integration secret reference',
+    configured: envConfigured,
+    storageLocation: 'server_env_only',
+    updatedAt: new Date().toISOString(),
+  };
+  store.workflow_secrets_metadata = existing
+    ? store.workflow_secrets_metadata.map((s) => (s.id === existing.id ? rec : s))
+    : [rec, ...store.workflow_secrets_metadata];
+  persistStore();
+  return rec;
+}
+
+function interpolateTemplate(template: string, payload: Record<string, unknown>, lastOutput: string): string {
+  return template
+    .replace(/\{\{payload\.([a-zA-Z0-9_]+)\}\}/g, (_m, k) => String(payload[k] ?? ''))
+    .replace(/\{\{lastOutput\}\}/g, lastOutput.slice(0, 1200));
+}
+
+async function runSequentialSteps(params: {
+  workflow: WorkflowRecord;
+  execution: WorkflowExecutionRecord;
+  orderedNodes: WorkflowNodeRecord[];
+  startIndex: number;
+  payload: Record<string, unknown>;
+  mode: 'live' | 'demo_simulated';
+  availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
+}): Promise<{ execution: WorkflowExecutionRecord; steps: ExecutionStepRecord[] }> {
+  const store = ensureLoaded();
+  const { workflow, execution, orderedNodes, startIndex, payload, mode, availableAgents } = params;
+  const execStarted = Date.now();
+  let lastOutputText = '';
+  let conditionHalted = false;
+
+  // Recover previous completed step outputs when resuming/retrying
+  for (let i = 0; i < startIndex; i++) {
+    const prevStep = store.workflow_execution_steps.find(
+      (s) => s.executionId === execution.id && s.nodeId === orderedNodes[i].id
+    );
+    if (prevStep?.outputSnapshot) {
+      lastOutputText = prevStep.outputSnapshot;
+    }
+  }
+
+  for (let idx = startIndex; idx < orderedNodes.length; idx++) {
+    const node = orderedNodes[idx];
+    const stepStart = Date.now();
+    let step = store.workflow_execution_steps.find(
+      (s) => s.executionId === execution.id && s.nodeId === node.id
+    );
+    if (!step) {
+      const created: ExecutionStepRecord = {
+        id: makeId('wxs'),
+        executionId: execution.id,
+        workflowId: workflow.id,
+        workspaceId: workflow.workspaceId,
+        nodeId: node.id,
+        nodeLabel: node.label,
+        nodeType: node.type,
+        orderIndex: idx + 1,
+        status: 'Pending',
+        costClass: node.type === 'agent' ? (mode === 'live' ? 'live_ai_metered' : 'demo_simulated') : 'internal_free',
+        attempts: 0,
+        durationMs: 0,
+      };
+      store.workflow_execution_steps.push(created);
+      step = created;
+    }
+
+    if (conditionHalted && node.type !== 'end') {
+      step.status = 'Skipped';
+      step.outputSnapshot = 'Skipped because an upstream Condition node evaluated FALSE.';
+      step.completedAt = new Date().toISOString();
+      continue;
+    }
+
+    execution.currentNodeId = node.id;
+    step.status = 'Running';
+    step.attempts += 1;
+    step.startedAt = new Date().toISOString();
+    step.inputSnapshot = JSON.stringify({ payload, previousOutputPreview: lastOutputText.slice(0, 240) });
+
+    try {
+      if (node.type === 'trigger' || node.type === 'schedule') {
+        const out = `Triggered via "${execution.triggerEvent}". Payload keys: ${Object.keys(payload).join(', ') || 'none'}.`;
+        step.status = 'Completed';
+        step.outputSnapshot = out;
+        lastOutputText = out;
+      } else if (node.type === 'condition') {
+        const rules = Array.isArray(node.conditions) ? node.conditions : [];
+        const combinator = node.conditionCombinator === 'OR' ? 'OR' : 'AND';
+        const evalRes = evaluateConditionGroup(rules, combinator, payload);
+        step.status = 'Completed';
+        step.outputSnapshot = `${combinator} result: ${evalRes.passed ? 'TRUE' : 'FALSE'}\n${evalRes.details.join('\n')}`;
+        if (!evalRes.passed) {
+          conditionHalted = true;
+        }
+      } else if (node.type === 'delay') {
+        const secs = Math.max(0, Math.min(2, Number(node.delaySeconds) || 0));
+        if (secs > 0) {
+          await new Promise((r) => setTimeout(r, secs * 1000));
+        }
+        step.status = 'Completed';
+        step.outputSnapshot = `Completed safe inline delay (${node.delaySeconds || 0}s configured; capped at 2s in live request).`;
+      } else if (node.type === 'agent') {
+        if (mode === 'live' && !getProviderStatus().configured) {
+          step.status = 'Blocked';
+          step.errorMessage = 'GEMINI_API_KEY is not configured. Live AI Agent node blocked honestly (no fabricated output).';
+          step.durationMs = Date.now() - stepStart;
+          step.completedAt = new Date().toISOString();
+          execution.status = 'Blocked';
+          execution.failedNodeId = node.id;
+          execution.errorMessage = step.errorMessage;
+          execution.durationMs += Date.now() - execStarted;
+          execution.completedAt = new Date().toISOString();
+          persistStore();
+          return {
+            execution,
+            steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+          };
+        }
+        const matchedAgent =
+          availableAgents.find((a) => a.id === node.agentId) ||
+          availableAgents.find((a) => a.role === node.agentRole) ||
+          availableAgents[0];
+
+        const instructions = interpolateTemplate(
+          node.taskInstructions || node.description || 'Provide a concise structured deliverable.',
+          payload,
+          lastOutputText
+        );
+        const formatSuffix =
+          node.outputFormat === 'json'
+            ? '\nReturn well-structured JSON.'
+            : node.outputFormat === 'bullet_summary'
+            ? '\nFormat strictly as concise bullet points.'
+            : '';
+
+        const aiRes = await executeAgentTask({
+          taskId: `${execution.id}-${node.id}`,
+          requestId: `${execution.id}-${node.id}`,
+          workspaceId: execution.workspaceId,
+          userId: execution.actorName || 'workflow-engine',
+          operation: 'workflow_agent',
+          taskTitle: `${workflow.name}: ${node.label}`,
+          taskDescription: `${instructions}${formatSuffix}${node.inputVariables ? `\nInput Variables: ${node.inputVariables}` : ''}`,
+          agentName: matchedAgent?.name || node.agentName || 'Workflow AI Agent',
+          agentRole: matchedAgent?.role || node.agentRole || 'Specialist Agent',
+          agentInstructions:
+            matchedAgent?.instructions || 'Provide accurate, structured outputs for human review.',
+          agentCapabilities: matchedAgent?.capabilities || ['Structured analysis'],
+          dependencyOutputs: lastOutputText
+            ? [{ taskTitle: 'Previous workflow step', agentName: 'Workflow Engine', output: lastOutputText }]
+            : [],
+          mode,
+        });
+
+        step.status = 'Completed';
+        step.costClass = aiRes.isSimulated ? 'demo_simulated' : 'live_ai_metered';
+        step.outputSnapshot = aiRes.outputText;
+        lastOutputText = aiRes.outputText;
+
+        if (node.outputDestination === 'notification') {
+          execution.internalEffects.push({
+            type: 'create_notification',
+            label: `AI Output: ${node.label}`,
+            data: {
+              title: `${workflow.name} — ${node.label}`,
+              detail: aiRes.outputText.slice(0, 180),
+              targetRoute: 'workflows',
+            },
+          });
+        } else if (node.outputDestination === 'task_output') {
+          execution.internalEffects.push({
+            type: 'create_task',
+            label: `Saved AI output task: ${node.label}`,
+            data: {
+              title: `[Workflow Output] ${node.label}`,
+              description: aiRes.outputText.slice(0, 600),
+              assigneeType: 'agent',
+              assigneeId: matchedAgent?.id || 'unassigned',
+              assigneeName: matchedAgent?.name || 'Workflow Agent',
+              priority: 'Medium',
+            },
+          });
+        }
+      } else if (node.type === 'approval') {
+        const deadlineHours = Math.max(1, Math.min(168, Number(node.approvalDeadlineHours) || 24));
+        const approval: WorkflowApprovalRecord = {
+          id: makeId('wap'),
+          workspaceId: workflow.workspaceId,
+          workflowId: workflow.id,
+          workflowName: workflow.name,
+          executionId: execution.id,
+          nodeId: node.id,
+          nodeLabel: node.label,
+          reviewerRole: node.reviewerRole || 'Manager',
+          reviewerName: node.reviewerName,
+          status: 'Pending',
+          deadlineAt: new Date(Date.now() + deadlineHours * 3600000).toISOString(),
+          comments: '',
+          history: [
+            {
+              actor: 'Workflow Engine',
+              role: 'System',
+              decision: 'Requested',
+              comment: `Paused at "${node.label}" awaiting ${node.reviewerRole || 'Manager'} approval.`,
+              timestamp: new Date().toISOString(),
+            },
+          ],
+          requestedAt: new Date().toISOString(),
+        };
+        store.workflow_approvals.unshift(approval);
+        step.status = 'Waiting Approval';
+        step.outputSnapshot = `Approval requested (${approval.id}) for role ${approval.reviewerRole}. Execution paused — cannot bypass.`;
+        step.durationMs = Date.now() - stepStart;
+
+        execution.status = 'Waiting Approval';
+        execution.currentNodeId = node.id;
+        execution.durationMs += Date.now() - execStarted;
+        execution.internalEffects.push({
+          type: 'request_human_approval',
+          label: `Approval requested: ${node.label}`,
+          data: {
+            title: `Workflow approval needed: ${workflow.name}`,
+            detail: `Step "${node.label}" is paused awaiting ${approval.reviewerRole} sign-off.`,
+            targetRoute: 'workflows',
+            targetId: approval.id,
+          },
+        });
+        persistStore();
+        return {
+          execution,
+          steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+        };
+      } else if (node.type === 'action') {
+        const kind = node.actionKind || 'create_notification';
+        if (EXTERNAL_ACTION_KEYS.has(kind) || node.externalAction) {
+          throw new Error(
+            `External connector "${kind}" is not configured. External actions are blocked honestly and never simulated.`
+          );
+        }
+        const p = node.actionPayload || {};
+        const title = interpolateTemplate(p.title || node.label, payload, lastOutputText);
+        const body = interpolateTemplate(p.description || p.commentBody || p.messageBody || lastOutputText || node.description, payload, lastOutputText);
+
+        execution.internalEffects.push({
+          type: kind as InternalActionType,
+          label: `${kind}: ${title}`,
+          data: {
+            title,
+            description: body,
+            body,
+            assigneeType: p.assigneeType || 'human',
+            assigneeId: p.assigneeId || '',
+            assigneeName: p.assigneeName || '',
+            priority: p.priority || 'Medium',
+            status: p.status || 'To Do',
+            projectName: p.projectName || title,
+            channel: p.channel || 'workspace',
+            taskId: payload.taskId || payload.id,
+            projectId: payload.projectId,
+          },
+        });
+        step.status = 'Completed';
+        step.outputSnapshot = `Executed real internal action "${kind}" -> "${title}".`;
+        lastOutputText = step.outputSnapshot;
+      } else if (node.type === 'notification') {
+        const title = interpolateTemplate(node.notificationTitle || node.label, payload, lastOutputText);
+        const detail = interpolateTemplate(
+          node.notificationBody || lastOutputText || `Notification from ${workflow.name}.`,
+          payload,
+          lastOutputText
+        );
+        execution.internalEffects.push({
+          type: 'create_notification',
+          label: title,
+          data: { title, detail: detail.slice(0, 220), targetRoute: 'workflows' },
+        });
+        step.status = 'Completed';
+        step.outputSnapshot = `Created real in-app notification: "${title}".`;
+      } else if (node.type === 'end') {
+        step.status = 'Completed';
+        step.outputSnapshot = conditionHalted
+          ? 'Ended early after Condition evaluated FALSE.'
+          : 'All preceding steps finished successfully.';
+      }
+
+      step.durationMs = Date.now() - stepStart;
+      step.completedAt = new Date().toISOString();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Node execution failed.';
+      step.status = 'Failed';
+      step.errorMessage = msg;
+      step.durationMs = Date.now() - stepStart;
+      step.completedAt = new Date().toISOString();
+
+      execution.status = 'Failed';
+      execution.failedNodeId = node.id;
+      execution.errorMessage = msg;
+      execution.durationMs += Date.now() - execStarted;
+      execution.nextRetryBackoffMs = Math.min(30_000, 1000 * Math.pow(2, execution.retryCount));
+      execution.completedAt = new Date().toISOString();
+      persistStore();
+      return {
+        execution,
+        steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+      };
+    }
+  }
+
+  execution.status = 'Completed';
+  execution.durationMs += Date.now() - execStarted;
+  execution.completedAt = new Date().toISOString();
+  execution.currentNodeId = undefined;
+  workflow.lastRunAt = execution.completedAt;
+  persistStore();
+  return {
+    execution,
+    steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+  };
+}
+
+export async function executeWorkflowRun(input: {
+  workflowId: string;
+  workspaceId: string;
+  triggerEvent: TriggerEventType;
+  payload?: Record<string, unknown>;
+  idempotencyKey?: string;
+  mode?: 'live' | 'demo_simulated';
+  actorName: string;
+  actorRole: string;
+  availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
+}): Promise<{ ok: boolean; error?: string; statusCode?: number; execution?: WorkflowExecutionRecord; steps?: ExecutionStepRecord[] }> {
+  const store = ensureLoaded();
+  const wf = store.workflows.find((w) => w.id === input.workflowId && w.workspaceId === input.workspaceId);
+  if (!wf) return { ok: false, statusCode: 404, error: 'Workflow not found in this workspace.' };
+
+  const validation = validateWorkflowGraph(wf);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Workflow failed validation: ${validation.issues.join(' ')}`,
+    };
+  }
+
+  const idemKey = input.idempotencyKey || `${wf.id}-${input.triggerEvent}-${Date.now()}`;
+  if (store.processedEventKeys.includes(idemKey)) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: `Duplicate execution blocked for idempotency key "${idemKey}".`,
+    };
+  }
+
+  const quotas = getWorkspaceQuotas(input.workspaceId);
+  if (quotas.executionsThisHour >= quotas.maxExecutionsPerHour) {
+    return {
+      ok: false,
+      statusCode: 429,
+      error: `Workspace hourly quota reached (${quotas.maxExecutionsPerHour} executions/hr).`,
+    };
+  }
+
+  store.processedEventKeys.push(idemKey);
+  if (store.processedEventKeys.length > 500) {
+    store.processedEventKeys.splice(0, store.processedEventKeys.length - 500);
+  }
+
+  const execution: WorkflowExecutionRecord = {
+    id: makeId('wxe'),
+    workspaceId: input.workspaceId,
+    workflowId: wf.id,
+    workflowName: wf.name,
+    workflowVersion: wf.version,
+    triggerEvent: input.triggerEvent,
+    triggerPayload: input.payload || {},
+    idempotencyKey: idemKey,
+    executionMode: input.mode || wf.executionMode || 'demo_simulated',
+    status: 'Running',
+    retryCount: 0,
+    maxRetries: wf.maxRetries ?? 2,
+    actorName: input.actorName,
+    actorRole: input.actorRole,
+    internalEffects: [],
+    durationMs: 0,
+    startedAt: new Date().toISOString(),
+  };
+
+  store.workflow_executions.unshift(execution);
+  persistStore();
+
+  const orderedNodes = validation.orderedNodeIds
+    .map((id) => wf.nodes.find((n) => n.id === id))
+    .filter((n): n is WorkflowNodeRecord => Boolean(n));
+
+  const res = await runSequentialSteps({
+    workflow: wf,
+    execution,
+    orderedNodes,
+    startIndex: 0,
+    payload: input.payload || {},
+    mode: execution.executionMode,
+    availableAgents: input.availableAgents,
+  });
+
+  // Update schedule lastRunAt if present
+  const sch = store.workflow_schedules.find((s) => s.workflowId === wf.id);
+  if (sch) {
+    sch.lastRunAt = new Date().toISOString();
+    persistStore();
+  }
+
+  return { ok: true, execution: res.execution, steps: res.steps };
+}
+
+export async function retryFailedExecution(input: {
+  executionId: string;
+  workspaceId: string;
+  availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
+}): Promise<{ ok: boolean; error?: string; statusCode?: number; execution?: WorkflowExecutionRecord; steps?: ExecutionStepRecord[] }> {
+  const store = ensureLoaded();
+  const exec = store.workflow_executions.find(
+    (e) => e.id === input.executionId && e.workspaceId === input.workspaceId
+  );
+  if (!exec) return { ok: false, statusCode: 404, error: 'Execution record not found.' };
+  if (exec.status !== 'Failed' && exec.status !== 'Blocked') {
+    return { ok: false, statusCode: 400, error: `Only Failed or Blocked executions can be retried (current: ${exec.status}).` };
+  }
+  if (exec.retryCount >= exec.maxRetries) {
+    return { ok: false, statusCode: 429, error: `Retry limit reached (${exec.maxRetries}/${exec.maxRetries}). Fix the configuration and run a fresh execution.` };
+  }
+  const wf = store.workflows.find((w) => w.id === exec.workflowId && w.workspaceId === input.workspaceId);
+  if (!wf) return { ok: false, statusCode: 404, error: 'Parent workflow no longer exists.' };
+
+  const validation = validateWorkflowGraph(wf);
+  const orderedNodes = validation.orderedNodeIds
+    .map((id) => wf.nodes.find((n) => n.id === id))
+    .filter((n): n is WorkflowNodeRecord => Boolean(n));
+
+  const failedNode = orderedNodes.find((n) => n.id === exec.failedNodeId);
+  if (failedNode?.actionPayload?.irreversible) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: 'Irreversible actions are protected from automatic retry. Run manually after verification.',
+    };
+  }
+
+  const startIndex = Math.max(0, orderedNodes.findIndex((n) => n.id === exec.failedNodeId));
+  exec.retryCount += 1;
+  exec.status = 'Running';
+  exec.errorMessage = undefined;
+  exec.completedAt = undefined;
+  exec.internalEffects = [];
+  persistStore();
+
+  const res = await runSequentialSteps({
+    workflow: wf,
+    execution: exec,
+    orderedNodes,
+    startIndex,
+    payload: exec.triggerPayload || {},
+    mode: exec.executionMode,
+    availableAgents: input.availableAgents,
+  });
+
+  return { ok: true, execution: res.execution, steps: res.steps };
+}
+
+export function cancelWorkflowExecution(executionId: string, workspaceId: string): { ok: boolean; error?: string; execution?: WorkflowExecutionRecord } {
+  const store = ensureLoaded();
+  const exec = store.workflow_executions.find((e) => e.id === executionId && e.workspaceId === workspaceId);
+  if (!exec) return { ok: false, error: 'Execution record not found.' };
+  if (exec.status === 'Completed' || exec.status === 'Cancelled') {
+    return { ok: false, error: `Execution is already ${exec.status}.` };
+  }
+  exec.status = 'Cancelled';
+  exec.completedAt = new Date().toISOString();
+  store.workflow_approvals.forEach((a) => {
+    if (a.executionId === executionId && a.status === 'Pending') {
+      a.status = 'Rejected';
+      a.decidedAt = new Date().toISOString();
+      a.history.push({
+        actor: 'System',
+        role: 'System',
+        decision: 'Rejected',
+        comment: 'Execution was cancelled.',
+        timestamp: new Date().toISOString(),
+      });
+    }
+  });
+  persistStore();
+  return { ok: true, execution: exec };
+}
+
+export async function decideWorkflowApproval(input: {
+  approvalId: string;
+  workspaceId: string;
+  decision: 'Approved' | 'Rejected' | 'Changes Requested';
+  comment: string;
+  actorName: string;
+  actorRole: string;
+  availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
+}): Promise<{ ok: boolean; error?: string; statusCode?: number; approval?: WorkflowApprovalRecord; execution?: WorkflowExecutionRecord; steps?: ExecutionStepRecord[] }> {
+  const store = ensureLoaded();
+  const approval = store.workflow_approvals.find(
+    (a) => a.id === input.approvalId && a.workspaceId === input.workspaceId
+  );
+  if (!approval) return { ok: false, statusCode: 404, error: 'Approval request not found.' };
+  if (approval.status === 'Approved' || approval.status === 'Rejected') {
+    return { ok: false, statusCode: 409, error: `Approval already finalized as ${approval.status}.` };
+  }
+  if ((input.decision === 'Rejected' || input.decision === 'Changes Requested') && input.comment.trim().length < 3) {
+    return { ok: false, statusCode: 400, error: 'Provide a comment explaining the rejection or requested changes.' };
+  }
+
+  const now = new Date().toISOString();
+  approval.status = input.decision;
+  approval.comments = input.comment.trim();
+  approval.decidedAt = now;
+  approval.history.push({
+    actor: input.actorName,
+    role: input.actorRole,
+    decision: input.decision,
+    comment: input.comment.trim() || input.decision,
+    timestamp: now,
+  });
+
+  const exec = store.workflow_executions.find((e) => e.id === approval.executionId);
+  const step = store.workflow_execution_steps.find(
+    (s) => s.executionId === approval.executionId && s.nodeId === approval.nodeId
+  );
+
+  if (!exec) {
+    persistStore();
+    return { ok: true, approval };
+  }
+
+  if (input.decision === 'Changes Requested') {
+    if (step) step.outputSnapshot = `Changes requested by ${input.actorName}: ${input.comment.trim()}`;
+    persistStore();
+    return { ok: true, approval, execution: exec };
+  }
+
+  if (input.decision === 'Rejected') {
+    if (step) {
+      step.status = 'Failed';
+      step.errorMessage = `Rejected by ${input.actorName}: ${input.comment.trim()}`;
+      step.completedAt = now;
+    }
+    exec.status = 'Rejected';
+    exec.errorMessage = `Approval rejected by ${input.actorName}: ${input.comment.trim()}`;
+    exec.completedAt = now;
+    persistStore();
+    return { ok: true, approval, execution: exec };
+  }
+
+  // Approved -> resume sequential execution from NEXT node!
+  if (step) {
+    step.status = 'Completed';
+    step.outputSnapshot = `Approved by ${input.actorName} (${input.actorRole}). ${input.comment.trim()}`;
+    step.completedAt = now;
+  }
+
+  const wf = store.workflows.find((w) => w.id === exec.workflowId && w.workspaceId === input.workspaceId);
+  if (!wf) {
+    exec.status = 'Completed';
+    persistStore();
+    return { ok: true, approval, execution: exec };
+  }
+
+  const validation = validateWorkflowGraph(wf);
+  const orderedNodes = validation.orderedNodeIds
+    .map((id) => wf.nodes.find((n) => n.id === id))
+    .filter((n): n is WorkflowNodeRecord => Boolean(n));
+  const idx = orderedNodes.findIndex((n) => n.id === approval.nodeId);
+
+  exec.status = 'Running';
+  exec.internalEffects = [];
+  persistStore();
+
+  const resumed = await runSequentialSteps({
+    workflow: wf,
+    execution: exec,
+    orderedNodes,
+    startIndex: idx + 1,
+    payload: exec.triggerPayload || {},
+    mode: exec.executionMode,
+    availableAgents: input.availableAgents,
+  });
+
+  return { ok: true, approval, execution: resumed.execution, steps: resumed.steps };
+}
+
+export async function emitWorkspaceWorkflowEvent(input: {
+  workspaceId: string;
+  eventType: TriggerEventType;
+  idempotencyKey: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  actorName: string;
+  actorRole: string;
+  availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
+}): Promise<{ event: WorkflowEventRecord; executions: WorkflowExecutionRecord[]; effects: InternalEffect[] }> {
+  const store = ensureLoaded();
+  const isDup = store.processedEventKeys.includes(input.idempotencyKey);
+  const eventRec: WorkflowEventRecord = {
+    id: makeId('wev'),
+    workspaceId: input.workspaceId,
+    eventType: input.eventType,
+    idempotencyKey: input.idempotencyKey,
+    summary: input.summary,
+    matchedWorkflowIds: [],
+    triggeredExecutionIds: [],
+    duplicateSkipped: isDup,
+    timestamp: new Date().toISOString(),
+  };
+
+  if (isDup) {
+    store.workflow_events.unshift(eventRec);
+    persistStore();
+    return { event: eventRec, executions: [], effects: [] };
+  }
+
+  const matching = store.workflows.filter(
+    (w) =>
+      w.workspaceId === input.workspaceId &&
+      w.status === 'Active' &&
+      w.triggerType === input.eventType
+  );
+  eventRec.matchedWorkflowIds = matching.map((w) => w.id);
+
+  const executions: WorkflowExecutionRecord[] = [];
+  const effects: InternalEffect[] = [];
+
+  for (const wf of matching) {
+    const res = await executeWorkflowRun({
+      workflowId: wf.id,
+      workspaceId: input.workspaceId,
+      triggerEvent: input.eventType,
+      payload: input.payload,
+      idempotencyKey: `${input.idempotencyKey}:${wf.id}`,
+      mode: wf.executionMode,
+      actorName: input.actorName,
+      actorRole: input.actorRole,
+      availableAgents: input.availableAgents,
+    });
+    if (res.ok && res.execution) {
+      executions.push(res.execution);
+      eventRec.triggeredExecutionIds.push(res.execution.id);
+      effects.push(...res.execution.internalEffects);
+    }
+  }
+
+  store.workflow_events.unshift(eventRec);
+  if (store.workflow_events.length > 200) {
+    store.workflow_events.splice(200);
+  }
+  persistStore();
+  return { event: eventRec, executions, effects };
+}

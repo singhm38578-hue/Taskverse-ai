@@ -1,0 +1,4038 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AIAgent,
+  AgentOutput,
+  AppSettings,
+  AppState,
+  AuditLogEntry,
+  BoardColumnStatus,
+  ChatMessage,
+  ExecutionLog,
+  ExecutionMode,
+  HumanMember,
+  MarketplaceTemplate,
+  PageRoute,
+  Project,
+  ProjectStatus,
+  ProposedAgent,
+  ProviderHealthInfo,
+  ReviewRecord,
+  TaskComment,
+  TaskItem,
+  TaskPriority,
+  TaskStatus,
+  TriggerEventType,
+  UsageRecord,
+  UserAccount,
+  WorkPlan,
+  WorkflowDraft,
+  WorkflowDoctorState,
+  WorkflowEngineState,
+  WorkflowExecutionRecord,
+  WorkflowExecutionStepRecord,
+  WorkflowInternalEffect,
+  DoctorRiskLevel,
+  IncidentStatus,
+  MonitoringSettings,
+  Workspace,
+  WorkspaceInvitation,
+  WorkspaceNotification,
+  WorkspaceRole,
+} from './types';
+import { STORAGE_KEY, createInitialState, migrateToPhase2 } from './data/seed';
+import { AppShell } from './components/AppShell';
+import { ToastBanner } from './components/ui';
+import { LandingPage } from './pages/LandingPage';
+import { AuthPage } from './pages/AuthPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { AIManagerPage } from './pages/AIManagerPage';
+import { WorkspacesPage } from './pages/WorkspacesPage';
+import { TeamBuilderPage } from './pages/TeamBuilderPage';
+import { AgentsPage } from './pages/AgentsPage';
+import { AgentDetailsPage } from './pages/AgentDetailsPage';
+import { TaskManagerPage } from './pages/TaskManagerPage';
+import { TaskDetailsPage } from './pages/TaskDetailsPage';
+import { ProjectsPage } from './pages/ProjectsPage';
+import { ProjectDetailsPage } from './pages/ProjectDetailsPage';
+import { TeamChatPage } from './pages/TeamChatPage';
+import { ReviewsPage } from './pages/ReviewsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { InvitationsPage } from './pages/InvitationsPage';
+import { AutomationStudioPage } from './pages/AutomationStudioPage';
+import { WorkflowsDashboardPage } from './pages/WorkflowsDashboardPage';
+import { WorkflowDoctorPage } from './pages/WorkflowDoctorPage';
+import { WorkflowHistoryPage } from './pages/WorkflowHistoryPage';
+import { ExecutionHistoryPage } from './pages/ExecutionHistoryPage';
+import { TeamManagementPage } from './pages/TeamManagementPage';
+import { MarketplacePage } from './pages/MarketplacePage';
+import { UsageCostPage } from './pages/UsageCostPage';
+import { SecurityCenterPage } from './pages/SecurityCenterPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { PricingPage } from './pages/PricingPage';
+import { VoiceCommandPage } from './pages/VoiceCommandPage';
+import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
+import { TermsPage } from './pages/TermsPage';
+import { HelpSupportPage } from './pages/HelpSupportPage';
+import { auth, testFirestoreConnection } from './lib/firebase';
+import { logoutFirebase, subscribeToFirebaseAuth } from './lib/firebaseAuth';
+import { getUserProfile } from './lib/firestoreService';
+import { CloudSyncBanner } from './components/CloudSyncBanner';
+import { AuthModal } from './components/AuthModal';
+import { SystemStatusPanel } from './components/SystemStatusPanel';
+import {
+  classifyFirestoreError,
+  cloudAcceptInvitation,
+  cloudAppendActivityLog,
+  cloudCreateInvitation,
+  cloudCreateProject,
+  cloudCreateTask,
+  cloudCreateWorkspace,
+  cloudMarkAllNotificationsRead,
+  cloudMarkMessagesRead,
+  cloudMarkNotificationRead,
+  cloudRemoveMember,
+  cloudSendMessage,
+  cloudSubmitReview,
+  cloudUpdateInvitationStatus,
+  cloudUpdateMember,
+  cloudUpdateProject,
+  cloudUpdateTaskFields,
+  cloudUpdateTaskStatus,
+  cloudUpdateWorkspace,
+  subscribeToIncomingInvitationsForEmail,
+  subscribeToUserWorkspaces,
+  subscribeToWorkspaceCollections,
+} from './lib/firestoreCloud';
+import {
+  MigrationProgress,
+  MigrationRecord,
+  getMigrationRecord,
+  runLocalToFirestoreMigration,
+} from './lib/firestoreMigrator';
+import { trackRouteView } from './lib/monitoring';
+
+const UI_PREFS_KEY = 'taskverse_ui_prefs_v1';
+
+const PUBLIC_ROUTES = new Set<PageRoute>(['landing', 'auth', 'pricing', 'help', 'privacy', 'terms']);
+
+const VALID_ROUTES: PageRoute[] = [
+  'landing',
+  'auth',
+  'dashboard',
+  'voice-command',
+  'ai-manager',
+  'workspaces',
+  'team-builder',
+  'agents',
+  'agent-details',
+  'tasks',
+  'task-details',
+  'projects',
+  'project-details',
+  'team-chat',
+  'reviews',
+  'notifications',
+  'invitations',
+  'workflows',
+  'workflow-doctor',
+  'automation',
+  'history',
+  'execution-logs',
+  'team',
+  'marketplace',
+  'usage',
+  'security',
+  'settings',
+  'pricing',
+  'privacy',
+  'terms',
+  'help',
+];
+
+function readInitialRoute(): PageRoute {
+  const hash = window.location.hash.replace(/^#\/?/, '').trim() as PageRoute;
+  if (VALID_ROUTES.includes(hash)) return hash;
+  const pathRoute = window.location.pathname.replace(/^\/+|\/+$/g, '').trim() as PageRoute;
+  return VALID_ROUTES.includes(pathRoute) ? pathRoute : 'landing';
+}
+
+function loadPersistedState(): AppState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const base = raw ? migrateToPhase2(JSON.parse(raw) as Partial<AppState>) : createInitialState();
+    const prefsRaw = window.localStorage.getItem(UI_PREFS_KEY);
+    if (prefsRaw) {
+      const prefs = JSON.parse(prefsRaw) as Partial<AppSettings>;
+      return {
+        ...base,
+        settings: {
+          ...base.settings,
+          ...(prefs.theme === 'dark' || prefs.theme === 'light' ? { theme: prefs.theme } : {}),
+          ...(typeof prefs.defaultTimezone === 'string' ? { defaultTimezone: prefs.defaultTimezone } : {}),
+          ...(prefs.defaultExecutionMode === 'demo_simulated' || prefs.defaultExecutionMode === 'live'
+            ? { defaultExecutionMode: prefs.defaultExecutionMode }
+            : {}),
+        },
+      };
+    }
+    return base;
+  } catch {
+    return createInitialState();
+  }
+}
+
+export default function App() {
+  const [state, setState] = useState<AppState>(() => loadPersistedState());
+  const stateRef = useRef<AppState>(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  const [route, setRoute] = useState<PageRoute>(() => readInitialRoute());
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [activeChatChannelId, setActiveChatChannelId] = useState<string>('workspace');
+  const [providerStatus, setProviderStatus] = useState<ProviderHealthInfo | null>(null);
+  const [wfEngine, setWfEngine] = useState<WorkflowEngineState | null>(null);
+  const [doctorState, setDoctorState] = useState<WorkflowDoctorState | null>(null);
+  const [builderWorkflowId, setBuilderWorkflowId] = useState<string | null>(null);
+  const [voiceAutoListen, setVoiceAutoListen] = useState(false);
+
+  // Bearer token stays strictly in React memory (never stored in localStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserAccount | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalReason, setAuthModalReason] = useState<string | null>(null);
+  const [pendingRoute, setPendingRoute] = useState<PageRoute | null>(null);
+  const [demoModeAccepted, setDemoModeAccepted] = useState(false);
+  const authListenerAttachedRef = useRef(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'warning' | 'info'; message: string } | null>(null);
+
+  // Cloud Firestore real-time state (active strictly when signed in with Firebase Auth)
+  const [cloudStatus, setCloudStatus] = useState<'idle' | 'loading' | 'connected' | 'error'>('idle');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudRetryTick, setCloudRetryTick] = useState(0);
+  const [cloudWorkspaces, setCloudWorkspaces] = useState<Workspace[]>([]);
+  const [cloudMembers, setCloudMembers] = useState<HumanMember[]>([]);
+  const [cloudProjects, setCloudProjects] = useState<Project[]>([]);
+  const [cloudTasks, setCloudTasks] = useState<TaskItem[]>([]);
+  const [cloudMessages, setCloudMessages] = useState<ChatMessage[]>([]);
+  const [cloudNotifications, setCloudNotifications] = useState<WorkspaceNotification[]>([]);
+  const [cloudReviews, setCloudReviews] = useState<ReviewRecord[]>([]);
+  const [cloudInvitations, setCloudInvitations] = useState<WorkspaceInvitation[]>([]);
+  const [incomingInvitations, setIncomingInvitations] = useState<WorkspaceInvitation[]>([]);
+  const [cloudActivityLogs, setCloudActivityLogs] = useState<AuditLogEntry[]>([]);
+  const [migrationRecord, setMigrationRecord] = useState<MigrationRecord | null>(null);
+  const [migrationProgress, setMigrationProgress] = useState<MigrationProgress | null>(null);
+  const [migrationDismissed, setMigrationDismissed] = useState(false);
+  const [activeCloudWorkspaceId, setActiveCloudWorkspaceId] = useState<string | null>(null);
+
+  const notify = (type: 'success' | 'warning' | 'info', message: string) => {
+    setToast({ type, message });
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const planRequestIdRef = useRef<string | null>(null);
+  const planAbortRef = useRef<AbortController | null>(null);
+
+  const getAuthHeaders = async (): Promise<Record<string, string>> => {
+    try {
+      if (auth.currentUser) {
+        const freshToken = await auth.currentUser.getIdToken();
+        if (freshToken !== authToken) setAuthToken(freshToken);
+        return { Authorization: `Bearer ${freshToken}` };
+      }
+    } catch {
+      // fall back to in-memory token if available
+    }
+    return authToken ? { Authorization: `Bearer ${authToken}` } : {};
+  };
+
+  const refreshProviderStatus = () => {
+    void getAuthHeaders()
+      .then((headers) => fetch('/api/ai/status', { headers }))
+      .then((res) => res.json())
+      .then((data) => {
+        setProviderStatus(data as ProviderHealthInfo);
+      })
+      .catch(() => {
+        setProviderStatus({
+          configured: false,
+          provider: 'unconfigured',
+          model: 'gemini-helium',
+          message: 'Unable to reach /api/ai/status. Server may be restarting.',
+          rateLimitPerHour: 25,
+          timeoutSeconds: 35,
+        });
+      });
+  };
+
+  // Fetch honest live AI provider status on boot and when auth session changes
+  useEffect(() => {
+    let active = true;
+    void getAuthHeaders()
+      .then((headers) => fetch('/api/ai/status', { headers }))
+      .then((res) => res.json())
+      .then((data) => {
+        if (active) setProviderStatus(data as ProviderHealthInfo);
+      })
+      .catch(() => {
+        if (active) {
+          setProviderStatus({
+            configured: false,
+            provider: 'unconfigured',
+            model: 'gemini-helium',
+            message: 'Unable to reach /api/ai/status. Server may be restarting.',
+            rateLimitPerHour: 25,
+            timeoutSeconds: 35,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [authToken]);
+
+  // Verify Firestore connectivity once on boot and persist Firebase Auth state (single listener guard)
+  useEffect(() => {
+    if (authListenerAttachedRef.current) return;
+    authListenerAttachedRef.current = true;
+    void testFirestoreConnection().then((res) => {
+      if (!res.connected) {
+        console.warn('Firestore startup check:', res.status, res.message);
+      }
+    });
+    const unsubscribe = subscribeToFirebaseAuth(async (fbUser) => {
+      if (!fbUser) {
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const token = await fbUser.getIdToken();
+        setAuthToken(token);
+        let profileRole: WorkspaceRole = 'Member';
+        let profileName = fbUser.displayName || fbUser.email?.split('@')[0] || 'User';
+        try {
+          const profile = (await getUserProfile(fbUser.uid)) as {
+            role?: WorkspaceRole;
+            displayName?: string;
+          } | null;
+          if (profile?.role) profileRole = profile.role;
+          if (profile?.displayName) profileName = profile.displayName;
+        } catch {
+          // Keep least-privilege 'Member' role when Firestore rules block profile read pre-deploy
+        }
+        setUser({
+          id: fbUser.uid,
+          name: profileName,
+          email: fbUser.email || '',
+          role: profileRole,
+          avatarUrl: fbUser.photoURL || undefined,
+          authMode: 'firebase_auth',
+        });
+        setAuthModalOpen(false);
+      } catch {
+        // leave existing state intact if token fetch fails momentarily
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return () => {
+      authListenerAttachedRef.current = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Persist UI preferences separately; only write entity state to localStorage in Demo / pre-cloud mode
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        UI_PREFS_KEY,
+        JSON.stringify({
+          theme: state.settings.theme,
+          defaultTimezone: state.settings.defaultTimezone,
+          defaultExecutionMode: state.settings.defaultExecutionMode,
+        })
+      );
+      if (user?.authMode !== 'firebase_auth') {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
+    } catch {
+      // ignore quota errors gracefully
+    }
+  }, [state, user?.authMode]);
+
+  // Subscribe to authorized user workspaces & incoming email invitations when signed in via Firebase Auth
+  useEffect(() => {
+    if (user?.authMode !== 'firebase_auth' || !user.id) {
+      setCloudStatus('idle');
+      setCloudError(null);
+      setCloudWorkspaces([]);
+      setCloudMembers([]);
+      setCloudProjects([]);
+      setCloudTasks([]);
+      setCloudMessages([]);
+      setCloudNotifications([]);
+      setCloudReviews([]);
+      setCloudInvitations([]);
+      setIncomingInvitations([]);
+      setCloudActivityLogs([]);
+      setActiveCloudWorkspaceId(null);
+      setMigrationRecord(null);
+      setMigrationProgress(null);
+      setMigrationDismissed(false);
+      return;
+    }
+
+    setCloudStatus('loading');
+    setCloudError(null);
+    setMigrationDismissed(false);
+    setMigrationRecord(getMigrationRecord(user.id));
+
+    const unsubWorkspaces = subscribeToUserWorkspaces(
+      user.id,
+      (workspaces) => {
+        setCloudWorkspaces(workspaces);
+        setCloudStatus('connected');
+        setCloudError(null);
+        setActiveCloudWorkspaceId((prev) =>
+          prev && workspaces.some((w) => w.id === prev) ? prev : workspaces[0]?.id || null
+        );
+      },
+      (err) => {
+        setCloudStatus('error');
+        setCloudError(err.message);
+      }
+    );
+
+    const unsubIncoming = subscribeToIncomingInvitationsForEmail(
+      user.email,
+      (items) => setIncomingInvitations(items),
+      () => {
+        // Incoming email invites may be blocked if rules are not deployed yet; keep quiet fallback
+      }
+    );
+
+    return () => {
+      unsubWorkspaces();
+      unsubIncoming();
+    };
+  }, [user?.authMode, user?.id, user?.email, cloudRetryTick]);
+
+  const cloudActive = user?.authMode === 'firebase_auth' && cloudStatus === 'connected';
+  const effectiveWorkspaces = useMemo(
+    () => (cloudActive && cloudWorkspaces.length > 0 ? cloudWorkspaces : state.workspaces),
+    [cloudActive, cloudWorkspaces, state.workspaces]
+  );
+
+  // Subscribe to all workspace-scoped Firestore collections for the active cloud workspace
+  useEffect(() => {
+    if (!cloudActive || !activeCloudWorkspaceId) {
+      setCloudMembers([]);
+      setCloudProjects([]);
+      setCloudTasks([]);
+      setCloudMessages([]);
+      setCloudNotifications([]);
+      setCloudReviews([]);
+      setCloudInvitations([]);
+      setCloudActivityLogs([]);
+      return;
+    }
+    const belongsToUser = cloudWorkspaces.some((w) => w.id === activeCloudWorkspaceId);
+    if (!belongsToUser) return;
+
+    const unsubscribe = subscribeToWorkspaceCollections(activeCloudWorkspaceId, {
+      onMembers: setCloudMembers,
+      onProjects: setCloudProjects,
+      onTasks: setCloudTasks,
+      onMessages: setCloudMessages,
+      onNotifications: setCloudNotifications,
+      onReviews: setCloudReviews,
+      onInvitations: setCloudInvitations,
+      onActivityLogs: setCloudActivityLogs,
+      onError: (col, err) => {
+        if (err.kind === 'permission_denied') {
+          setCloudError(`Access denied reading "${col}". ${err.message}`);
+        }
+      },
+    });
+    return unsubscribe;
+  }, [cloudActive, activeCloudWorkspaceId, cloudWorkspaces]);
+
+  // Sync Tailwind v4 class-based dark theme on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (state.settings.theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [state.settings.theme]);
+
+  useEffect(() => {
+    const onHash = () => setRoute(readInitialRoute());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  useEffect(() => {
+    trackRouteView(route);
+  }, [route]);
+
+  const navigate = (next: PageRoute) => {
+    if (authReady && !user && !demoModeAccepted && !PUBLIC_ROUTES.has(next)) {
+      setPendingRoute(next);
+      setAuthModalReason('Sign in to access your workspace, cloud sync, and AI agents.');
+      setAuthModalOpen(true);
+      return;
+    }
+    setRoute(next);
+    if (window.location.hash !== `#/${next}`) {
+      window.history.pushState(null, '', `#/${next}`);
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const activeWorkspace = useMemo(() => {
+    if (cloudActive && cloudWorkspaces.length > 0) {
+      return cloudWorkspaces.find((w) => w.id === activeCloudWorkspaceId) || cloudWorkspaces[0];
+    }
+    return state.workspaces.find((w) => w.id === state.activeWorkspaceId) || state.workspaces[0];
+  }, [cloudActive, cloudWorkspaces, activeCloudWorkspaceId, state.workspaces, state.activeWorkspaceId]);
+
+  const activeCloudReady =
+    cloudActive && Boolean(activeCloudWorkspaceId) && cloudWorkspaces.some((w) => w.id === activeWorkspace.id);
+
+  // Load persisted Phase 4 workflow engine state whenever active workspace changes
+  useEffect(() => {
+    let active = true;
+    fetch(`/api/workflows/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setWfEngine(data as WorkflowEngineState);
+      })
+      .catch(() => {
+        // leave previous state untouched if server is momentarily unreachable
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeWorkspace.id]);
+
+  // Load persisted Phase 5 Workflow Doctor state whenever active workspace changes
+  useEffect(() => {
+    let active = true;
+    fetch(`/api/doctor/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setDoctorState(data as WorkflowDoctorState);
+      })
+      .catch(() => {
+        // leave previous state untouched if server is momentarily unreachable
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeWorkspace.id]);
+
+  const handleDoctorScan = async () => {
+    try {
+      const res = await fetch('/api/doctor/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Failure scan rejected.');
+        return;
+      }
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      notify(
+        data.newlyDetected?.length ? 'warning' : 'info',
+        data.newlyDetected?.length
+          ? `Detected ${data.newlyDetected.length} new failure(s) from execution history.`
+          : 'Scan complete — no new failures detected.'
+      );
+    } catch {
+      notify('warning', 'Server unreachable during failure scan.');
+    }
+  };
+
+  const handleDoctorDiagnose = async (failureId: string, useAiAssist: boolean) => {
+    try {
+      const authHdrs = useAiAssist ? await getAuthHeaders() : {};
+      const res = await fetch(`/api/doctor/failures/${encodeURIComponent(failureId)}/diagnose`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          useAiAssist,
+          actorName,
+          actorRole,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Diagnosis failed.');
+        return;
+      }
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      notify('success', `Generated ${data.diagnostic?.engine === 'ai_assisted' ? 'AI-assisted' : 'rule-based'} diagnostic report.`);
+    } catch {
+      notify('warning', 'Server unreachable during diagnosis.');
+    }
+  };
+
+  const handleDoctorRequestApproval = async (suggestionId: string) => {
+    try {
+      const res = await fetch(`/api/doctor/repairs/${encodeURIComponent(suggestionId)}/request-approval`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Could not request repair approval.');
+        return;
+      }
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      notify('info', 'Repair proposal submitted for Owner/Admin approval.');
+    } catch {
+      notify('warning', 'Server unreachable.');
+    }
+  };
+
+  const handleDoctorDecideApproval = async (
+    approvalId: string,
+    decision: 'Approved' | 'Rejected',
+    comment: string,
+    runControlledTest: boolean
+  ): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/doctor/approvals/${encodeURIComponent(approvalId)}/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          decision,
+          comment,
+          runControlledTest,
+          actorName,
+          actorRole,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) return data?.error || 'Repair decision rejected.';
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      if (data.workflowState) setWfEngine(data.workflowState as WorkflowEngineState);
+      notify(
+        decision === 'Approved' ? 'success' : 'info',
+        decision === 'Approved'
+          ? 'Approved patch applied with pre-patch snapshot saved for rollback.'
+          : 'Repair proposal rejected.'
+      );
+      return null;
+    } catch {
+      return 'Server unreachable.';
+    }
+  };
+
+  const handleDoctorRollback = async (approvalId: string): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/doctor/approvals/${encodeURIComponent(approvalId)}/rollback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) return data?.error || 'Rollback rejected.';
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      if (data.workflowState) setWfEngine(data.workflowState as WorkflowEngineState);
+      notify('info', 'Workflow restored to pre-patch snapshot.');
+      return null;
+    } catch {
+      return 'Server unreachable.';
+    }
+  };
+
+  const handleDoctorRecover = async (
+    failureId: string,
+    recoveryType: 'safe_auto_retry' | 'manual_retry'
+  ): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/doctor/failures/${encodeURIComponent(failureId)}/recover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          recoveryType,
+          actorName,
+          actorRole,
+          availableAgents: getWorkflowAgentPayload(),
+        }),
+      });
+      const data = await res.json();
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      if (data.workflowState) setWfEngine(data.workflowState as WorkflowEngineState);
+      if (!res.ok) return data?.error || 'Recovery retry blocked.';
+      notify(
+        data.attempt?.status === 'Succeeded' ? 'success' : 'warning',
+        `Recovery attempt finished: ${data.attempt?.status}.`
+      );
+      return null;
+    } catch {
+      return 'Server unreachable.';
+    }
+  };
+
+  const handleDoctorCancelRecovery = async (attemptId: string) => {
+    try {
+      const res = await fetch(`/api/doctor/recoveries/${encodeURIComponent(attemptId)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Could not cancel recovery.');
+        return;
+      }
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      notify('info', 'Recovery attempt cancelled.');
+    } catch {
+      notify('warning', 'Server unreachable.');
+    }
+  };
+
+  const handleDoctorCreateIncident = async (payload: {
+    title: string;
+    severity: DoctorRiskLevel;
+    affectedWorkflowIds: string[];
+    affectedWorkflowNames: string[];
+    failureId?: string;
+    assignedReviewer?: string;
+    diagnosis: string;
+  }) => {
+    try {
+      const res = await fetch('/api/doctor/incidents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, workspaceId: activeWorkspace.id, actorName, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Could not create incident.');
+        return;
+      }
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      notify('success', `Incident "${payload.title}" created.`);
+    } catch {
+      notify('warning', 'Server unreachable.');
+    }
+  };
+
+  const handleDoctorUpdateIncident = async (
+    incidentId: string,
+    patch: { status?: IncidentStatus; assignedReviewer?: string; resolutionNotes?: string; note?: string }
+  ) => {
+    try {
+      const res = await fetch(`/api/doctor/incidents/${encodeURIComponent(incidentId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...patch, workspaceId: activeWorkspace.id, actorName, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Could not update incident.');
+        return;
+      }
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      notify('info', 'Incident updated.');
+    } catch {
+      notify('warning', 'Server unreachable.');
+    }
+  };
+
+  const handleDoctorSaveSettings = async (patch: Partial<MonitoringSettings>): Promise<string | null> => {
+    try {
+      const res = await fetch('/api/doctor/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, settings: patch, actorName, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) return data?.error || 'Settings save rejected.';
+      if (data.state) setDoctorState(data.state as WorkflowDoctorState);
+      notify('success', 'Monitoring settings saved.');
+      return null;
+    } catch {
+      return 'Server unreachable.';
+    }
+  };
+
+  const wsAgents = useMemo(
+    () => state.agents.filter((a) => a.workspaceId === activeWorkspace.id),
+    [state.agents, activeWorkspace.id]
+  );
+  const wsTasks = useMemo(
+    () => (activeCloudReady ? cloudTasks : state.tasks.filter((t) => t.workspaceId === activeWorkspace.id)),
+    [activeCloudReady, cloudTasks, state.tasks, activeWorkspace.id]
+  );
+  const wsPlans = useMemo(
+    () => state.plans.filter((p) => p.workspaceId === activeWorkspace.id),
+    [state.plans, activeWorkspace.id]
+  );
+  const wsOutputs = useMemo(
+    () => state.agentOutputs.filter((o) => o.workspaceId === activeWorkspace.id),
+    [state.agentOutputs, activeWorkspace.id]
+  );
+  const wsExecLogs = useMemo(
+    () => state.executionLogs.filter((l) => l.workspaceId === activeWorkspace.id),
+    [state.executionLogs, activeWorkspace.id]
+  );
+  const wsUsage = useMemo(
+    () => state.usageRecords.filter((u) => u.workspaceId === activeWorkspace.id),
+    [state.usageRecords, activeWorkspace.id]
+  );
+  const wsWorkflows = useMemo(
+    () => state.workflows.filter((w) => w.workspaceId === activeWorkspace.id),
+    [state.workflows, activeWorkspace.id]
+  );
+  const wsHistory = useMemo(
+    () => state.workflowHistory.filter((h) => h.workspaceId === activeWorkspace.id),
+    [state.workflowHistory, activeWorkspace.id]
+  );
+  const wsMembers = useMemo(
+    () => (activeCloudReady ? cloudMembers : state.members.filter((m) => m.workspaceId === activeWorkspace.id)),
+    [activeCloudReady, cloudMembers, state.members, activeWorkspace.id]
+  );
+  const wsAuditLogs = useMemo(
+    () => (activeCloudReady ? cloudActivityLogs : state.auditLogs.filter((l) => l.workspaceId === activeWorkspace.id)),
+    [activeCloudReady, cloudActivityLogs, state.auditLogs, activeWorkspace.id]
+  );
+  const wsApprovals = useMemo(
+    () => state.approvalRequests.filter((r) => r.workspaceId === activeWorkspace.id),
+    [state.approvalRequests, activeWorkspace.id]
+  );
+  const wsProjects = useMemo(
+    () => (activeCloudReady ? cloudProjects : state.projects.filter((p) => p.workspaceId === activeWorkspace.id)),
+    [activeCloudReady, cloudProjects, state.projects, activeWorkspace.id]
+  );
+  const wsInvitations = useMemo(() => {
+    if (!activeCloudReady) {
+      const localWs = state.invitations.filter((i) => i.workspaceId === activeWorkspace.id);
+      if (cloudActive && incomingInvitations.length > 0) {
+        const seen = new Set(localWs.map((i) => i.id));
+        return [...incomingInvitations.filter((i) => !seen.has(i.id)), ...localWs];
+      }
+      return localWs;
+    }
+    const seen = new Set<string>();
+    const merged: WorkspaceInvitation[] = [];
+    for (const inv of [...incomingInvitations, ...cloudInvitations]) {
+      if (!seen.has(inv.id)) {
+        seen.add(inv.id);
+        merged.push(inv);
+      }
+    }
+    return merged;
+  }, [activeCloudReady, cloudActive, cloudInvitations, incomingInvitations, state.invitations, activeWorkspace.id]);
+  const wsTaskComments = useMemo(
+    () => state.taskComments.filter((c) => c.workspaceId === activeWorkspace.id),
+    [state.taskComments, activeWorkspace.id]
+  );
+  const wsMessages = useMemo(
+    () => (activeCloudReady ? cloudMessages : state.messages.filter((m) => m.workspaceId === activeWorkspace.id)),
+    [activeCloudReady, cloudMessages, state.messages, activeWorkspace.id]
+  );
+  const wsNotifications = useMemo(
+    () =>
+      activeCloudReady
+        ? cloudNotifications
+        : state.notifications.filter((n) => n.workspaceId === activeWorkspace.id),
+    [activeCloudReady, cloudNotifications, state.notifications, activeWorkspace.id]
+  );
+  const wsReviews = useMemo(
+    () => (activeCloudReady ? cloudReviews : state.reviews.filter((r) => r.workspaceId === activeWorkspace.id)),
+    [activeCloudReady, cloudReviews, state.reviews, activeWorkspace.id]
+  );
+
+  const actorName = user?.name || 'Rohan Mehta';
+  const actorId = user?.id || 'mem-1';
+  const actorRole: WorkspaceRole = useMemo(() => {
+    if (activeCloudReady && user?.id) {
+      const mem = cloudMembers.find((m) => m.id === user.id);
+      return mem?.role || 'Member';
+    }
+    return user?.role || 'Owner';
+  }, [activeCloudReady, cloudMembers, user?.id, user?.role]);
+  const unreadNotifications = wsNotifications.filter((n) => !n.read).length;
+  const pendingReviews = wsTasks.filter(
+    (t) => t.status === 'In Review' || t.status === 'Changes Requested'
+  ).length;
+
+  const appendAudit = (
+    prev: AppState,
+    entry: Omit<AuditLogEntry, 'id' | 'workspaceId' | 'timestamp'>
+  ): AuditLogEntry[] => [
+    {
+      id: `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      workspaceId: prev.activeWorkspaceId,
+      timestamp: new Date().toISOString(),
+      ...entry,
+    },
+    ...prev.auditLogs,
+  ];
+
+  const appendNotification = (
+    prev: AppState,
+    entry: Omit<WorkspaceNotification, 'id' | 'workspaceId' | 'read' | 'createdAt'>
+  ): WorkspaceNotification[] => [
+    {
+      id: `ntf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      workspaceId: prev.activeWorkspaceId,
+      read: false,
+      createdAt: new Date().toISOString(),
+      ...entry,
+    },
+    ...prev.notifications,
+  ];
+
+  // Auth handlers
+  const handleAuthSuccess = (token: string, account: UserAccount) => {
+    setAuthToken(token);
+    setUser(account);
+    setDemoModeAccepted(false);
+    setAuthModalOpen(false);
+    setAuthModalReason(null);
+    const targetRoute: PageRoute =
+      pendingRoute || (PUBLIC_ROUTES.has(route) ? 'dashboard' : route);
+    setPendingRoute(null);
+    setState((prev) => ({
+      ...prev,
+      auditLogs: appendAudit(prev, {
+        actor: account.name,
+        actorRole: account.role,
+        action:
+          account.authMode === 'firebase_auth'
+            ? 'Signed in via Firebase Authentication'
+            : 'Signed in via local server session',
+        category: 'Auth',
+        outcome: 'Allowed',
+        detail:
+          account.authMode === 'firebase_auth'
+            ? `Verified Firebase account ${account.email} (taskverse-ai-118c5).`
+            : `Verified account ${account.email} with scrypt password hashing.`,
+      }),
+    }));
+    notify('success', `Welcome back, ${account.name}.`);
+    setRoute(targetRoute);
+    if (window.location.hash !== `#/${targetRoute}`) {
+      window.history.pushState(null, '', `#/${targetRoute}`);
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleContinueDemo = () => {
+    setDemoModeAccepted(true);
+    setAuthModalOpen(false);
+    setAuthModalReason(null);
+    const targetRoute: PageRoute =
+      pendingRoute || (PUBLIC_ROUTES.has(route) ? 'dashboard' : route);
+    setPendingRoute(null);
+    notify('info', 'Continuing in Local Demo Mode.');
+    setRoute(targetRoute);
+    if (window.location.hash !== `#/${targetRoute}`) {
+      window.history.pushState(null, '', `#/${targetRoute}`);
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleSignOut = async () => {
+    if (user?.authMode === 'firebase_auth') {
+      try {
+        await logoutFirebase();
+      } catch {
+        // ignore network error during sign out
+      }
+    } else if (authToken) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+      } catch {
+        // ignore network error during sign out
+      }
+    }
+    setAuthToken(null);
+    setUser(null);
+    setDemoModeAccepted(false);
+    setPendingRoute(null);
+    setAuthModalOpen(false);
+    setAuthModalReason(null);
+    notify('info', 'Signed out of active session.');
+    setRoute('landing');
+    if (window.location.hash !== '#/landing') {
+      window.history.pushState(null, '', '#/landing');
+    }
+  };
+
+  const handleToggleTheme = () => {
+    setState((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        theme: prev.settings.theme === 'dark' ? 'light' : 'dark',
+      },
+    }));
+  };
+
+  const handleUpdateSettings = (patch: Partial<AppSettings>) => {
+    setState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...patch },
+    }));
+  };
+
+  const handleResetDemoData = () => {
+    const fresh = createInitialState();
+    setState(fresh);
+    setSelectedAgentId(null);
+    setSelectedTaskId(null);
+    notify('info', 'Local workspace reset to initial Phase 2 seed.');
+  };
+
+  // Cloud migration handler (explicit user action only; never auto-mutates production data)
+  const handleRunCloudMigration = async () => {
+    if (user?.authMode !== 'firebase_auth') {
+      notify('warning', 'Sign in with Firebase Auth before migrating local data to Firestore.');
+      return;
+    }
+    setMigrationDismissed(false);
+    const rec = await runLocalToFirestoreMigration(stateRef.current, (progress) => {
+      setMigrationProgress(progress);
+    });
+    setMigrationRecord(rec);
+    if (rec.status === 'completed') {
+      if (rec.workspaceIds[0]) setActiveCloudWorkspaceId(rec.workspaceIds[0]);
+      notify('success', `Cloud migration verified (${rec.migrated} written, ${rec.skipped} skipped).`);
+    } else {
+      notify('warning', rec.errors[0] || 'Cloud migration incomplete. Local backup preserved.');
+    }
+  };
+
+  // Workspace actions
+  const handleSwitchWorkspace = (id: string) => {
+    if (cloudActive && cloudWorkspaces.some((w) => w.id === id)) {
+      setActiveCloudWorkspaceId(id);
+    } else {
+      setState((prev) => ({ ...prev, activeWorkspaceId: id }));
+    }
+    setSelectedAgentId(null);
+    setSelectedTaskId(null);
+    setSelectedProjectId(null);
+    setActiveChatChannelId('workspace');
+    notify('info', 'Switched active workspace context.');
+  };
+
+  const handleCreateWorkspace = (data: { name: string; industry: string; description: string }) => {
+    const id = `ws-${Date.now()}`;
+    if (cloudActive) {
+      void cloudCreateWorkspace({ id, ...data })
+        .then((created) => {
+          setActiveCloudWorkspaceId(created.id);
+          notify('success', `Workspace "${created.name}" created in Cloud Firestore.`);
+        })
+        .catch((err) => {
+          notify('warning', classifyFirestoreError(err).message);
+        });
+      return;
+    }
+    const newWs = {
+      id,
+      name: data.name,
+      industry: data.industry,
+      description: data.description,
+      ownerEmail: user?.email || 'founder@taskverse.demo',
+      plan: 'Free Demo Plan' as const,
+      createdAt: new Date().toISOString(),
+      agentLimit: 8,
+      demoCreditsTotal: 100,
+      demoCreditsUsed: 0,
+      liveCreditsTotal: 0,
+      liveCreditsUsed: 0,
+      dailyAiRunLimit: 25,
+    };
+    const starterOwner: HumanMember = {
+      id: `mem-${Date.now()}`,
+      workspaceId: id,
+      name: actorName,
+      email: user?.email || 'founder@taskverse.demo',
+      role: 'Owner',
+      title: 'Workspace Owner',
+      status: 'Active',
+      canApproveExternal: true,
+      joinedAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      activeWorkspaceId: id,
+      workspaces: [...prev.workspaces, newWs],
+      members: [...prev.members, starterOwner],
+      auditLogs: [
+        {
+          id: `aud-${Date.now()}`,
+          workspaceId: id,
+          actor: actorName,
+          actorRole: 'Owner',
+          action: 'Created workspace',
+          category: 'Workspace',
+          outcome: 'Allowed',
+          detail: `Initialized ${data.name} (${data.industry}).`,
+          timestamp: new Date().toISOString(),
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+    notify('success', `Workspace "${data.name}" created.`);
+  };
+
+  const handleUpdateWorkspace = (
+    id: string,
+    patch: { name: string; industry: string; description: string }
+  ) => {
+    if (activeCloudReady && cloudWorkspaces.some((w) => w.id === id)) {
+      void cloudUpdateWorkspace(id, patch)
+        .then(() => {
+          notify('success', `Workspace "${patch.name}" updated in Cloud Firestore.`);
+          void cloudAppendActivityLog({
+            workspaceId: id,
+            actor: actorName,
+            actorRole,
+            action: `Updated workspace profile: ${patch.name}`,
+            category: 'Workspace',
+            outcome: 'Allowed',
+            detail: `Industry: ${patch.industry}`,
+          }).catch(() => undefined);
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((w) =>
+        w.id === id ? { ...w, ...patch, updatedAt: new Date().toISOString() } : w
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `Updated workspace profile: ${patch.name}`,
+        category: 'Workspace',
+        outcome: 'Allowed',
+        detail: `Industry: ${patch.industry}`,
+      }),
+    }));
+    notify('success', `Workspace "${patch.name}" updated.`);
+  };
+
+  // Phase 2: AI Manager Plan Generation (Authenticated + Central Queue + Cancellable)
+  const handleCancelPlan = () => {
+    const reqId = planRequestIdRef.current;
+    planAbortRef.current?.abort();
+    planAbortRef.current = null;
+    planRequestIdRef.current = null;
+    if (reqId) {
+      void getAuthHeaders().then((headers) => {
+        if (!headers.Authorization) return;
+        return fetch(`/api/ai/requests/${encodeURIComponent(reqId)}/cancel`, {
+          method: 'POST',
+          headers,
+        });
+      }).catch(() => undefined);
+    }
+    notify('info', 'AI Manager planning request cancelled.');
+  };
+
+  const handleGeneratePlan = async (objective: string, mode: ExecutionMode): Promise<WorkPlan | null> => {
+    const requestId = `plan-${activeWorkspace.id}-${Date.now()}`;
+    const abortCtrl = new AbortController();
+    planRequestIdRef.current = requestId;
+    planAbortRef.current = abortCtrl;
+    const authHdrs = mode === 'live' ? await getAuthHeaders() : {};
+    let res: Response;
+    try {
+      res = await fetch('/api/manager/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
+        signal: abortCtrl.signal,
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          requestId,
+          idempotencyKey: requestId,
+          objective,
+          mode,
+          availableAgents: wsAgents.map((a) => ({
+            id: a.id,
+            name: a.name,
+            role: a.role,
+            description: a.description,
+          })),
+        }),
+      });
+    } finally {
+      if (planRequestIdRef.current === requestId) {
+        planRequestIdRef.current = null;
+        planAbortRef.current = null;
+      }
+    }
+    const data = await res.json();
+    if (!res.ok) {
+      const errRec: UsageRecord = {
+        id: `use-${Date.now()}`,
+        workspaceId: activeWorkspace.id,
+        operation: 'manager_plan',
+        agentName: 'AI Team Manager',
+        provider: mode === 'live' ? 'gemini' : 'demo_simulated',
+        model: mode === 'live' ? providerStatus?.model || 'gemini-helium' : 'demo-planner-v2',
+        isSimulated: mode !== 'live',
+        estimatedInputTokens: 0,
+        estimatedOutputTokens: 0,
+        latencyMs: 0,
+        retryCount: data?.retryCount || 0,
+        queueWaitMs: data?.queueWaitMs || 0,
+        errorCode: data?.code,
+        outcome: 'error',
+        timestamp: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        usageRecords: [errRec, ...prev.usageRecords],
+      }));
+      throw new Error(data?.error || 'Could not generate execution plan.');
+    }
+
+    const plan: WorkPlan = {
+      id: `pln-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      objective: data.objective,
+      summary: data.summary,
+      status: 'Awaiting Approval',
+      provider: data.provider,
+      model: data.model,
+      isSimulated: Boolean(data.isSimulated),
+      draftSteps: data.steps,
+      taskIds: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    const usage: UsageRecord = {
+      id: `use-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      operation: 'manager_plan',
+      provider: data.provider,
+      model: data.model,
+      isSimulated: Boolean(data.isSimulated),
+      estimatedInputTokens: data.estimatedInputTokens || 0,
+      estimatedOutputTokens: data.estimatedOutputTokens || 0,
+      latencyMs: data.latencyMs || 0,
+      outcome: 'success',
+      timestamp: new Date().toISOString(),
+    };
+
+    setState((prev) => ({
+      ...prev,
+      plans: [plan, ...prev.plans],
+      usageRecords: [usage, ...prev.usageRecords],
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: data.isSimulated
+          ? 'Generated simulated AI Manager plan'
+          : 'Generated live AI Manager plan',
+        category: 'Execution',
+        outcome: 'Pending Approval',
+        detail: `${plan.draftSteps.length} steps planned for "${objective.slice(0, 80)}"`,
+      }),
+    }));
+    notify(
+      data.isSimulated ? 'info' : 'success',
+      data.isSimulated
+        ? 'Simulated plan generated. Review and approve before queuing.'
+        : 'Live Gemini plan generated. Review and approve before execution.'
+    );
+    return plan;
+  };
+
+  // Approve Plan -> Create sequential dependent TaskItems
+  const handleApprovePlan = (planId: string) => {
+    const plan = stateRef.current.plans.find((p) => p.id === planId);
+    if (!plan || plan.status !== 'Awaiting Approval') return;
+
+    const now = Date.now();
+    const idByStepIndex = new Map<number, string>();
+    plan.draftSteps.forEach((s) => {
+      idByStepIndex.set(s.stepIndex, `tsk-${now}-${s.stepIndex}`);
+    });
+
+    const newTasks: TaskItem[] = plan.draftSteps.map((s) => {
+      const matchedAgent =
+        wsAgents.find((a) => a.id === s.assignedAgentId) ||
+        wsAgents.find((a) => a.role.toLowerCase() === s.assignedRole.toLowerCase()) ||
+        wsAgents[0];
+
+      return {
+        id: idByStepIndex.get(s.stepIndex)!,
+        workspaceId: plan.workspaceId,
+        title: s.title,
+        description: s.description,
+        assigneeType: 'agent',
+        assigneeId: matchedAgent?.id || 'unassigned',
+        assigneeName: matchedAgent?.name || s.assignedAgentName || s.assignedRole,
+        priority: s.stepIndex === 1 ? 'High' : 'Medium',
+        status: s.requiresHumanApproval ? 'Blocked' : 'Pending',
+        demoCreditsEstimated: Math.max(1, Math.round(s.estimatedTokens / 250)),
+        dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+        createdAt: new Date().toISOString(),
+        planId: plan.id,
+        stepOrder: s.stepIndex,
+        dependencies: s.dependsOnStepIndices
+          .map((d) => idByStepIndex.get(d))
+          .filter((x): x is string => Boolean(x)),
+        requiresHumanApproval: s.requiresHumanApproval,
+        approvalGranted: !s.requiresHumanApproval,
+        attempts: 0,
+      };
+    });
+
+    setState((prev) => ({
+      ...prev,
+      tasks: [...newTasks, ...prev.tasks],
+      plans: prev.plans.map((p) =>
+        p.id === planId
+          ? {
+              ...p,
+              status: 'Approved',
+              taskIds: newTasks.map((t) => t.id),
+              approvedAt: new Date().toISOString(),
+            }
+          : p
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `Approved AI Manager plan (${newTasks.length} tasks queued)`,
+        category: 'Approval',
+        outcome: 'Allowed',
+        detail: `Plan "${plan.objective.slice(0, 80)}" ready for sequential execution.`,
+      }),
+    }));
+    notify('success', `Plan approved. ${newTasks.length} sequential tasks added to queue.`);
+  };
+
+  const handleGrantApproval = (taskId: string) => {
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.id === taskId
+          ? { ...t, approvalGranted: true, status: t.status === 'Blocked' ? 'Pending' : t.status }
+          : t
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: 'Granted human approval gate on task',
+        category: 'Approval',
+        outcome: 'Allowed',
+        detail: `Unlocked task ID ${taskId} for execution.`,
+      }),
+    }));
+    notify('success', 'Human approval granted. Task is now unlocked to run.');
+  };
+
+  // Phase 2: Real or Simulated Single Task Execution (with strict dependency & approval checks)
+  const handleRunTask = async (taskId: string, mode: ExecutionMode): Promise<boolean> => {
+    const snap = stateRef.current;
+    const task = snap.tasks.find((t) => t.id === taskId);
+    if (!task) return false;
+
+    const deps = (task.dependencies || [])
+      .map((id) => snap.tasks.find((t) => t.id === id))
+      .filter((t): t is TaskItem => Boolean(t));
+
+    const unmet = deps.filter(
+      (d) =>
+        d.status !== 'Completed' &&
+        d.status !== 'Approved' &&
+        !(d.status === 'In Review' && Boolean(d.latestOutputId))
+    );
+    if (unmet.length > 0) {
+      const msg = `Prerequisite task(s) must complete first: ${unmet.map((u) => u.title).join(', ')}.`;
+      setState((prev) => ({
+        ...prev,
+        executionLogs: [
+          {
+            id: `log-${Date.now()}`,
+            workspaceId: task.workspaceId,
+            taskId: task.id,
+            taskTitle: task.title,
+            agentId: task.assigneeId,
+            agentName: task.assigneeName,
+            planId: task.planId,
+            status: 'Blocked',
+            provider: 'system',
+            model: 'dependency-guard',
+            isSimulated: false,
+            message: msg,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.executionLogs,
+        ],
+      }));
+      notify('warning', msg);
+      return false;
+    }
+
+    if (task.requiresHumanApproval && !task.approvalGranted) {
+      notify('warning', 'Human approval is required before executing this task.');
+      return false;
+    }
+
+    const agent =
+      snap.agents.find((a) => a.id === task.assigneeId) ||
+      snap.agents.find((a) => a.name === task.assigneeName);
+
+    const dependencyOutputs = deps
+      .map((d) => {
+        const out = d.latestOutputId
+          ? snap.agentOutputs.find((o) => o.id === d.latestOutputId)
+          : snap.agentOutputs.find((o) => o.taskId === d.id);
+        return out
+          ? { taskTitle: d.title, agentName: d.assigneeName, output: out.content }
+          : null;
+      })
+      .filter((x): x is { taskTitle: string; agentName: string; output: string } => Boolean(x));
+
+    const isRetry = task.status === 'Failed';
+    const nextAttempt = (task.attempts || 0) + 1;
+
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.id === taskId
+          ? { ...t, status: 'Running', errorMessage: undefined, attempts: nextAttempt, lastRunMode: mode }
+          : t
+      ),
+      plans: task.planId
+        ? prev.plans.map((p) => (p.id === task.planId ? { ...p, status: 'Running' } : p))
+        : prev.plans,
+      executionLogs: [
+        {
+          id: `log-${Date.now()}-s`,
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          taskTitle: task.title,
+          agentId: agent?.id || task.assigneeId,
+          agentName: agent?.name || task.assigneeName,
+          planId: task.planId,
+          status: isRetry ? 'Retried' : 'Started',
+          provider: mode === 'live' ? 'gemini' : 'demo_simulated',
+          model: mode === 'live' ? 'gemini-helium' : 'demo-simulator-v2',
+          isSimulated: mode !== 'live',
+          message: `Attempt #${nextAttempt} started (${mode === 'live' ? 'Live Gemini' : 'Simulated Demo'}).`,
+          timestamp: new Date().toISOString(),
+        },
+        ...prev.executionLogs,
+      ],
+    }));
+
+    try {
+      const authHdrs = mode === 'live' ? await getAuthHeaders() : {};
+      const res = await fetch('/api/execution/run-task', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
+        body: JSON.stringify({
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          requestId: `${task.id}-attempt-${nextAttempt}`,
+          idempotencyKey: `${task.id}-attempt-${nextAttempt}`,
+          mode,
+          taskTitle: task.title,
+          taskDescription: task.description,
+          requiresHumanApproval: Boolean(task.requiresHumanApproval),
+          approvalGranted: Boolean(task.approvalGranted),
+          agent: {
+            name: agent?.name || task.assigneeName,
+            role: agent?.role || 'Specialist Agent',
+            instructions:
+              agent?.instructions ||
+              'Provide clear, accurate, structured deliverables for human review.',
+            capabilities: agent?.capabilities || ['Structured analysis'],
+          },
+          dependencyOutputs,
+          revisionInstructions: task.revisionInstructions || undefined,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Execution engine returned an error.');
+      }
+
+      const outputId = `out-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const newOutput: AgentOutput = {
+        id: outputId,
+        workspaceId: task.workspaceId,
+        taskId: task.id,
+        taskTitle: task.title,
+        agentId: agent?.id || task.assigneeId,
+        agentName: agent?.name || task.assigneeName,
+        agentRole: agent?.role || 'Specialist Agent',
+        content: data.outputText,
+        provider: data.provider,
+        model: data.model,
+        isSimulated: Boolean(data.isSimulated),
+        latencyMs: data.latencyMs || 0,
+        estimatedInputTokens: data.estimatedInputTokens || 0,
+        estimatedOutputTokens: data.estimatedOutputTokens || 0,
+        createdAt: new Date().toISOString(),
+      };
+
+      const usageRec: UsageRecord = {
+        id: `use-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        workspaceId: task.workspaceId,
+        operation: 'agent_execution',
+        agentName: agent?.name || task.assigneeName,
+        provider: data.provider,
+        model: data.model,
+        isSimulated: Boolean(data.isSimulated),
+        estimatedInputTokens: data.estimatedInputTokens || 0,
+        estimatedOutputTokens: data.estimatedOutputTokens || 0,
+        latencyMs: data.latencyMs || 0,
+        queueWaitMs: data.queueWaitMs || 0,
+        retryCount: data.retryCount || 0,
+        keySource: data.keySource,
+        outcome: 'success',
+        timestamp: new Date().toISOString(),
+      };
+
+      setState((prev) => {
+        const updatedTasks = prev.tasks.map((t) =>
+          t.id === taskId
+            ? {
+                ...t,
+                status: 'In Review' as const,
+                boardStatus: 'In Review' as const,
+                latestOutputId: outputId,
+                errorMessage: undefined,
+                deliverableSummary: data.isSimulated
+                  ? '[SIMULATED] Output saved — awaiting human review.'
+                  : `Verified output saved via ${data.model} (${data.latencyMs}ms) — awaiting human review.`,
+              }
+            : t
+        );
+
+        const updatedPlans = prev.plans.map((p) => {
+          if (p.id !== task.planId) return p;
+          const pTasks = updatedTasks.filter((t) => p.taskIds.includes(t.id));
+          const allDone =
+            pTasks.length > 0 &&
+            pTasks.every(
+              (t) =>
+                t.status === 'Completed' ||
+                t.status === 'Approved' ||
+                (t.status === 'In Review' && Boolean(t.latestOutputId))
+            );
+          return allDone ? { ...p, status: 'Completed' as const } : p;
+        });
+
+        return {
+          ...prev,
+          tasks: updatedTasks,
+          plans: updatedPlans,
+          agentOutputs: [newOutput, ...prev.agentOutputs],
+          usageRecords: [usageRec, ...prev.usageRecords],
+          notifications: appendNotification(prev, {
+            type: 'review_requested',
+            title: `Ready for review: ${task.title}`,
+            detail: `${newOutput.agentName} finished execution (${data.isSimulated ? 'Simulated' : data.model}). Approve, reject, or request revisions.`,
+            targetRoute: 'reviews',
+            targetId: task.id,
+          }),
+          executionLogs: [
+            {
+              id: `log-${Date.now()}-c`,
+              workspaceId: task.workspaceId,
+              taskId: task.id,
+              taskTitle: task.title,
+              agentId: newOutput.agentId,
+              agentName: newOutput.agentName,
+              planId: task.planId,
+              status: 'Completed',
+              provider: data.provider,
+              model: data.model,
+              isSimulated: Boolean(data.isSimulated),
+              message: data.isSimulated
+                ? 'Simulated output saved and moved to In Review.'
+                : `Completed via ${data.model} and moved to In Review.`,
+              latencyMs: data.latencyMs,
+              estimatedTokens:
+                (data.estimatedInputTokens || 0) + (data.estimatedOutputTokens || 0),
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.executionLogs,
+          ],
+          auditLogs: appendAudit(prev, {
+            actor: newOutput.agentName,
+            actorRole: 'System',
+            action: `Moved to In Review: ${task.title}`,
+            category: 'Execution',
+            outcome: 'Allowed',
+            detail: data.isSimulated
+              ? 'Simulated demo execution output stored for review.'
+              : `Live Gemini execution output stored (${data.model}) for review.`,
+          }),
+        };
+      });
+
+      notify(
+        data.isSimulated ? 'info' : 'success',
+        data.isSimulated
+          ? `Simulated output saved for "${task.title}" and queued for review.`
+          : `"${task.title}" finished via ${data.model} and moved to In Review.`
+      );
+      void emitWorkflowEvent(
+        'agent_task_completed',
+        `agent-done-${task.id}-${newOutput.id}`,
+        `AI agent completed "${task.title}"`,
+        {
+          taskId: task.id,
+          title: task.title,
+          priority: task.priority,
+          status: 'In Review',
+          agentId: newOutput.agentId,
+          agentName: newOutput.agentName,
+          isSimulated: Boolean(data.isSimulated),
+        }
+      );
+      return true;
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : 'Execution failed.';
+      const errUsage: UsageRecord = {
+        id: `use-${Date.now()}-err`,
+        workspaceId: task.workspaceId,
+        operation: 'agent_execution',
+        provider: mode === 'live' ? 'gemini' : 'demo_simulated',
+        model: mode === 'live' ? 'gemini-helium' : 'demo-simulator-v2',
+        isSimulated: mode !== 'live',
+        estimatedInputTokens: 0,
+        estimatedOutputTokens: 0,
+        latencyMs: 0,
+        outcome: 'error',
+        timestamp: new Date().toISOString(),
+      };
+
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === taskId ? { ...t, status: 'Failed', errorMessage: errorMsg } : t
+        ),
+        plans: task.planId
+          ? prev.plans.map((p) =>
+              p.id === task.planId ? { ...p, status: 'Partial Failure' } : p
+            )
+          : prev.plans,
+        usageRecords: [errUsage, ...prev.usageRecords],
+        executionLogs: [
+          {
+            id: `log-${Date.now()}-f`,
+            workspaceId: task.workspaceId,
+            taskId: task.id,
+            taskTitle: task.title,
+            agentId: agent?.id || task.assigneeId,
+            agentName: agent?.name || task.assigneeName,
+            planId: task.planId,
+            status: 'Failed',
+            provider: mode === 'live' ? 'gemini' : 'demo_simulated',
+            model: mode === 'live' ? 'gemini-helium' : 'demo-simulator-v2',
+            isSimulated: mode !== 'live',
+            message: 'Execution failed; task is eligible for retry.',
+            errorDetail: errorMsg,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.executionLogs,
+        ],
+        auditLogs: appendAudit(prev, {
+          actor: agent?.name || task.assigneeName,
+          actorRole: 'System',
+          action: `Task execution failed: ${task.title}`,
+          category: 'Execution',
+          outcome: 'Blocked',
+          detail: errorMsg,
+        }),
+      }));
+      notify('warning', `Task failed: ${errorMsg}`);
+      return false;
+    }
+  };
+
+  // Strict sequential execution loop across an approved plan
+  const handleRunSequence = async (planId: string, mode: ExecutionMode) => {
+    const plan = stateRef.current.plans.find((p) => p.id === planId);
+    if (!plan) return;
+    for (const tid of plan.taskIds) {
+      const current = stateRef.current.tasks.find((t) => t.id === tid);
+      if (!current) continue;
+      if (
+        current.status === 'Completed' ||
+        current.status === 'Approved' ||
+        (current.status === 'In Review' && Boolean(current.latestOutputId))
+      ) {
+        continue;
+      }
+      if (current.requiresHumanApproval && !current.approvalGranted) {
+        notify('warning', `Sequence paused at "${current.title}" awaiting human approval.`);
+        break;
+      }
+      const ok = await handleRunTask(tid, mode);
+      if (!ok) {
+        notify('warning', `Sequence halted at "${current.title}". Fix the error and retry.`);
+        break;
+      }
+    }
+  };
+
+  // AI Team Builder approval
+  const handleApproveProposedAgents = (proposed: ProposedAgent[], prompt: string) => {
+    const created: AIAgent[] = proposed.map((p, idx) => ({
+      id: `ag-${Date.now()}-${idx}`,
+      workspaceId: activeWorkspace.id,
+      name: p.name,
+      role: p.role,
+      department: p.department,
+      description: p.description,
+      instructions: `You are ${p.name}, acting as ${p.role}. ${p.description}`,
+      capabilities: p.tools,
+      responsibilities: p.responsibilities,
+      tools: p.tools,
+      permissions: p.permissions,
+      dailyTaskLimit: p.dailyTaskLimit,
+      monthlyCreditCap: p.monthlyCreditCap,
+      requiresApprovalForExternal: p.requiresApprovalForExternal,
+      status: 'Ready',
+      source: 'team_builder',
+      modelPreference: 'gemini-helium',
+      createdAt: new Date().toISOString(),
+    }));
+
+    setState((prev) => ({
+      ...prev,
+      agents: [...created, ...prev.agents],
+      workspaces: prev.workspaces.map((w) =>
+        w.id === prev.activeWorkspaceId
+          ? { ...w, demoCreditsUsed: Math.min(w.demoCreditsTotal, w.demoCreditsUsed + created.length * 2) }
+          : w
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `Approved ${created.length} proposed AI agent blueprints`,
+        category: 'Agent',
+        outcome: 'Allowed',
+        detail: `Created via AI Team Builder from prompt: "${prompt.slice(0, 90)}"`,
+      }),
+    }));
+    notify('success', `${created.length} AI agent(s) added to My AI Agents.`);
+  };
+
+  const handleCreateCustomAgent = (data: {
+    name: string;
+    role: string;
+    department: string;
+    description: string;
+    instructions: string;
+    capabilities: string[];
+    dailyTaskLimit: number;
+    monthlyCreditCap: number;
+    requiresApprovalForExternal: boolean;
+  }) => {
+    const newAgent: AIAgent = {
+      id: `ag-custom-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      ...data,
+      responsibilities: [data.description],
+      tools: data.capabilities.slice(0, 4),
+      permissions: data.requiresApprovalForExternal
+        ? ['Read workspace state', 'External actions require approval']
+        : ['Read workspace state', 'Draft deliverables'],
+      status: 'Ready',
+      source: 'custom',
+      modelPreference: 'gemini-helium',
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      agents: [newAgent, ...prev.agents],
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `Created custom agent: ${data.name}`,
+        category: 'Agent',
+        outcome: 'Allowed',
+        detail: `Role: ${data.role} · Model: gemini-helium`,
+      }),
+    }));
+    notify('success', `Custom agent "${data.name}" created.`);
+  };
+
+  const handleUpdateAgent = (id: string, patch: Partial<AIAgent>) => {
+    setState((prev) => ({
+      ...prev,
+      agents: prev.agents.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: 'Updated agent configuration',
+        category: 'Agent',
+        outcome: 'Allowed',
+        detail: `Saved updated instructions/guardrails for agent ID ${id}.`,
+      }),
+    }));
+    notify('success', 'Agent configuration saved.');
+  };
+
+  const handleDeleteAgent = (id: string) => {
+    const target = state.agents.find((a) => a.id === id);
+    setState((prev) => ({
+      ...prev,
+      agents: prev.agents.filter((a) => a.id !== id),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `Removed agent ${target?.name || id}`,
+        category: 'Agent',
+        outcome: 'Recorded',
+        detail: 'Agent removed from active workspace.',
+      }),
+    }));
+    setSelectedAgentId(null);
+    notify('info', 'Agent removed.');
+  };
+
+  const handleInstallTemplate = (tpl: MarketplaceTemplate) => {
+    const newAgent: AIAgent = {
+      id: `ag-tpl-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      name: tpl.name,
+      role: tpl.role,
+      department: tpl.category,
+      description: tpl.description,
+      instructions: tpl.instructions,
+      capabilities: tpl.capabilities,
+      responsibilities: tpl.responsibilities,
+      tools: tpl.tools,
+      permissions: tpl.permissions,
+      dailyTaskLimit: tpl.dailyTaskLimit,
+      monthlyCreditCap: tpl.monthlyCreditCap,
+      requiresApprovalForExternal: true,
+      status: 'Ready',
+      source: 'marketplace',
+      modelPreference: 'gemini-helium',
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      agents: [newAgent, ...prev.agents],
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `Installed marketplace blueprint: ${tpl.name}`,
+        category: 'Agent',
+        outcome: 'Allowed',
+        detail: `Added ${tpl.role} with approval guardrails.`,
+      }),
+    }));
+    notify('success', `"${tpl.name}" added to My AI Agents.`);
+  };
+
+  // Tasks
+  const handleCreateTask = (data: {
+    title: string;
+    description: string;
+    assigneeType: 'agent' | 'human';
+    assigneeId: string;
+    assigneeName: string;
+    priority: TaskPriority;
+    dueDate: string;
+    demoCreditsEstimated: number;
+    requiresHumanApproval: boolean;
+  }) => {
+    const newTask: TaskItem = {
+      id: `tsk-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      ...data,
+      status: data.requiresHumanApproval ? 'Blocked' : 'Pending',
+      approvalGranted: !data.requiresHumanApproval,
+      dependencies: [],
+      attempts: 0,
+      createdAt: new Date().toISOString(),
+    };
+    if (activeCloudReady) {
+      void cloudCreateTask(newTask)
+        .then(() => {
+          notify('success', `Task assigned to ${data.assigneeName} (saved to Firestore).`);
+          void cloudAppendActivityLog({
+            workspaceId: activeWorkspace.id,
+            actor: actorName,
+            actorRole,
+            action: `Assigned task: ${data.title}`,
+            category: 'Workspace',
+            outcome: 'Recorded',
+            detail: `Assigned to ${data.assigneeName} (${data.assigneeType}).`,
+          }).catch(() => undefined);
+          void emitWorkflowEvent(
+            'task_created',
+            `task-created-${newTask.id}`,
+            `New task created: ${newTask.title}`,
+            {
+              taskId: newTask.id,
+              title: newTask.title,
+              priority: newTask.priority,
+              status: newTask.status,
+              assigneeType: newTask.assigneeType,
+              assigneeName: newTask.assigneeName,
+            }
+          );
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      tasks: [newTask, ...prev.tasks],
+      workspaces: prev.workspaces.map((w) =>
+        w.id === prev.activeWorkspaceId
+          ? { ...w, demoCreditsUsed: Math.min(w.demoCreditsTotal, w.demoCreditsUsed + data.demoCreditsEstimated) }
+          : w
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `Assigned task: ${data.title}`,
+        category: 'Workspace',
+        outcome: 'Recorded',
+        detail: `Assigned to ${data.assigneeName} (${data.assigneeType}).`,
+      }),
+    }));
+    notify('success', `Task assigned to ${data.assigneeName}.`);
+    void emitWorkflowEvent(
+      'task_created',
+      `task-created-${newTask.id}`,
+      `New task created: ${newTask.title}`,
+      {
+        taskId: newTask.id,
+        title: newTask.title,
+        priority: newTask.priority,
+        status: newTask.status,
+        assigneeType: newTask.assigneeType,
+        assigneeName: newTask.assigneeName,
+      }
+    );
+  };
+
+  const handleReviewTask = (id: string, decision: 'Approved' | 'Rejected', note: string) => {
+    const task = wsTasks.find((t) => t.id === id);
+    if (activeCloudReady) {
+      void cloudUpdateTaskFields(id, {
+        status: decision,
+        reviewNote: note,
+      } as Partial<TaskItem>)
+        .then(() => {
+          notify(decision === 'Approved' ? 'success' : 'warning', `Deliverable marked ${decision}.`);
+          void cloudAppendActivityLog({
+            workspaceId: activeWorkspace.id,
+            actor: actorName,
+            actorRole,
+            action: `${decision} deliverable: ${task?.title || id}`,
+            category: 'Approval',
+            outcome: decision === 'Approved' ? 'Allowed' : 'Blocked',
+            detail: note,
+          }).catch(() => undefined);
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => (t.id === id ? { ...t, status: decision, reviewNote: note } : t)),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `${decision} deliverable: ${task?.title || id}`,
+        category: 'Approval',
+        outcome: decision === 'Approved' ? 'Allowed' : 'Blocked',
+        detail: note,
+      }),
+    }));
+    notify(decision === 'Approved' ? 'success' : 'warning', `Deliverable marked ${decision}.`);
+  };
+
+  const handleUpdateTaskStatus = (id: string, status: TaskStatus) => {
+    const prevTask = wsTasks.find((t) => t.id === id);
+    if (activeCloudReady) {
+      void cloudUpdateTaskStatus(id, status)
+        .then(() => {
+          notify('info', `Task status updated to ${status}.`);
+          void emitWorkflowEvent(
+            'task_status_changed',
+            `task-status-${id}-${status}-${Date.now()}`,
+            `Task "${prevTask?.title || id}" moved to ${status}`,
+            {
+              taskId: id,
+              title: prevTask?.title || id,
+              previousStatus: prevTask?.status || '',
+              status,
+              priority: prevTask?.priority || 'Medium',
+            }
+          );
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => (t.id === id ? { ...t, status } : t)),
+    }));
+    notify('info', `Task status updated to ${status}.`);
+    void emitWorkflowEvent(
+      'task_status_changed',
+      `task-status-${id}-${status}-${Date.now()}`,
+      `Task "${prevTask?.title || id}" moved to ${status}`,
+      {
+        taskId: id,
+        title: prevTask?.title || id,
+        previousStatus: prevTask?.status || '',
+        status,
+        priority: prevTask?.priority || 'Medium',
+      }
+    );
+  };
+
+  // Workflows
+  const handleSaveWorkflow = (draft: WorkflowDraft) => {
+    const scoped: WorkflowDraft = { ...draft, workspaceId: activeWorkspace.id };
+    setState((prev) => {
+      const exists = prev.workflows.some((w) => w.id === scoped.id);
+      return {
+        ...prev,
+        workflows: exists
+          ? prev.workflows.map((w) => (w.id === scoped.id ? scoped : w))
+          : [scoped, ...prev.workflows],
+        workflowHistory: [
+          {
+            id: `wh-${Date.now()}`,
+            workspaceId: prev.activeWorkspaceId,
+            workflowId: scoped.id,
+            workflowName: scoped.name,
+            eventType: 'Draft Saved',
+            result: 'Passed Validation',
+            summary: `Saved draft containing ${scoped.nodes.length} nodes and ${scoped.edges.length} connections.`,
+            actor: actorName,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.workflowHistory,
+        ],
+        auditLogs: appendAudit(prev, {
+          actor: actorName,
+          actorRole: 'Owner',
+          action: `Saved workflow draft: ${scoped.name}`,
+          category: 'Workflow',
+          outcome: 'Recorded',
+          detail: 'Stored locally in workspace drafts.',
+        }),
+      };
+    });
+    notify('success', `Saved draft "${scoped.name}".`);
+  };
+
+  const handleRecordValidation = (
+    draft: WorkflowDraft,
+    result: { valid: boolean; message: string; warnings: string[]; issues: string[] }
+  ) => {
+    const scoped: WorkflowDraft = { ...draft, workspaceId: activeWorkspace.id };
+    setState((prev) => {
+      const exists = prev.workflows.some((w) => w.id === scoped.id);
+      return {
+        ...prev,
+        workflows: exists
+          ? prev.workflows.map((w) => (w.id === scoped.id ? scoped : w))
+          : [scoped, ...prev.workflows],
+        workflowHistory: [
+          {
+            id: `wh-${Date.now()}`,
+            workspaceId: prev.activeWorkspaceId,
+            workflowId: scoped.id,
+            workflowName: scoped.name,
+            eventType: 'Structure Validated',
+            result: result.valid ? 'Backend Disconnected' : 'Warning',
+            summary: result.message,
+            actor: actorName,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.workflowHistory,
+        ],
+        auditLogs: appendAudit(prev, {
+          actor: actorName,
+          actorRole: 'Owner',
+          action: `Dry-run validated workflow: ${scoped.name}`,
+          category: 'Workflow',
+          outcome: result.valid ? 'Recorded' : 'Blocked',
+          detail: result.message,
+        }),
+      };
+    });
+    notify(
+      result.valid ? 'info' : 'warning',
+      result.valid ? 'Dry-run validated structure.' : 'Dry-run found structural issues.'
+    );
+  };
+
+  // Phase 4: Workflow Engine Helpers & API Handlers
+  const applyWorkflowEffects = (effects: WorkflowInternalEffect[] | undefined) => {
+    if (!effects || effects.length === 0) return;
+    setState((prev) => {
+      let tasks = [...prev.tasks];
+      let projects = [...prev.projects];
+      let comments = [...prev.taskComments];
+      let messages = [...prev.messages];
+      let notifications = [...prev.notifications];
+      let auditLogs = [...prev.auditLogs];
+      const now = new Date().toISOString();
+
+      for (const eff of effects) {
+        const d = eff.data || {};
+        if (eff.type === 'create_task') {
+          const newTask: TaskItem = {
+            id: `tsk-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: prev.activeWorkspaceId,
+            title: String(d.title || eff.label || 'Workflow Task'),
+            description: String(d.description || 'Created by Phase 4 workflow execution.'),
+            assigneeType: d.assigneeType === 'agent' ? 'agent' : 'human',
+            assigneeId: String(d.assigneeId || 'unassigned'),
+            assigneeName: String(d.assigneeName || 'Unassigned'),
+            priority: (d.priority as TaskPriority) || 'Medium',
+            status: 'To Do',
+            boardStatus: 'To Do',
+            dueDate: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
+            demoCreditsEstimated: d.assigneeType === 'agent' ? 2 : 0,
+            requiresHumanApproval: false,
+            approvalGranted: true,
+            dependencies: [],
+            attempts: 0,
+            createdAt: now,
+          };
+          tasks = [newTask, ...tasks];
+        } else if (eff.type === 'update_task' && d.taskId) {
+          const nextStatus = (d.status as TaskStatus) || 'In Progress';
+          tasks = tasks.map((t) =>
+            t.id === String(d.taskId)
+              ? { ...t, status: nextStatus, description: d.description ? String(d.description) : t.description }
+              : t
+          );
+        } else if ((eff.type === 'assign_task' || eff.type === 'assign_ai_agent') && d.taskId) {
+          tasks = tasks.map((t) =>
+            t.id === String(d.taskId)
+              ? {
+                  ...t,
+                  assigneeType: eff.type === 'assign_ai_agent' ? 'agent' : 'human',
+                  assigneeId: String(d.assigneeId || t.assigneeId),
+                  assigneeName: String(d.assigneeName || t.assigneeName),
+                }
+              : t
+          );
+        } else if (eff.type === 'add_task_comment' && d.taskId) {
+          const c: TaskComment = {
+            id: `cmt-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: prev.activeWorkspaceId,
+            taskId: String(d.taskId),
+            authorId: 'workflow-engine',
+            authorName: 'Workflow Engine',
+            authorRole: 'AI Agent',
+            authorType: 'agent',
+            body: String(d.body || d.description || eff.label),
+            createdAt: now,
+          };
+          comments = [...comments, c];
+        } else if (eff.type === 'create_project') {
+          const prj: Project = {
+            id: `prj-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: prev.activeWorkspaceId,
+            name: String(d.projectName || d.title || 'Workflow Project'),
+            description: String(d.description || 'Created by automation workflow.'),
+            status: 'Active',
+            ownerName: actorName,
+            targetDate: new Date(Date.now() + 86400000 * 14).toISOString().slice(0, 10),
+            memberIds: [],
+            agentIds: [],
+            sharedNotes: '',
+            createdAt: now,
+            updatedAt: now,
+          };
+          projects = [prj, ...projects];
+        } else if (eff.type === 'update_project' && d.projectId) {
+          projects = projects.map((p) =>
+            p.id === String(d.projectId)
+              ? { ...p, status: (d.status as ProjectStatus) || p.status, updatedAt: now }
+              : p
+          );
+        } else if (eff.type === 'send_internal_message') {
+          const msg: ChatMessage = {
+            id: `msg-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: prev.activeWorkspaceId,
+            channelType: d.projectId ? 'project' : 'workspace',
+            projectId: d.projectId ? String(d.projectId) : undefined,
+            senderId: 'workflow-engine',
+            senderName: 'Workflow Engine',
+            senderRole: 'System',
+            body: String(d.body || d.description || eff.label),
+            readByIds: [],
+            createdAt: now,
+          };
+          messages = [...messages, msg];
+        } else if (eff.type === 'create_notification' || eff.type === 'request_human_approval') {
+          const notif: WorkspaceNotification = {
+            id: `ntf-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: prev.activeWorkspaceId,
+            type: eff.type === 'request_human_approval' ? 'review_requested' : 'project_updated',
+            title: String(d.title || eff.label),
+            detail: String(d.detail || d.description || 'Triggered by workflow engine.'),
+            targetRoute: 'workflows',
+            targetId: d.targetId ? String(d.targetId) : undefined,
+            read: false,
+            createdAt: now,
+          };
+          notifications = [notif, ...notifications];
+        }
+
+        auditLogs = [
+          {
+            id: `aud-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: prev.activeWorkspaceId,
+            actor: 'Workflow Engine',
+            actorRole: 'System',
+            action: `Executed internal action: ${eff.type}`,
+            category: 'Workflow',
+            outcome: 'Allowed',
+            detail: eff.label,
+            timestamp: now,
+          },
+          ...auditLogs,
+        ];
+      }
+
+      return { ...prev, tasks, projects, taskComments: comments, messages, notifications, auditLogs };
+    });
+  };
+
+  const getWorkflowAgentPayload = () =>
+    stateRef.current.agents
+      .filter((a) => a.workspaceId === stateRef.current.activeWorkspaceId)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        role: a.role,
+        instructions: a.instructions,
+        capabilities: a.capabilities,
+      }));
+
+  const emitWorkflowEvent = async (
+    eventType: TriggerEventType,
+    idempotencyKey: string,
+    summary: string,
+    payload: Record<string, unknown>
+  ) => {
+    try {
+      const res = await fetch('/api/workflows/events/emit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: stateRef.current.activeWorkspaceId,
+          eventType,
+          idempotencyKey,
+          summary,
+          payload,
+          actorName,
+          actorRole,
+          availableAgents: getWorkflowAgentPayload(),
+        }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      if (Array.isArray(data.effects) && data.effects.length > 0) {
+        applyWorkflowEffects(data.effects as WorkflowInternalEffect[]);
+      }
+      if (Array.isArray(data.executions) && data.executions.length > 0) {
+        notify('info', `Event "${eventType}" triggered ${data.executions.length} active workflow(s).`);
+      }
+    } catch {
+      // event dispatch is non-blocking for primary UI mutations
+    }
+  };
+
+  const handleSaveWorkflowP4 = async (draft: WorkflowDraft): Promise<WorkflowDraft | null> => {
+    try {
+      const res = await fetch('/api/workflows/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...draft,
+          workspaceId: activeWorkspace.id,
+          actorRole,
+          actorName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Could not save workflow.');
+        return null;
+      }
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      handleSaveWorkflow(data.workflow as WorkflowDraft);
+      return data.workflow as WorkflowDraft;
+    } catch {
+      notify('warning', 'Server unreachable while saving workflow.');
+      return null;
+    }
+  };
+
+  const handleDuplicateWorkflow = async (id: string): Promise<WorkflowDraft | null> => {
+    try {
+      const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole, actorName }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Could not duplicate workflow.');
+        return null;
+      }
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      notify('success', `Duplicated workflow as "${data.workflow.name}".`);
+      return data.workflow as WorkflowDraft;
+    } catch {
+      notify('warning', 'Server unreachable while duplicating workflow.');
+      return null;
+    }
+  };
+
+  const handleToggleWorkflowActive = async (id: string, active: boolean): Promise<string | null> => {
+    try {
+      const res = await fetch(
+        `/api/workflows/${encodeURIComponent(id)}/${active ? 'activate' : 'deactivate'}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) return data?.error || 'Status update rejected.';
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      notify(active ? 'success' : 'info', active ? 'Workflow activated.' : 'Workflow deactivated.');
+      return null;
+    } catch {
+      return 'Server unreachable.';
+    }
+  };
+
+  const handleDeleteWorkflow = async (id: string): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/workflows/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) return data?.error || 'Delete rejected.';
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      notify('info', 'Workflow removed.');
+      return null;
+    } catch {
+      return 'Server unreachable.';
+    }
+  };
+
+  const handleExecuteWorkflow = async (
+    id: string,
+    mode: ExecutionMode,
+    payload: Record<string, unknown>
+  ): Promise<{ execution?: WorkflowExecutionRecord; steps?: WorkflowExecutionStepRecord[]; error?: string }> => {
+    try {
+      const authHdrs = mode === 'live' ? await getAuthHeaders() : {};
+      const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          actorRole,
+          actorName,
+          mode,
+          triggerEvent: 'manual',
+          payload,
+          idempotencyKey: `manual-${id}-${Date.now()}`,
+          availableAgents: getWorkflowAgentPayload(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Workflow execution failed.');
+        return { error: data?.error || 'Workflow execution failed.' };
+      }
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      const exec = data.execution as WorkflowExecutionRecord;
+      if (exec?.internalEffects?.length) {
+        applyWorkflowEffects(exec.internalEffects);
+      }
+      notify(
+        exec.status === 'Completed' ? 'success' : exec.status === 'Waiting Approval' ? 'info' : 'warning',
+        `Workflow run finished with status: ${exec.status}.`
+      );
+      return { execution: exec, steps: data.steps as WorkflowExecutionStepRecord[] };
+    } catch {
+      return { error: 'Server unreachable while executing workflow.' };
+    }
+  };
+
+  const handleRetryWorkflowExecution = async (execId: string) => {
+    try {
+      const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          actorRole,
+          availableAgents: getWorkflowAgentPayload(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Retry rejected.');
+        return;
+      }
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      if (data.execution?.internalEffects?.length) {
+        applyWorkflowEffects(data.execution.internalEffects as WorkflowInternalEffect[]);
+      }
+      notify('info', `Retry finished with status: ${data.execution?.status}.`);
+    } catch {
+      notify('warning', 'Server unreachable during retry.');
+    }
+  };
+
+  const handleCancelWorkflowExecution = async (execId: string) => {
+    try {
+      const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Cancel rejected.');
+        return;
+      }
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      notify('info', 'Execution cancelled.');
+    } catch {
+      notify('warning', 'Server unreachable.');
+    }
+  };
+
+  const handleDecideWorkflowApproval = async (
+    approvalId: string,
+    decision: 'Approved' | 'Rejected' | 'Changes Requested',
+    comment: string
+  ): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/workflows/approvals/${encodeURIComponent(approvalId)}/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          actorRole,
+          actorName,
+          decision,
+          comment,
+          availableAgents: getWorkflowAgentPayload(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) return data?.error || 'Approval decision rejected.';
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      if (data.execution?.internalEffects?.length) {
+        applyWorkflowEffects(data.execution.internalEffects as WorkflowInternalEffect[]);
+      }
+      notify(decision === 'Approved' ? 'success' : 'warning', `Workflow approval marked ${decision}.`);
+      if (decision === 'Approved') {
+        void emitWorkflowEvent(
+          'human_approval_received',
+          `wf-approval-${approvalId}`,
+          `Workflow approval granted (${approvalId})`,
+          { approvalId, decision, workflowId: data.approval?.workflowId }
+        );
+      }
+      return null;
+    } catch {
+      return 'Server unreachable.';
+    }
+  };
+
+  const handleSaveWorkflowSchedule = async (data: {
+    workflowId: string;
+    workflowName: string;
+    frequency: 'once' | 'daily' | 'weekly';
+    timeOfDay: string;
+    timezone: string;
+    status: 'Paused' | 'Manual Only';
+  }) => {
+    try {
+      const res = await fetch('/api/workflows/schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...data, workspaceId: activeWorkspace.id, actorRole }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notify('warning', json?.error || 'Schedule save rejected.');
+        return;
+      }
+      if (json.state) setWfEngine(json.state as WorkflowEngineState);
+      notify('success', `Schedule saved (${data.status}).`);
+    } catch {
+      notify('warning', 'Server unreachable.');
+    }
+  };
+
+  const handleRegisterSecretMeta = async (name: string, scope: string): Promise<string | null> => {
+    try {
+      const res = await fetch('/api/workflows/secrets-metadata', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole, name, scope }),
+      });
+      const json = await res.json();
+      if (!res.ok) return json?.error || 'Secret metadata update rejected.';
+      if (json.state) setWfEngine(json.state as WorkflowEngineState);
+      notify('success', `Registered metadata reference "${name}".`);
+      return null;
+    } catch {
+      return 'Server unreachable.';
+    }
+  };
+
+  const handleUseWorkflowTemplate = async (draft: WorkflowDraft) => {
+    const saved = await handleSaveWorkflowP4({
+      ...draft,
+      id: `wf-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      status: 'Draft',
+      isTemplate: false,
+      templateId: draft.templateId || draft.id,
+    });
+    if (saved) {
+      setBuilderWorkflowId(saved.id);
+      navigate('automation');
+    }
+  };
+
+  // Human team
+  const handleInviteMember = (data: {
+    name: string;
+    email: string;
+    role: WorkspaceRole;
+    title: string;
+  }) => {
+    const member: HumanMember = {
+      id: `mem-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      name: data.name,
+      email: data.email,
+      role: data.role,
+      title: data.title,
+      status: 'Invited',
+      canApproveExternal: data.role === 'Admin' || data.role === 'Owner',
+      joinedAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      members: [...prev.members, member],
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `Invited team member ${data.name}`,
+        category: 'Team',
+        outcome: 'Recorded',
+        detail: `Assigned ${data.role} role (${data.email}).`,
+      }),
+    }));
+    notify('success', `Invite recorded for ${data.name}.`);
+  };
+
+  const handleUpdateMemberRole = (id: string, role: WorkspaceRole) => {
+    if (activeCloudReady) {
+      void cloudUpdateMember(activeWorkspace.id, id, { role })
+        .then(() => notify('success', `Role updated to ${role} in Firestore.`))
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      members: prev.members.map((m) => (m.id === id ? { ...m, role } : m)),
+    }));
+    notify('success', `Role updated to ${role}.`);
+  };
+
+  const handleToggleExternalApproval = (id: string) => {
+    if (activeCloudReady) {
+      const target = cloudMembers.find((m) => m.id === id);
+      if (!target) return;
+      void cloudUpdateMember(activeWorkspace.id, id, {
+        canApproveExternal: !target.canApproveExternal,
+      })
+        .then(() => notify('info', 'External approval permission updated in Firestore.'))
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      members: prev.members.map((m) =>
+        m.id === id ? { ...m, canApproveExternal: !m.canApproveExternal } : m
+      ),
+    }));
+    notify('info', 'External approval permission updated.');
+  };
+
+  const handleRemoveMember = (id: string) => {
+    if (activeCloudReady) {
+      void cloudRemoveMember(activeWorkspace.id, id)
+        .then(() => notify('info', 'Team member removed from Firestore workspace.'))
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      members: prev.members.filter((m) => m.id !== id),
+    }));
+    notify('info', 'Team member removed.');
+  };
+
+  const handleDecideApproval = (id: string, decision: 'Approved' | 'Rejected') => {
+    const req = state.approvalRequests.find((r) => r.id === id);
+    setState((prev) => ({
+      ...prev,
+      approvalRequests: prev.approvalRequests.map((r) =>
+        r.id === id ? { ...r, status: decision, decidedBy: actorName } : r
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: 'Owner',
+        action: `${decision} external action request`,
+        category: 'Approval',
+        outcome: decision === 'Approved' ? 'Allowed' : 'Blocked',
+        detail: `${req?.actionTitle || id} (target connector not wired; no external call sent.)`,
+      }),
+    }));
+    notify(
+      decision === 'Approved' ? 'info' : 'warning',
+      decision === 'Approved'
+        ? 'Approval recorded (external system not connected).'
+        : 'External action request rejected.'
+    );
+  };
+
+  // Phase 3: Projects, Task Board, Comments, Reassignment, Chat, Invitations, Reviews, Notifications
+  const handleCreateProject = (data: {
+    name: string;
+    description: string;
+    status: ProjectStatus;
+    targetDate: string;
+    memberIds: string[];
+    agentIds: string[];
+  }) => {
+    const now = new Date().toISOString();
+    const project: Project = {
+      id: `prj-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      ownerName: actorName,
+      sharedNotes: '',
+      createdAt: now,
+      updatedAt: now,
+      ...data,
+    };
+    if (activeCloudReady) {
+      void cloudCreateProject(project)
+        .then(() => {
+          notify('success', `Project "${data.name}" saved to Firestore.`);
+          void cloudAppendActivityLog({
+            workspaceId: activeWorkspace.id,
+            actor: actorName,
+            actorRole,
+            action: `Created project: ${data.name}`,
+            category: 'Project',
+            outcome: 'Allowed',
+            detail: `Status: ${data.status} · Target: ${data.targetDate}`,
+          }).catch(() => undefined);
+          void emitWorkflowEvent(
+            'project_created',
+            `project-created-${project.id}`,
+            `Project created: ${project.name}`,
+            { projectId: project.id, name: project.name, status: project.status }
+          );
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      projects: [project, ...prev.projects],
+      notifications: appendNotification(prev, {
+        type: 'project_updated',
+        title: `Project created: ${data.name}`,
+        detail: `${data.memberIds.length} human members and ${data.agentIds.length} AI agents assigned.`,
+        targetRoute: 'project-details',
+        targetId: project.id,
+      }),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `Created project: ${data.name}`,
+        category: 'Project',
+        outcome: 'Allowed',
+        detail: `Status: ${data.status} · Target: ${data.targetDate}`,
+      }),
+    }));
+    notify('success', `Project "${data.name}" created.`);
+    void emitWorkflowEvent(
+      'project_created',
+      `project-created-${project.id}`,
+      `Project created: ${project.name}`,
+      { projectId: project.id, name: project.name, status: project.status }
+    );
+  };
+
+  const handleUpdateProject = (id: string, patch: Partial<Project>) => {
+    const proj = wsProjects.find((p) => p.id === id);
+    if (activeCloudReady) {
+      void cloudUpdateProject(id, patch)
+        .then(() => {
+          notify('success', 'Project updated in Firestore.');
+          void cloudAppendActivityLog({
+            workspaceId: activeWorkspace.id,
+            actor: actorName,
+            actorRole,
+            action: `Updated project: ${proj?.name || id}`,
+            category: 'Project',
+            outcome: 'Allowed',
+            detail: 'Saved project notes, status, or team roster changes.',
+          }).catch(() => undefined);
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `Updated project: ${proj?.name || id}`,
+        category: 'Project',
+        outcome: 'Allowed',
+        detail: 'Saved project notes, status, or team roster changes.',
+      }),
+    }));
+    notify('success', 'Project updated.');
+  };
+
+  const handleCreateProjectTask = (data: {
+    projectId: string;
+    title: string;
+    description: string;
+    assigneeType: 'agent' | 'human';
+    assigneeId: string;
+    assigneeName: string;
+    priority: TaskPriority;
+    dueDate: string;
+    boardStatus: BoardColumnStatus;
+    requiresHumanApproval: boolean;
+  }) => {
+    const statusMap: Record<BoardColumnStatus, TaskStatus> = {
+      Backlog: 'Backlog',
+      'To Do': 'To Do',
+      'In Progress': 'In Progress',
+      'In Review': 'In Review',
+      Completed: 'Completed',
+      Blocked: 'Blocked',
+    };
+    const newTask: TaskItem = {
+      id: `tsk-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      projectId: data.projectId,
+      title: data.title,
+      description: data.description,
+      assigneeType: data.assigneeType,
+      assigneeId: data.assigneeId,
+      assigneeName: data.assigneeName,
+      priority: data.priority,
+      status: statusMap[data.boardStatus],
+      boardStatus: data.boardStatus,
+      dueDate: data.dueDate,
+      demoCreditsEstimated: data.assigneeType === 'agent' ? 2 : 0,
+      requiresHumanApproval: data.requiresHumanApproval,
+      approvalGranted: !data.requiresHumanApproval,
+      dependencies: [],
+      attempts: 0,
+      createdAt: new Date().toISOString(),
+    };
+    if (activeCloudReady) {
+      void cloudCreateTask(newTask)
+        .then(() => {
+          notify('success', `Added "${data.title}" to cloud board.`);
+          void cloudAppendActivityLog({
+            workspaceId: activeWorkspace.id,
+            actor: actorName,
+            actorRole,
+            action: `Added board task: ${data.title}`,
+            category: 'Project',
+            outcome: 'Recorded',
+            detail: `Assigned to ${data.assigneeName} (${data.boardStatus}).`,
+          }).catch(() => undefined);
+          void emitWorkflowEvent(
+            'task_created',
+            `board-task-${newTask.id}`,
+            `New board task created: ${newTask.title}`,
+            {
+              taskId: newTask.id,
+              projectId: newTask.projectId,
+              title: newTask.title,
+              priority: newTask.priority,
+              status: newTask.status,
+            }
+          );
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      tasks: [newTask, ...prev.tasks],
+      notifications: appendNotification(prev, {
+        type: 'task_assigned',
+        title: `Task added: ${data.title}`,
+        detail: `Assigned to ${data.assigneeName} (${data.assigneeType}) in column ${data.boardStatus}.`,
+        targetRoute: 'task-details',
+        targetId: newTask.id,
+      }),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `Added board task: ${data.title}`,
+        category: 'Project',
+        outcome: 'Recorded',
+        detail: `Assigned to ${data.assigneeName} (${data.boardStatus}).`,
+      }),
+    }));
+    notify('success', `Added "${data.title}" to board.`);
+    void emitWorkflowEvent(
+      'task_created',
+      `board-task-${newTask.id}`,
+      `New board task created: ${newTask.title}`,
+      {
+        taskId: newTask.id,
+        projectId: newTask.projectId,
+        title: newTask.title,
+        priority: newTask.priority,
+        status: newTask.status,
+      }
+    );
+  };
+
+  const handleMoveTaskBoardStatus = (taskId: string, boardStatus: BoardColumnStatus) => {
+    const statusMap: Record<BoardColumnStatus, TaskStatus> = {
+      Backlog: 'Backlog',
+      'To Do': 'To Do',
+      'In Progress': 'In Progress',
+      'In Review': 'In Review',
+      Completed: 'Completed',
+      Blocked: 'Blocked',
+    };
+    const target = wsTasks.find((t) => t.id === taskId);
+    if (activeCloudReady) {
+      void cloudUpdateTaskStatus(taskId, statusMap[boardStatus], boardStatus)
+        .then(() => {
+          notify('info', `Task moved to ${boardStatus} in Firestore.`);
+          void emitWorkflowEvent(
+            'task_status_changed',
+            `board-status-${taskId}-${boardStatus}-${Date.now()}`,
+            `Task "${target?.title || taskId}" moved to ${boardStatus}`,
+            {
+              taskId,
+              projectId: target?.projectId,
+              title: target?.title || taskId,
+              previousStatus: target?.boardStatus || target?.status || '',
+              status: boardStatus,
+              priority: target?.priority || 'Medium',
+            }
+          );
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.id === taskId ? { ...t, boardStatus, status: statusMap[boardStatus] } : t
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `Moved task "${target?.title || taskId}" to ${boardStatus}`,
+        category: 'Project',
+        outcome: 'Allowed',
+        detail: 'Board status updated across project view.',
+      }),
+    }));
+    notify('info', `Task moved to ${boardStatus}.`);
+    void emitWorkflowEvent(
+      'task_status_changed',
+      `board-status-${taskId}-${boardStatus}-${Date.now()}`,
+      `Task "${target?.title || taskId}" moved to ${boardStatus}`,
+      {
+        taskId,
+        projectId: target?.projectId,
+        title: target?.title || taskId,
+        previousStatus: target?.boardStatus || target?.status || '',
+        status: boardStatus,
+        priority: target?.priority || 'Medium',
+      }
+    );
+  };
+
+  const handleReassignTask = (
+    taskId: string,
+    assigneeType: 'agent' | 'human',
+    assigneeId: string,
+    assigneeName: string
+  ) => {
+    const target = wsTasks.find((t) => t.id === taskId);
+    const prevName = target?.assigneeName || 'Unassigned';
+    if (activeCloudReady) {
+      void cloudUpdateTaskFields(taskId, {
+        assigneeType,
+        assigneeId,
+        assigneeName,
+        reassignedAt: new Date().toISOString(),
+      })
+        .then(() => {
+          notify('success', `Reassigned task to ${assigneeName} in Firestore.`);
+          void cloudAppendActivityLog({
+            workspaceId: activeWorkspace.id,
+            actor: actorName,
+            actorRole,
+            action: `Reassigned task: ${target?.title || taskId}`,
+            category: 'Collaboration',
+            outcome: 'Allowed',
+            detail: `${prevName} -> ${assigneeName} (${assigneeType}).`,
+          }).catch(() => undefined);
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              assigneeType,
+              assigneeId,
+              assigneeName,
+              reassignedAt: new Date().toISOString(),
+            }
+          : t
+      ),
+      notifications: appendNotification(prev, {
+        type: 'task_reassigned',
+        title: `Task reassigned: ${target?.title || taskId}`,
+        detail: `Moved from ${prevName} to ${assigneeName} (${assigneeType}).`,
+        targetRoute: 'task-details',
+        targetId: taskId,
+      }),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `Reassigned task: ${target?.title || taskId}`,
+        category: 'Collaboration',
+        outcome: 'Allowed',
+        detail: `${prevName} -> ${assigneeName} (${assigneeType}).`,
+      }),
+    }));
+    notify('success', `Reassigned task to ${assigneeName}.`);
+  };
+
+  const handleUpdateTaskMeta = (
+    taskId: string,
+    patch: { projectId?: string; attachmentNote?: string }
+  ) => {
+    if (activeCloudReady) {
+      void cloudUpdateTaskFields(taskId, patch)
+        .then(() => notify('success', 'Task details saved to Firestore.'))
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch } : t)),
+    }));
+    notify('success', 'Task details saved.');
+  };
+
+  const handleAddTaskComment = (taskId: string, body: string) => {
+    const task = stateRef.current.tasks.find((t) => t.id === taskId);
+    const comment: TaskComment = {
+      id: `cmt-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      taskId,
+      authorId: actorId,
+      authorName: actorName,
+      authorRole: actorRole,
+      authorType: 'human',
+      body,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      taskComments: [...prev.taskComments, comment],
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `Commented on task: ${task?.title || taskId}`,
+        category: 'Collaboration',
+        outcome: 'Recorded',
+        detail: body.slice(0, 120),
+      }),
+    }));
+    notify('success', 'Comment posted.');
+  };
+
+  const handleCreateInvitation = async (data: {
+    name: string;
+    email: string;
+    role: WorkspaceRole;
+  }): Promise<string | null> => {
+    if (activeCloudReady) {
+      try {
+        const inv = await cloudCreateInvitation({
+          workspaceId: activeWorkspace.id,
+          name: data.name,
+          email: data.email,
+          role: data.role,
+          actorName,
+        });
+        notify('info', `In-app invitation saved to Firestore for ${inv.name}. No email was sent.`);
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : classifyFirestoreError(err).message;
+      }
+    }
+    try {
+      const res = await fetch('/api/collab/invitations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          actorRole,
+          name: data.name,
+          email: data.email,
+          role: data.role,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        return json?.error || 'Could not create invitation.';
+      }
+      const inv: WorkspaceInvitation = {
+        id: json.id,
+        workspaceId: activeWorkspace.id,
+        email: json.email,
+        name: json.name,
+        role: json.role,
+        invitedBy: actorName,
+        status: 'Pending In-App',
+        deliveryMode: 'in_app_only',
+        emailSent: false,
+        resendCount: 0,
+        createdAt: json.createdAt,
+      };
+      setState((prev) => ({
+        ...prev,
+        invitations: [inv, ...prev.invitations],
+        auditLogs: appendAudit(prev, {
+          actor: actorName,
+          actorRole,
+          action: `Recorded in-app invitation for ${inv.email}`,
+          category: 'Team',
+          outcome: 'Recorded',
+          detail: `Role: ${inv.role} · Email NOT sent (no provider configured).`,
+        }),
+      }));
+      notify('info', `In-app invitation recorded for ${inv.name}. No email was sent.`);
+      return null;
+    } catch {
+      return 'Server unreachable while creating invitation.';
+    }
+  };
+
+  const handleRespondInvitation = (
+    id: string,
+    action: 'accept' | 'reject' | 'resend' | 'revoke'
+  ) => {
+    const inv = wsInvitations.find((i) => i.id === id);
+    if (!inv) return;
+
+    const isCloudInvite = activeCloudReady || incomingInvitations.some((i) => i.id === id);
+    if (isCloudInvite && user?.authMode === 'firebase_auth') {
+      if (action === 'accept') {
+        void cloudAcceptInvitation(inv)
+          .then(() => {
+            setActiveCloudWorkspaceId(inv.workspaceId);
+            notify('success', `Accepted invitation and joined workspace as ${inv.role}.`);
+          })
+          .catch((err) => {
+            notify('warning', err instanceof Error ? err.message : classifyFirestoreError(err).message);
+          });
+        return;
+      }
+      void cloudUpdateInvitationStatus(inv, action)
+        .then(() => {
+          notify(
+            'info',
+            action === 'resend'
+              ? `In-app invite refreshed for ${inv.name}. No email sent.`
+              : `Invitation ${action === 'reject' ? 'rejected' : 'revoked'}.`
+          );
+        })
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+
+    if (action === 'resend') {
+      setState((prev) => ({
+        ...prev,
+        invitations: prev.invitations.map((i) =>
+          i.id === id ? { ...i, resendCount: i.resendCount + 1 } : i
+        ),
+        auditLogs: appendAudit(prev, {
+          actor: actorName,
+          actorRole,
+          action: `Refreshed in-app invitation for ${inv.email}`,
+          category: 'Team',
+          outcome: 'Recorded',
+          detail: 'Email not sent (in-app ledger only).',
+        }),
+      }));
+      notify('info', `In-app invite refreshed for ${inv.name}. No email sent.`);
+      return;
+    }
+
+    if (action === 'accept') {
+      const member: HumanMember = {
+        id: `mem-${Date.now()}`,
+        workspaceId: inv.workspaceId,
+        name: inv.name,
+        email: inv.email,
+        role: inv.role,
+        title: inv.role,
+        status: 'Active',
+        canApproveExternal: inv.role === 'Admin' || inv.role === 'Owner',
+        joinedAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        invitations: prev.invitations.map((i) =>
+          i.id === id ? { ...i, status: 'Accepted', respondedAt: new Date().toISOString() } : i
+        ),
+        members: [...prev.members, member],
+        notifications: appendNotification(prev, {
+          type: 'member_joined',
+          title: `${inv.name} joined the workspace`,
+          detail: `Accepted in-app invitation as ${inv.role}.`,
+          targetRoute: 'team',
+        }),
+        auditLogs: appendAudit(prev, {
+          actor: inv.name,
+          actorRole: inv.role,
+          action: `Accepted workspace invitation`,
+          category: 'Team',
+          outcome: 'Allowed',
+          detail: `${inv.email} added to active directory as ${inv.role}.`,
+        }),
+      }));
+      notify('success', `${inv.name} added to workspace members.`);
+      return;
+    }
+
+    const nextStatus = action === 'reject' ? 'Rejected' : 'Revoked';
+    setState((prev) => ({
+      ...prev,
+      invitations: prev.invitations.map((i) =>
+        i.id === id ? { ...i, status: nextStatus, respondedAt: new Date().toISOString() } : i
+      ),
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `${nextStatus} invitation for ${inv.email}`,
+        category: 'Team',
+        outcome: 'Recorded',
+        detail: `Status moved to ${nextStatus}.`,
+      }),
+    }));
+    notify('info', `Invitation ${nextStatus.toLowerCase()}.`);
+  };
+
+  const handleSendChatMessage = async (
+    channelType: 'workspace' | 'project',
+    projectId: string | undefined,
+    body: string
+  ): Promise<string | null> => {
+    try {
+      const res = await fetch('/api/collab/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actorRole, body }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        return json?.error || 'Could not post message.';
+      }
+      const msg: ChatMessage = {
+        id: json.id,
+        workspaceId: activeWorkspace.id,
+        channelType,
+        projectId,
+        senderId: actorId,
+        senderName: actorName,
+        senderRole: actorRole,
+        body: json.body,
+        readByIds: [actorId],
+        createdAt: json.timestamp,
+      };
+      if (activeCloudReady) {
+        try {
+          await cloudSendMessage(msg);
+          return null;
+        } catch (err) {
+          return classifyFirestoreError(err).message;
+        }
+      }
+      const proj = projectId
+        ? stateRef.current.projects.find((p) => p.id === projectId)
+        : undefined;
+      setState((prev) => ({
+        ...prev,
+        messages: [...prev.messages, msg],
+        notifications: appendNotification(prev, {
+          type: 'message_received',
+          title: proj ? `Message in #${proj.name}` : 'Message in #workspace-general',
+          detail: `${actorName}: ${body.slice(0, 90)}`,
+          targetRoute: 'team-chat',
+          targetId: projectId || 'workspace',
+        }),
+      }));
+      return null;
+    } catch {
+      return 'Server unreachable while sending message.';
+    }
+  };
+
+  const handleMarkChannelRead = (channelId: string) => {
+    if (activeCloudReady) {
+      const unreadIds = cloudMessages
+        .filter((m) => {
+          const match =
+            channelId === 'workspace'
+              ? m.channelType === 'workspace'
+              : m.channelType === 'project' && m.projectId === channelId;
+          return match && !m.readByIds.includes(actorId);
+        })
+        .map((m) => m.id);
+      if (unreadIds.length > 0) {
+        void cloudMarkMessagesRead(unreadIds).catch(() => undefined);
+      }
+      return;
+    }
+    setState((prev) => {
+      const hasUnread = prev.messages.some((m) => {
+        if (m.workspaceId !== prev.activeWorkspaceId) return false;
+        const match =
+          channelId === 'workspace'
+            ? m.channelType === 'workspace'
+            : m.channelType === 'project' && m.projectId === channelId;
+        return match && !m.readByIds.includes(actorId);
+      });
+      if (!hasUnread) return prev;
+      return {
+        ...prev,
+        messages: prev.messages.map((m) => {
+          if (m.workspaceId !== prev.activeWorkspaceId) return m;
+          const match =
+            channelId === 'workspace'
+              ? m.channelType === 'workspace'
+              : m.channelType === 'project' && m.projectId === channelId;
+          if (!match || m.readByIds.includes(actorId)) return m;
+          return { ...m, readByIds: [...m.readByIds, actorId] };
+        }),
+      };
+    });
+  };
+
+  const handleSubmitReview = async (data: {
+    taskId: string;
+    decision: 'Approved' | 'Rejected' | 'Changes Requested';
+    notes: string;
+    revisionInstructions?: string;
+  }): Promise<string | null> => {
+    try {
+      const res = await fetch('/api/collab/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          actorRole,
+          decision: data.decision,
+          notes: data.notes,
+          revisionInstructions: data.revisionInstructions,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        return json?.error || 'Review rejected by server validation.';
+      }
+      const task = wsTasks.find((t) => t.id === data.taskId);
+      const output = task?.latestOutputId
+        ? stateRef.current.agentOutputs.find((o) => o.id === task.latestOutputId)
+        : undefined;
+      const rec: ReviewRecord = {
+        id: `rev-${Date.now()}`,
+        workspaceId: activeWorkspace.id,
+        taskId: data.taskId,
+        taskTitle: task?.title || data.taskId,
+        agentId: task?.assigneeType === 'agent' ? task.assigneeId : undefined,
+        agentName: task?.assigneeType === 'agent' ? task.assigneeName : undefined,
+        reviewerName: actorName,
+        reviewerRole: actorRole,
+        decision: data.decision,
+        notes: json.notes || `${data.decision} by ${actorName}.`,
+        revisionInstructions: json.revisionInstructions,
+        outputSnapshot: output?.content.slice(0, 400),
+        createdAt: json.timestamp,
+      };
+      const nextBoardStatus: BoardColumnStatus =
+        data.decision === 'Approved'
+          ? 'Completed'
+          : data.decision === 'Rejected'
+          ? 'Blocked'
+          : 'In Review';
+
+      if (activeCloudReady) {
+        try {
+          await cloudSubmitReview({
+            review: rec,
+            nextTaskStatus: data.decision,
+            nextBoardStatus,
+            notificationTitle: `${data.decision}: ${task?.title || data.taskId}`,
+            notificationDetail: `${actorName} (${actorRole}): ${rec.notes}`,
+            auditAction: `${data.decision} deliverable: ${task?.title || data.taskId}`,
+            auditDetail: rec.revisionInstructions
+              ? `${rec.notes} · Revisions: ${rec.revisionInstructions}`
+              : rec.notes,
+          });
+          notify(
+            data.decision === 'Approved' ? 'success' : 'warning',
+            `Review saved to Firestore: ${data.decision}.`
+          );
+          if (data.decision === 'Approved') {
+            void emitWorkflowEvent(
+              'human_approval_received',
+              `review-approved-${rec.id}`,
+              `Human approval received for "${task?.title || data.taskId}"`,
+              { taskId: data.taskId, title: task?.title || data.taskId, reviewer: actorName, decision: 'Approved' }
+            );
+          }
+          return null;
+        } catch (err) {
+          return classifyFirestoreError(err).message;
+        }
+      }
+
+      setState((prev) => ({
+        ...prev,
+        reviews: [rec, ...prev.reviews],
+        tasks: prev.tasks.map((t) =>
+          t.id === data.taskId
+            ? {
+                ...t,
+                status: data.decision,
+                boardStatus: nextBoardStatus,
+                reviewNote: rec.notes,
+                revisionInstructions: rec.revisionInstructions || t.revisionInstructions,
+              }
+            : t
+        ),
+        notifications: appendNotification(prev, {
+          type: 'review_decided',
+          title: `${data.decision}: ${task?.title || data.taskId}`,
+          detail: `${actorName} (${actorRole}): ${rec.notes}`,
+          targetRoute: 'task-details',
+          targetId: data.taskId,
+        }),
+        auditLogs: appendAudit(prev, {
+          actor: actorName,
+          actorRole,
+          action: `${data.decision} deliverable: ${task?.title || data.taskId}`,
+          category: 'Approval',
+          outcome: data.decision === 'Approved' ? 'Allowed' : 'Blocked',
+          detail: rec.revisionInstructions
+            ? `${rec.notes} · Revisions: ${rec.revisionInstructions}`
+            : rec.notes,
+        }),
+      }));
+      notify(
+        data.decision === 'Approved' ? 'success' : 'warning',
+        `Review saved: ${data.decision}.`
+      );
+      if (data.decision === 'Approved') {
+        void emitWorkflowEvent(
+          'human_approval_received',
+          `review-approved-${rec.id}`,
+          `Human approval received for "${task?.title || data.taskId}"`,
+          { taskId: data.taskId, title: task?.title || data.taskId, reviewer: actorName, decision: 'Approved' }
+        );
+      }
+      return null;
+    } catch {
+      return 'Server unreachable while submitting review.';
+    }
+  };
+
+  const handleMarkNotificationRead = (id: string) => {
+    if (activeCloudReady) {
+      void cloudMarkNotificationRead(id).catch((err) =>
+        notify('warning', classifyFirestoreError(err).message)
+      );
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
+    }));
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    if (activeCloudReady) {
+      const unreadIds = cloudNotifications.filter((n) => !n.read).map((n) => n.id);
+      if (unreadIds.length === 0) return;
+      void cloudMarkAllNotificationsRead(unreadIds)
+        .then(() => notify('info', 'All workspace notifications marked read in Firestore.'))
+        .catch((err) => notify('warning', classifyFirestoreError(err).message));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.workspaceId === prev.activeWorkspaceId ? { ...n, read: true } : n
+      ),
+    }));
+    notify('info', 'All workspace notifications marked read.');
+  };
+
+  const handleOpenNotificationTarget = (targetRoute: PageRoute, targetId?: string) => {
+    if (targetRoute === 'task-details' && targetId) setSelectedTaskId(targetId);
+    if (targetRoute === 'project-details' && targetId) setSelectedProjectId(targetId);
+    if (targetRoute === 'team-chat' && targetId) setActiveChatChannelId(targetId);
+    navigate(targetRoute);
+  };
+
+  const hasPendingLocalMigration = useMemo(() => {
+    if (user?.authMode !== 'firebase_auth' || cloudStatus !== 'connected') return false;
+    if (migrationRecord?.status === 'completed') return false;
+    const cloudIds = new Set(cloudWorkspaces.map((w) => w.id));
+    return state.workspaces.some((w) => !cloudIds.has(w.id));
+  }, [user?.authMode, cloudStatus, migrationRecord?.status, cloudWorkspaces, state.workspaces]);
+
+  const showCloudSyncBanner =
+    user?.authMode === 'firebase_auth' &&
+    !migrationDismissed &&
+    (cloudStatus === 'error' ||
+      cloudStatus === 'loading' ||
+      migrationProgress !== null ||
+      migrationRecord?.status === 'partial_failed' ||
+      hasPendingLocalMigration);
+
+  const authModalElement = (
+    <AuthModal
+      open={authModalOpen}
+      reason={authModalReason}
+      onClose={() => {
+        setAuthModalOpen(false);
+        setAuthModalReason(null);
+        setPendingRoute(null);
+      }}
+      onAuthSuccess={handleAuthSuccess}
+      onContinueDemo={handleContinueDemo}
+    />
+  );
+
+  if (route === 'landing') {
+    return (
+      <>
+        <LandingPage onNavigate={navigate} />
+        {authModalElement}
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  if (route === 'pricing' && !user && !demoModeAccepted) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#070B16] px-4 py-8">
+        <div className="max-w-6xl mx-auto space-y-6">
+          <div className="flex items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => navigate('landing')}
+              className="text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer"
+            >
+              ← Back to home
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPendingRoute('dashboard');
+                setAuthModalReason('Sign in to activate or manage your workspace plan.');
+                setAuthModalOpen(true);
+              }}
+              className="rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-500 cursor-pointer"
+            >
+              Sign In
+            </button>
+          </div>
+          <PricingPage
+            activeWorkspace={activeWorkspace}
+            onNavigate={navigate}
+            onNotify={notify}
+          />
+        </div>
+        {authModalElement}
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </div>
+    );
+  }
+
+  if (route === 'privacy' && !user) {
+    return (
+      <>
+        <PrivacyPolicyPage onNavigate={navigate} />
+        {authModalElement}
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  if (route === 'terms' && !user) {
+    return (
+      <>
+        <TermsPage onNavigate={navigate} />
+        {authModalElement}
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  if (route === 'help' && !user) {
+    return (
+      <>
+        <HelpSupportPage onNavigate={navigate} />
+        {authModalElement}
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] dark:bg-[#070B16] text-slate-600 dark:text-slate-300">
+        <div className="text-sm font-medium">Checking workspace session…</div>
+      </div>
+    );
+  }
+
+  if (route === 'auth') {
+    return (
+      <>
+        <AuthPage
+          onAuthSuccess={handleAuthSuccess}
+          onContinueDemo={handleContinueDemo}
+          onNavigate={navigate}
+        />
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  if (!user && !demoModeAccepted && !PUBLIC_ROUTES.has(route)) {
+    return (
+      <>
+        <LandingPage onNavigate={navigate} />
+        <AuthModal
+          open
+          reason="Please sign in to open this protected workspace page."
+          onClose={() => {
+            setPendingRoute(null);
+            setRoute('landing');
+            if (window.location.hash !== '#/landing') {
+              window.history.pushState(null, '', '#/landing');
+            }
+          }}
+          onAuthSuccess={handleAuthSuccess}
+          onContinueDemo={handleContinueDemo}
+        />
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  const selectedAgent = wsAgents.find((a) => a.id === selectedAgentId) || wsAgents[0];
+  const selectedTask = wsTasks.find((t) => t.id === selectedTaskId) || wsTasks[0];
+  const selectedProject = wsProjects.find((p) => p.id === selectedProjectId) || wsProjects[0];
+
+  return (
+    <AppShell
+      activeRoute={route}
+      onNavigate={navigate}
+      workspaces={effectiveWorkspaces}
+      activeWorkspace={activeWorkspace}
+      onSwitchWorkspace={handleSwitchWorkspace}
+      user={user}
+      onSignOut={handleSignOut}
+      theme={state.settings.theme}
+      onToggleTheme={handleToggleTheme}
+      unreadNotifications={unreadNotifications}
+      pendingReviews={pendingReviews}
+    >
+      {showCloudSyncBanner && (
+        <CloudSyncBanner
+          cloudStatus={cloudStatus}
+          cloudError={cloudError}
+          hasLocalDataToMigrate={hasPendingLocalMigration}
+          migrationRecord={migrationRecord}
+          migrationProgress={migrationProgress}
+          onStartMigration={() => void handleRunCloudMigration()}
+          onRetrySync={() => setCloudRetryTick((t) => t + 1)}
+          onDismiss={() => setMigrationDismissed(true)}
+        />
+      )}
+      {route === 'dashboard' && (
+        <DashboardPage
+          workspace={activeWorkspace}
+          agents={wsAgents}
+          members={wsMembers}
+          projects={wsProjects}
+          tasks={wsTasks}
+          executionLogs={wsExecLogs}
+          usageRecords={wsUsage}
+          providerStatus={providerStatus}
+          unreadNotifications={unreadNotifications}
+          onNavigate={navigate}
+          onSelectAgent={(id) => setSelectedAgentId(id)}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onQuickVoiceCommand={() => {
+            setVoiceAutoListen(true);
+            navigate('voice-command');
+          }}
+        />
+      )}
+
+      {route === 'voice-command' && (
+        <VoiceCommandPage
+          workspace={activeWorkspace}
+          user={user}
+          getAuthHeaders={getAuthHeaders}
+          agents={wsAgents}
+          members={wsMembers}
+          projects={wsProjects}
+          tasks={wsTasks}
+          workflows={wfEngine?.workflows || []}
+          initialAutoListen={voiceAutoListen}
+          onClearAutoListen={() => setVoiceAutoListen(false)}
+          onCreateProject={handleCreateProject}
+          onCreateTask={handleCreateTask}
+          onPauseWorkflow={(id) => handleToggleWorkflowActive(id, false)}
+          onRecordUsage={(rec) =>
+            setState((prev) => ({
+              ...prev,
+              usageRecords: [rec, ...prev.usageRecords],
+            }))
+          }
+          onNavigate={navigate}
+          onNotify={notify}
+        />
+      )}
+
+      {route === 'ai-manager' && (
+        <AIManagerPage
+          agents={wsAgents}
+          tasks={wsTasks}
+          plans={wsPlans}
+          outputs={wsOutputs}
+          providerStatus={providerStatus}
+          defaultMode={state.settings.defaultExecutionMode}
+          onGeneratePlan={handleGeneratePlan}
+          onCancelPlan={handleCancelPlan}
+          onApprovePlan={handleApprovePlan}
+          onRunTask={handleRunTask}
+          onRunSequence={handleRunSequence}
+          onGrantApproval={handleGrantApproval}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'workspaces' && (
+        <WorkspacesPage
+          workspaces={effectiveWorkspaces}
+          activeWorkspaceId={activeWorkspace.id}
+          agents={state.agents}
+          members={activeCloudReady ? cloudMembers : state.members}
+          projects={activeCloudReady ? cloudProjects : state.projects}
+          onSwitchWorkspace={handleSwitchWorkspace}
+          onCreateWorkspace={handleCreateWorkspace}
+          onUpdateWorkspace={handleUpdateWorkspace}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'team-builder' && (
+        <TeamBuilderPage
+          workspace={activeWorkspace}
+          onApproveAgents={handleApproveProposedAgents}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'agents' && (
+        <AgentsPage
+          agents={wsAgents}
+          onSelectAgent={(id) => setSelectedAgentId(id)}
+          onCreateCustomAgent={handleCreateCustomAgent}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'agent-details' && (
+        <AgentDetailsPage
+          key={selectedAgent?.id || 'none'}
+          agent={selectedAgent}
+          tasks={wsTasks}
+          outputs={wsOutputs}
+          onUpdateAgent={handleUpdateAgent}
+          onDeleteAgent={handleDeleteAgent}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'tasks' && (
+        <TaskManagerPage
+          tasks={wsTasks}
+          agents={wsAgents}
+          members={wsMembers}
+          defaultMode={providerStatus?.configured ? state.settings.defaultExecutionMode : 'demo_simulated'}
+          onCreateTask={handleCreateTask}
+          onReviewTask={handleReviewTask}
+          onUpdateStatus={handleUpdateTaskStatus}
+          onRunTask={handleRunTask}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'task-details' && (
+        <TaskDetailsPage
+          key={selectedTask?.id || 'none'}
+          task={selectedTask}
+          allTasks={wsTasks}
+          agents={wsAgents}
+          members={wsMembers}
+          projects={wsProjects}
+          comments={wsTaskComments}
+          outputs={wsOutputs}
+          logs={wsExecLogs}
+          providerStatus={providerStatus}
+          defaultMode={state.settings.defaultExecutionMode}
+          onRunTask={handleRunTask}
+          onGrantApproval={handleGrantApproval}
+          onSubmitReview={handleSubmitReview}
+          onReassignTask={handleReassignTask}
+          onUpdateTaskMeta={handleUpdateTaskMeta}
+          onAddComment={handleAddTaskComment}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'projects' && (
+        <ProjectsPage
+          projects={wsProjects}
+          tasks={wsTasks}
+          members={wsMembers}
+          agents={wsAgents}
+          onCreateProject={handleCreateProject}
+          onSelectProject={(id) => setSelectedProjectId(id)}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'project-details' && (
+        <ProjectDetailsPage
+          key={selectedProject?.id || 'none'}
+          project={selectedProject}
+          tasks={wsTasks}
+          members={wsMembers}
+          agents={wsAgents}
+          auditLogs={wsAuditLogs}
+          onUpdateProject={handleUpdateProject}
+          onMoveTaskBoardStatus={handleMoveTaskBoardStatus}
+          onCreateProjectTask={handleCreateProjectTask}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onOpenProjectChat={(projectId) => {
+            setActiveChatChannelId(projectId);
+            navigate('team-chat');
+          }}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'team-chat' && (
+        <TeamChatPage
+          projects={wsProjects}
+          messages={wsMessages}
+          activeChannelId={activeChatChannelId}
+          actorId={actorId}
+          actorName={actorName}
+          actorRole={actorRole}
+          onSelectChannel={(id) => setActiveChatChannelId(id)}
+          onSendMessage={handleSendChatMessage}
+          onMarkChannelRead={handleMarkChannelRead}
+        />
+      )}
+
+      {route === 'reviews' && (
+        <ReviewsPage
+          tasks={wsTasks}
+          outputs={wsOutputs}
+          reviews={wsReviews}
+          actorRole={actorRole}
+          providerStatus={providerStatus}
+          defaultMode={state.settings.defaultExecutionMode}
+          onSubmitReview={handleSubmitReview}
+          onRunTask={handleRunTask}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'notifications' && (
+        <NotificationsPage
+          notifications={wsNotifications}
+          onMarkRead={handleMarkNotificationRead}
+          onMarkAllRead={handleMarkAllNotificationsRead}
+          onOpenTarget={handleOpenNotificationTarget}
+        />
+      )}
+
+      {route === 'invitations' && (
+        <InvitationsPage
+          invitations={wsInvitations}
+          actorRole={actorRole}
+          onCreateInvitation={handleCreateInvitation}
+          onRespondInvitation={handleRespondInvitation}
+        />
+      )}
+
+      {route === 'workflows' && (
+        <WorkflowsDashboardPage
+          workspaceId={activeWorkspace.id}
+          engineState={wfEngine}
+          actorRole={actorRole}
+          onOpenInBuilder={(wfId) => {
+            setBuilderWorkflowId(wfId);
+            navigate('automation');
+          }}
+          onUseTemplate={handleUseWorkflowTemplate}
+          onToggleActive={handleToggleWorkflowActive}
+          onDuplicate={handleDuplicateWorkflow}
+          onDelete={handleDeleteWorkflow}
+          onRunManual={(id, mode) =>
+            handleExecuteWorkflow(id, mode, {
+              title: `Manual run from Workflow Dashboard`,
+              priority: 'High',
+            }).then(() => undefined)
+          }
+          onRetryExecution={handleRetryWorkflowExecution}
+          onCancelExecution={handleCancelWorkflowExecution}
+          onDecideApproval={handleDecideWorkflowApproval}
+          onSaveSchedule={handleSaveWorkflowSchedule}
+          onRegisterSecretMeta={handleRegisterSecretMeta}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'workflow-doctor' && (
+        <WorkflowDoctorPage
+          doctorState={doctorState}
+          workflows={wfEngine?.workflows || wsWorkflows}
+          members={wsMembers}
+          actorRole={actorRole}
+          providerStatus={providerStatus}
+          onScan={handleDoctorScan}
+          onDiagnose={handleDoctorDiagnose}
+          onRequestApproval={handleDoctorRequestApproval}
+          onDecideApproval={handleDoctorDecideApproval}
+          onRollback={handleDoctorRollback}
+          onRecover={handleDoctorRecover}
+          onCancelRecovery={handleDoctorCancelRecovery}
+          onCreateIncident={handleDoctorCreateIncident}
+          onUpdateIncident={handleDoctorUpdateIncident}
+          onSaveSettings={handleDoctorSaveSettings}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'automation' && (
+        <AutomationStudioPage
+          key={`${activeWorkspace.id}-${builderWorkflowId || 'default'}`}
+          workspaceId={activeWorkspace.id}
+          workflows={wfEngine?.workflows || wsWorkflows}
+          agents={wsAgents}
+          members={wsMembers}
+          providerStatus={providerStatus}
+          initialWorkflowId={builderWorkflowId}
+          onSaveWorkflow={handleSaveWorkflowP4}
+          onDuplicateWorkflow={handleDuplicateWorkflow}
+          onToggleActive={handleToggleWorkflowActive}
+          onExecuteWorkflow={handleExecuteWorkflow}
+          onRecordValidation={handleRecordValidation}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'history' && (
+        <WorkflowHistoryPage
+          history={wsHistory}
+          executions={wfEngine?.workflow_executions || []}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'execution-logs' && (
+        <ExecutionHistoryPage
+          logs={wsExecLogs}
+          outputs={wsOutputs}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'team' && (
+        <TeamManagementPage
+          members={wsMembers}
+          onInviteMember={handleInviteMember}
+          onUpdateMemberRole={handleUpdateMemberRole}
+          onToggleExternalApproval={handleToggleExternalApproval}
+          onRemoveMember={handleRemoveMember}
+        />
+      )}
+
+      {route === 'marketplace' && (
+        <MarketplacePage onInstallTemplate={handleInstallTemplate} />
+      )}
+
+      {route === 'usage' && (
+        <UsageCostPage
+          workspace={activeWorkspace}
+          agents={wsAgents}
+          usageRecords={wsUsage}
+          providerStatus={providerStatus}
+          user={user}
+          getAuthHeaders={getAuthHeaders}
+          onNavigate={navigate}
+        />
+      )}
+
+      {route === 'security' && (
+        <SecurityCenterPage
+          auditLogs={wsAuditLogs}
+          approvalRequests={wsApprovals}
+          onDecideApproval={handleDecideApproval}
+        />
+      )}
+
+      {route === 'settings' && (
+        <div className="space-y-6">
+          <SystemStatusPanel
+            authReady={authReady}
+            isFirebaseAuthed={user?.authMode === 'firebase_auth'}
+            cloudStatus={cloudStatus}
+            cloudError={cloudError}
+            providerStatus={providerStatus}
+            schedulerActive={Boolean(wfEngine)}
+          />
+          <SettingsPage
+            settings={state.settings}
+            user={user}
+            getAuthHeaders={getAuthHeaders}
+            onRefreshProviderStatus={refreshProviderStatus}
+            onUpdateSettings={handleUpdateSettings}
+            onResetDemoData={handleResetDemoData}
+            onNotify={notify}
+          />
+        </div>
+      )}
+
+      {route === 'pricing' && (
+        <PricingPage
+          activeWorkspace={activeWorkspace}
+          onNavigate={navigate}
+          onNotify={notify}
+        />
+      )}
+
+      {route === 'privacy' && <PrivacyPolicyPage onNavigate={navigate} embedded />}
+      {route === 'terms' && <TermsPage onNavigate={navigate} embedded />}
+      {route === 'help' && <HelpSupportPage onNavigate={navigate} embedded />}
+
+      {authModalElement}
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+    </AppShell>
+  );
+}

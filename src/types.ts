@@ -1,0 +1,1222 @@
+export type PageRoute =
+  | 'landing'
+  | 'auth'
+  | 'dashboard'
+  | 'ai-manager'
+  | 'workspaces'
+  | 'team-builder'
+  | 'agents'
+  | 'agent-details'
+  | 'tasks'
+  | 'task-details'
+  | 'projects'
+  | 'project-details'
+  | 'team-chat'
+  | 'reviews'
+  | 'notifications'
+  | 'invitations'
+  | 'automation'
+  | 'workflows'
+  | 'workflow-doctor'
+  | 'history'
+  | 'execution-logs'
+  | 'team'
+  | 'marketplace'
+  | 'usage'
+  | 'security'
+  | 'settings'
+  | 'pricing'
+  | 'voice-command'
+  | 'privacy'
+  | 'terms'
+  | 'help';
+
+export type WorkspaceRole =
+  | 'Owner'
+  | 'Admin'
+  | 'Manager'
+  | 'Member'
+  | 'Contributor'
+  | 'Reviewer'
+  | 'Viewer';
+
+export type AgentStatus = 'Ready' | 'Blueprint' | 'Awaiting Backend' | 'Paused' | 'Archived';
+
+export type TaskStatus =
+  | 'Backlog'
+  | 'To Do'
+  | 'Pending'
+  | 'In Progress'
+  | 'Running'
+  | 'In Review'
+  | 'Approved'
+  | 'Rejected'
+  | 'Changes Requested'
+  | 'Blocked'
+  | 'Completed'
+  | 'Failed';
+
+export type BoardColumnStatus =
+  | 'Backlog'
+  | 'To Do'
+  | 'In Progress'
+  | 'In Review'
+  | 'Completed'
+  | 'Blocked';
+
+export type TaskPriority = 'Low' | 'Medium' | 'High' | 'Urgent';
+
+export type ExecutionMode = 'live' | 'demo_simulated';
+
+export type WorkflowNodeType =
+  | 'trigger'
+  | 'schedule'
+  | 'action'
+  | 'agent'
+  | 'condition'
+  | 'approval'
+  | 'delay'
+  | 'notification'
+  | 'end';
+
+export type TriggerEventType =
+  | 'manual'
+  | 'scheduled'
+  | 'task_created'
+  | 'task_status_changed'
+  | 'project_created'
+  | 'agent_task_completed'
+  | 'human_approval_received'
+  | 'workspace_event';
+
+export type ConditionOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'greater_than'
+  | 'less_than'
+  | 'is_empty'
+  | 'is_not_empty';
+
+export interface ConditionRule {
+  id: string;
+  field: string;
+  operator: ConditionOperator;
+  value: string;
+}
+
+export type WorkflowActionKind =
+  | 'create_task'
+  | 'update_task'
+  | 'assign_task'
+  | 'assign_ai_agent'
+  | 'add_task_comment'
+  | 'create_project'
+  | 'update_project'
+  | 'generate_ai_content'
+  | 'request_human_approval'
+  | 'create_notification'
+  | 'send_internal_message'
+  | 'external_email'
+  | 'external_slack'
+  | 'external_webhook'
+  | 'external_payment';
+
+export type ProjectStatus = 'Planning' | 'Active' | 'On Hold' | 'Completed';
+
+export interface UserAccount {
+  id: string;
+  name: string;
+  email: string;
+  role: WorkspaceRole;
+  avatarUrl?: string;
+  authMode: 'firebase_auth' | 'local_session' | 'demo_guest';
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  industry: string;
+  description: string;
+  ownerEmail: string;
+  plan: 'Free Demo Plan' | 'Growth Plan' | 'Enterprise';
+  createdAt: string;
+  updatedAt?: string;
+  agentLimit: number;
+  demoCreditsTotal: number;
+  demoCreditsUsed: number;
+  liveCreditsTotal: number;
+  liveCreditsUsed: number;
+  dailyAiRunLimit: number;
+}
+
+export interface Project {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string;
+  status: ProjectStatus;
+  ownerName: string;
+  memberIds: string[];
+  agentIds: string[];
+  sharedNotes: string;
+  targetDate: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceInvitation {
+  id: string;
+  workspaceId: string;
+  email: string;
+  name: string;
+  role: WorkspaceRole;
+  invitedBy: string;
+  status: 'Pending In-App' | 'Accepted' | 'Rejected' | 'Revoked';
+  deliveryMode: 'in_app_only';
+  emailSent: false;
+  resendCount: number;
+  createdAt: string;
+  respondedAt?: string;
+}
+
+export interface TaskComment {
+  id: string;
+  workspaceId: string;
+  taskId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: WorkspaceRole | 'AI Agent';
+  authorType: 'human' | 'agent';
+  body: string;
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  workspaceId: string;
+  channelType: 'workspace' | 'project';
+  projectId?: string;
+  senderId: string;
+  senderName: string;
+  senderRole: WorkspaceRole | 'System';
+  body: string;
+  readByIds: string[];
+  createdAt: string;
+}
+
+export interface WorkspaceNotification {
+  id: string;
+  workspaceId: string;
+  type:
+    | 'member_joined'
+    | 'task_assigned'
+    | 'task_reassigned'
+    | 'agent_started'
+    | 'agent_completed'
+    | 'review_requested'
+    | 'review_decided'
+    | 'project_updated'
+    | 'message_received';
+  title: string;
+  detail: string;
+  targetRoute: PageRoute;
+  targetId?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface ReviewRecord {
+  id: string;
+  workspaceId: string;
+  taskId: string;
+  taskTitle: string;
+  agentId?: string;
+  agentName?: string;
+  reviewerName: string;
+  reviewerRole: WorkspaceRole;
+  decision: 'Approved' | 'Rejected' | 'Changes Requested';
+  notes: string;
+  revisionInstructions?: string;
+  outputSnapshot?: string;
+  createdAt: string;
+}
+
+export interface AIAgent {
+  id: string;
+  workspaceId: string;
+  name: string;
+  role: string;
+  department: string;
+  description: string;
+  instructions: string;
+  capabilities: string[];
+  responsibilities: string[];
+  tools: string[];
+  permissions: string[];
+  dailyTaskLimit: number;
+  monthlyCreditCap: number;
+  requiresApprovalForExternal: boolean;
+  status: AgentStatus;
+  source: 'demo_starter' | 'team_builder' | 'marketplace' | 'custom';
+  modelPreference: string;
+  createdAt: string;
+}
+
+export interface ProposedAgent {
+  tempId: string;
+  name: string;
+  role: string;
+  department: string;
+  description: string;
+  responsibilities: string[];
+  tools: string[];
+  permissions: string[];
+  dailyTaskLimit: number;
+  monthlyCreditCap: number;
+  requiresApprovalForExternal: boolean;
+  selected: boolean;
+}
+
+export interface TeamProposal {
+  engine: 'demo_planner_engine';
+  isLiveAI: false;
+  industryDetected: string;
+  summary: string;
+  originalPrompt: string;
+  agents: ProposedAgent[];
+  generatedAt: string;
+}
+
+export interface PlanTaskDraft {
+  stepIndex: number;
+  title: string;
+  description: string;
+  assignedRole: string;
+  assignedAgentId?: string;
+  assignedAgentName?: string;
+  dependsOnStepIndices: number[];
+  requiresHumanApproval: boolean;
+  estimatedTokens: number;
+}
+
+export interface WorkPlan {
+  id: string;
+  workspaceId: string;
+  objective: string;
+  summary: string;
+  status: 'Awaiting Approval' | 'Approved' | 'Running' | 'Completed' | 'Partial Failure';
+  provider: 'gemini' | 'demo_simulated';
+  model: string;
+  isSimulated: boolean;
+  draftSteps: PlanTaskDraft[];
+  taskIds: string[];
+  createdAt: string;
+  approvedAt?: string;
+}
+
+export interface TaskItem {
+  id: string;
+  workspaceId: string;
+  projectId?: string;
+  title: string;
+  description: string;
+  assigneeType: 'agent' | 'human';
+  assigneeId: string;
+  assigneeName: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+  boardStatus?: BoardColumnStatus;
+  deliverableSummary?: string;
+  reviewNote?: string;
+  revisionInstructions?: string;
+  attachmentNote?: string;
+  demoCreditsEstimated: number;
+  dueDate: string;
+  createdAt: string;
+  reassignedAt?: string;
+  // Phase 2 execution fields
+  planId?: string;
+  stepOrder?: number;
+  dependencies?: string[];
+  requiresHumanApproval?: boolean;
+  approvalGranted?: boolean;
+  errorMessage?: string;
+  latestOutputId?: string;
+  attempts?: number;
+  lastRunMode?: ExecutionMode;
+}
+
+export interface AgentOutput {
+  id: string;
+  workspaceId: string;
+  taskId: string;
+  taskTitle: string;
+  agentId: string;
+  agentName: string;
+  agentRole: string;
+  content: string;
+  provider: 'gemini' | 'demo_simulated';
+  model: string;
+  isSimulated: boolean;
+  latencyMs: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  createdAt: string;
+}
+
+export interface ExecutionLog {
+  id: string;
+  workspaceId: string;
+  taskId: string;
+  taskTitle: string;
+  agentId: string;
+  agentName: string;
+  planId?: string;
+  status: 'Started' | 'Completed' | 'Failed' | 'Blocked' | 'Retried';
+  provider: 'gemini' | 'demo_simulated' | 'system';
+  model: string;
+  isSimulated: boolean;
+  message: string;
+  errorDetail?: string;
+  latencyMs?: number;
+  estimatedTokens?: number;
+  timestamp: string;
+}
+
+export interface UsageRecord {
+  id: string;
+  workspaceId: string;
+  operation:
+    | 'manager_plan'
+    | 'agent_execution'
+    | 'voice_command'
+    | 'voice_agent_chat'
+    | 'voice_meeting_turn'
+    | 'voice_meeting_summary'
+    | 'workflow_agent'
+    | 'workflow_doctor';
+  agentName?: string;
+  provider: 'gemini' | 'demo_simulated';
+  model: string;
+  isSimulated: boolean;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  latencyMs: number;
+  queueWaitMs?: number;
+  retryCount?: number;
+  errorCode?: string;
+  keySource?: 'platform' | 'byok' | 'none';
+  outcome: 'success' | 'error';
+  timestamp: string;
+}
+
+export interface WorkflowNode {
+  id: string;
+  workflowId?: string;
+  type: WorkflowNodeType;
+  label: string;
+  description: string;
+  configSummary: string;
+  triggerType?: TriggerEventType;
+  scheduleFrequency?: 'once' | 'daily' | 'weekly';
+  scheduleTime?: string;
+  scheduleDayOfWeek?: number;
+  scheduleOnceAt?: string;
+  scheduleTimezone?: string;
+  actionKind?: WorkflowActionKind;
+  actionPayload?: {
+    title?: string;
+    description?: string;
+    assigneeType?: 'agent' | 'human';
+    assigneeId?: string;
+    assigneeName?: string;
+    priority?: TaskPriority;
+    status?: string;
+    commentBody?: string;
+    projectName?: string;
+    messageBody?: string;
+    channel?: 'workspace' | 'project';
+    irreversible?: boolean;
+  };
+  externalAction?: boolean;
+  agentId?: string;
+  agentName?: string;
+  agentRole?: string;
+  taskInstructions?: string;
+  inputVariables?: string;
+  outputFormat?: 'markdown' | 'bullet_summary' | 'json';
+  timeoutSeconds?: number;
+  outputDestination?: 'execution_log' | 'task_output' | 'notification';
+  conditionCombinator?: 'AND' | 'OR';
+  conditions?: ConditionRule[];
+  requiresApproval?: boolean;
+  reviewerRole?: 'Owner' | 'Admin' | 'Manager' | 'Reviewer';
+  reviewerName?: string;
+  approvalDeadlineHours?: number;
+  delaySeconds?: number;
+  notificationTitle?: string;
+  notificationBody?: string;
+}
+
+export interface WorkflowEdge {
+  id: string;
+  workflowId?: string;
+  from: string;
+  to: string;
+  label?: string;
+  branch?: 'default' | 'true' | 'false';
+}
+
+export interface WorkflowDraft {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string;
+  status: 'Draft' | 'Validated Draft' | 'Active' | 'Paused' | 'Disabled' | 'Execution Disconnected';
+  isTemplate?: boolean;
+  templateId?: string;
+  triggerType?: TriggerEventType;
+  version?: number;
+  maxRetries?: number;
+  timeoutSeconds?: number;
+  executionMode?: ExecutionMode;
+  ownerName?: string;
+  lastRunAt?: string;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  updatedAt: string;
+  createdAt?: string;
+  lastValidationMessage?: string;
+}
+
+export interface WorkflowVersionRecord {
+  id: string;
+  workflowId: string;
+  workspaceId: string;
+  version: number;
+  name: string;
+  nodesCount: number;
+  edgesCount: number;
+  savedBy: string;
+  snapshotSummary: string;
+  createdAt: string;
+}
+
+export interface WorkflowInternalEffect {
+  type: string;
+  label: string;
+  data: Record<string, unknown>;
+}
+
+export interface WorkflowExecutionStepRecord {
+  id: string;
+  executionId: string;
+  workflowId: string;
+  workspaceId: string;
+  nodeId: string;
+  nodeLabel: string;
+  nodeType: WorkflowNodeType;
+  orderIndex: number;
+  status: 'Pending' | 'Running' | 'Completed' | 'Waiting Approval' | 'Skipped' | 'Failed' | 'Blocked' | 'Cancelled';
+  costClass: 'internal_free' | 'live_ai_metered' | 'demo_simulated';
+  inputSnapshot?: string;
+  outputSnapshot?: string;
+  errorMessage?: string;
+  attempts: number;
+  durationMs: number;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface WorkflowExecutionRecord {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  workflowVersion: number;
+  triggerEvent: TriggerEventType;
+  triggerPayload?: Record<string, unknown>;
+  idempotencyKey: string;
+  executionMode: ExecutionMode;
+  status: 'Running' | 'Completed' | 'Waiting Approval' | 'Failed' | 'Blocked' | 'Rejected' | 'Cancelled';
+  currentNodeId?: string;
+  failedNodeId?: string;
+  errorMessage?: string;
+  retryCount: number;
+  maxRetries: number;
+  nextRetryBackoffMs?: number;
+  actorName: string;
+  actorRole: string;
+  internalEffects: WorkflowInternalEffect[];
+  durationMs: number;
+  startedAt: string;
+  completedAt?: string;
+}
+
+export interface WorkflowScheduleRecord {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  frequency: 'once' | 'daily' | 'weekly';
+  timeOfDay: string;
+  dayOfWeek?: number;
+  onceAt?: string;
+  timezone: string;
+  status: 'Paused' | 'Active' | 'Manual Only';
+  nextRunAt: string | null;
+  lastRunAt?: string;
+  backgroundSchedulerAvailable: false;
+  updatedAt: string;
+}
+
+export interface WorkflowApprovalRecord {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  executionId: string;
+  nodeId: string;
+  nodeLabel: string;
+  reviewerRole: 'Owner' | 'Admin' | 'Manager' | 'Reviewer';
+  reviewerName?: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Changes Requested';
+  deadlineAt: string;
+  comments: string;
+  history: {
+    actor: string;
+    role: string;
+    decision: 'Requested' | 'Approved' | 'Rejected' | 'Changes Requested';
+    comment: string;
+    timestamp: string;
+  }[];
+  requestedAt: string;
+  decidedAt?: string;
+}
+
+export interface WorkflowEventRecord {
+  id: string;
+  workspaceId: string;
+  eventType: TriggerEventType;
+  idempotencyKey: string;
+  summary: string;
+  matchedWorkflowIds: string[];
+  triggeredExecutionIds: string[];
+  duplicateSkipped: boolean;
+  timestamp: string;
+}
+
+export interface WorkflowSecretMetadata {
+  id: string;
+  workspaceId: string;
+  name: string;
+  scope: string;
+  configured: boolean;
+  storageLocation: 'server_env_only';
+  updatedAt: string;
+}
+
+export interface WorkflowEngineState {
+  workflows: WorkflowDraft[];
+  workflow_versions: WorkflowVersionRecord[];
+  workflow_executions: WorkflowExecutionRecord[];
+  workflow_execution_steps: WorkflowExecutionStepRecord[];
+  workflow_schedules: WorkflowScheduleRecord[];
+  workflow_approvals: WorkflowApprovalRecord[];
+  workflow_events: WorkflowEventRecord[];
+  workflow_secrets_metadata: WorkflowSecretMetadata[];
+  quotas: {
+    maxActiveWorkflows: number;
+    maxExecutionsPerHour: number;
+    maxRetriesPerExecution: number;
+    executionsThisHour: number;
+  };
+  schedulerInfo: {
+    backgroundCronActive: false;
+    mode: string;
+    note: string;
+  };
+  persistenceMode: string;
+  firebaseConnected: boolean;
+}
+
+export interface WorkflowHistoryEntry {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  eventType: 'Draft Saved' | 'Structure Validated' | 'Dry-Run Tested' | 'Execution Blocked';
+  result: 'Passed Validation' | 'Warning' | 'Backend Disconnected';
+  summary: string;
+  actor: string;
+  timestamp: string;
+}
+
+export interface HumanMember {
+  id: string;
+  workspaceId: string;
+  name: string;
+  email: string;
+  role: WorkspaceRole;
+  title: string;
+  status: 'Active' | 'Invited';
+  canApproveExternal: boolean;
+  joinedAt: string;
+}
+
+export interface MarketplaceTemplate {
+  id: string;
+  name: string;
+  role: string;
+  category: 'Operations' | 'Growth' | 'Support' | 'Finance' | 'Product' | 'Research';
+  description: string;
+  instructions: string;
+  capabilities: string[];
+  responsibilities: string[];
+  tools: string[];
+  permissions: string[];
+  dailyTaskLimit: number;
+  monthlyCreditCap: number;
+  estimatedDemoCredits: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  workspaceId: string;
+  actor: string;
+  actorRole: WorkspaceRole | 'System';
+  action: string;
+  category:
+    | 'Auth'
+    | 'Workspace'
+    | 'Agent'
+    | 'Workflow'
+    | 'Team'
+    | 'Security'
+    | 'Approval'
+    | 'Execution'
+    | 'Project'
+    | 'Collaboration';
+  outcome: 'Allowed' | 'Blocked' | 'Pending Approval' | 'Recorded';
+  detail: string;
+  timestamp: string;
+}
+
+export interface ExternalApprovalRequest {
+  id: string;
+  workspaceId: string;
+  agentName: string;
+  actionTitle: string;
+  targetSystem: string;
+  requestedAt: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  decidedBy?: string;
+}
+
+export interface ProviderHealthInfo {
+  configured: boolean;
+  provider: 'gemini' | 'unconfigured';
+  model: string;
+  message: string;
+  rateLimitPerHour: number;
+  workspaceRateLimitPerHour?: number;
+  timeoutSeconds: number;
+  minDelayMs?: number;
+  maxQueueLength?: number;
+  maxRetries?: number;
+  queueWaiting?: number;
+  queueActive?: boolean;
+  byokConnected?: boolean;
+  byokFingerprint?: string | null;
+}
+
+export interface BYOKStatus {
+  connected: boolean;
+  keyFingerprint: string | null;
+  validatedAt: string | null;
+  updatedAt: string | null;
+  modelVerified: string | null;
+  persistenceMode: 'persistent_encrypted' | 'memory_encrypted';
+  disclaimer: string;
+}
+
+export interface AIMetricsSnapshot {
+  provider: 'gemini' | 'unconfigured';
+  model: string;
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  cancelledRequests: number;
+  rateLimitErrors: number;
+  quotaExhaustedErrors: number;
+  totalRetries: number;
+  queueWaiting: number;
+  queueActive: boolean;
+  maxQueueLength: number;
+  minDelayMs: number;
+  maxRetries: number;
+  userRateLimitPerHour: number;
+  workspaceRateLimitPerHour: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  estimatedCostUsd: null;
+  estimatedCostInr: null;
+  costDisclaimer: string;
+  byAgent: {
+    agentName: string;
+    total: number;
+    success: number;
+    failed: number;
+    rateLimitErrors: number;
+    retries: number;
+    estimatedTokens: number;
+  }[];
+  recentRequests: {
+    requestId: string;
+    workspaceId: string;
+    agentName: string;
+    operation: string;
+    provider: 'gemini';
+    model: string;
+    keySource: 'platform' | 'byok' | 'none';
+    status: 'success' | 'error' | 'cancelled';
+    errorCode?: string;
+    httpStatus?: number;
+    retryCount: number;
+    queueWaitMs: number;
+    latencyMs: number;
+    estimatedInputTokens: number;
+    estimatedOutputTokens: number;
+    timestamp: string;
+  }[];
+}
+
+export interface BackendHealthStatus {
+  status: string;
+  authMode: string;
+  databaseMode: string;
+  aiProvider: string;
+  aiProviderStatus: ProviderHealthInfo;
+  executionBackendConnected: boolean;
+  firebaseConnected: boolean;
+  emailDeliveryConnected: boolean;
+  timestamp: string;
+}
+
+export interface AppSettings {
+  theme: 'dark' | 'light';
+  requireApprovalBeforeExternal: boolean;
+  notifyOnTaskReview: boolean;
+  strictCreditCap: boolean;
+  defaultTimezone: string;
+  defaultExecutionMode: ExecutionMode;
+}
+
+export interface AppState {
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  agents: AIAgent[];
+  projects: Project[];
+  invitations: WorkspaceInvitation[];
+  taskComments: TaskComment[];
+  messages: ChatMessage[];
+  notifications: WorkspaceNotification[];
+  reviews: ReviewRecord[];
+  tasks: TaskItem[];
+  plans: WorkPlan[];
+  agentOutputs: AgentOutput[];
+  executionLogs: ExecutionLog[];
+  usageRecords: UsageRecord[];
+  workflows: WorkflowDraft[];
+  workflowHistory: WorkflowHistoryEntry[];
+  members: HumanMember[];
+  auditLogs: AuditLogEntry[];
+  approvalRequests: ExternalApprovalRequest[];
+  settings: AppSettings;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: Self-Healing AI & Workflow Doctor Types
+// ---------------------------------------------------------------------------
+export type FailureErrorCategory =
+  | 'ai_provider_unavailable'
+  | 'api_request_failure'
+  | 'authentication_failure'
+  | 'execution_timeout'
+  | 'invalid_workflow_config'
+  | 'missing_input_data'
+  | 'condition_evaluation_error'
+  | 'permission_denied'
+  | 'duplicate_execution'
+  | 'dependency_unavailable'
+  | 'approval_timeout'
+  | 'scheduler_failure'
+  | 'external_connector_blocked'
+  | 'unknown_error';
+
+export type DoctorRiskLevel = 'Low' | 'Medium' | 'High' | 'Critical';
+export type DoctorConfidence = 'Low' | 'Medium' | 'High';
+
+export interface WorkflowFailureRecord {
+  id: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  executionId: string;
+  failedNodeId: string;
+  failedNodeLabel: string;
+  failedNodeType: WorkflowNodeType | 'system';
+  errorCategory: FailureErrorCategory;
+  errorDetails: string;
+  isIrreversible: boolean;
+  safeAutoRetryEligible: boolean;
+  recoveryStatus: 'Detected' | 'Diagnosed' | 'Repair Proposed' | 'Recovering' | 'Recovered' | 'Unresolved' | 'Blocked';
+  timestamp: string;
+}
+
+export interface WorkflowDiagnosticRecord {
+  id: string;
+  failureId: string;
+  workspaceId: string;
+  workflowId: string;
+  executionId: string;
+  engine: 'rule_based' | 'ai_assisted';
+  problemSummary: string;
+  probableRootCause: string;
+  evidence: string[];
+  confidence: DoctorConfidence;
+  suggestedSolution: string;
+  riskLevel: DoctorRiskLevel;
+  verifiedCause: boolean;
+  createdAt: string;
+}
+
+export type RepairPatchType =
+  | 'increase_timeout'
+  | 'fix_condition_operator'
+  | 'add_missing_input_default'
+  | 'switch_to_simulated_mode'
+  | 'disable_blocked_external_node'
+  | 'review_permissions_manual'
+  | 'configure_provider_manual'
+  | 'safe_retry_only';
+
+export interface RepairSuggestionRecord {
+  id: string;
+  failureId: string;
+  diagnosticId: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  nodeId?: string;
+  title: string;
+  description: string;
+  patchType: RepairPatchType;
+  canAutoApplyPatch: boolean;
+  safeAutoRetry: boolean;
+  riskLevel: DoctorRiskLevel;
+  beforeSnapshot: string;
+  afterSnapshot: string;
+  patchPayload: Record<string, unknown>;
+  status: 'Proposed' | 'Awaiting Approval' | 'Approved & Applied' | 'Rejected' | 'Rolled Back' | 'Manual Action Only';
+  createdAt: string;
+}
+
+export interface RepairApprovalRecord {
+  id: string;
+  suggestionId: string;
+  failureId: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  title: string;
+  riskLevel: DoctorRiskLevel;
+  beforeSnapshot: string;
+  afterSnapshot: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Rolled Back';
+  requestedBy: string;
+  decidedBy?: string;
+  decidedRole?: string;
+  comment?: string;
+  validationPassed?: boolean;
+  validationSummary?: string;
+  testRunStatus?: string;
+  rollbackAvailable: boolean;
+  previousWorkflowVersion?: number;
+  requestedAt: string;
+  decidedAt?: string;
+}
+
+export interface RecoveryAttemptRecord {
+  id: string;
+  workspaceId: string;
+  failureId?: string;
+  workflowId: string;
+  workflowName: string;
+  executionId: string;
+  recoveryType: 'safe_auto_retry' | 'manual_retry' | 'approved_patch_test' | 'rollback';
+  attemptNumber: number;
+  maxRetries: number;
+  backoffMs: number;
+  status: 'Started' | 'Succeeded' | 'Failed' | 'Blocked' | 'Cancelled';
+  message: string;
+  actorName: string;
+  startedAt: string;
+  completedAt?: string;
+}
+
+export type IncidentStatus =
+  | 'Open'
+  | 'Investigating'
+  | 'Awaiting Approval'
+  | 'Recovering'
+  | 'Resolved'
+  | 'Closed';
+
+export interface IncidentHistoryEntry {
+  actor: string;
+  role: string;
+  action: string;
+  note: string;
+  timestamp: string;
+}
+
+export interface IncidentRecord {
+  id: string;
+  workspaceId: string;
+  title: string;
+  severity: DoctorRiskLevel;
+  status: IncidentStatus;
+  affectedWorkflowIds: string[];
+  affectedWorkflowNames: string[];
+  failureId?: string;
+  assignedReviewer?: string;
+  diagnosis: string;
+  resolutionNotes: string;
+  history: IncidentHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FailureRiskWarning {
+  id: string;
+  workflowId: string;
+  workflowName: string;
+  pattern:
+    | 'repeated_node_failures'
+    | 'increasing_duration'
+    | 'repeated_provider_errors'
+    | 'frequent_timeouts'
+    | 'recurring_missing_inputs';
+  severity: 'Low' | 'Medium' | 'High';
+  summary: string;
+  evidenceCount: number;
+  disclaimer: string;
+}
+
+export interface WorkflowHealthRecord {
+  workspaceId: string;
+  totalWorkflowsMonitored: number;
+  totalExecutions: number;
+  successfulExecutions: number;
+  failedExecutions: number;
+  recoveryAttempts: number;
+  recoverySuccessCount: number;
+  recoverySuccessRate: number | null; // null => "Not enough data"
+  repeatedFailures: number;
+  pendingRepairs: number;
+  openIncidents: number;
+  systemHealthStatus: 'Not enough data' | 'Healthy' | 'Degraded' | 'Critical';
+  warnings: FailureRiskWarning[];
+  computedAt: string;
+}
+
+export interface MonitoringSettings {
+  workspaceId: string;
+  autoDetectEnabled: boolean;
+  safeAutoRetryEnabled: boolean;
+  maxAutoRetries: number;
+  baseBackoffMs: number;
+  maxDiagnosticsPerHour: number;
+  diagnosticsUsedThisHour: number;
+  aiAssistedDiagnosticsAllowed: boolean;
+  notifyOnCriticalFailure: boolean;
+  notifyOnRepeatedFailures: boolean;
+  notifyOnRepairApproval: boolean;
+  notifyOnRecoveryOutcome: boolean;
+  updatedAt: string;
+}
+
+export interface DoctorNotificationEvent {
+  id: string;
+  workspaceId: string;
+  kind: 'critical_failure' | 'repeated_failure' | 'repair_approval_needed' | 'recovery_succeeded' | 'recovery_failed';
+  title: string;
+  detail: string;
+  timestamp: string;
+}
+
+export interface DoctorAuditEvent {
+  id: string;
+  workspaceId: string;
+  actor: string;
+  actorRole: string;
+  action: string;
+  outcome: 'Allowed' | 'Blocked' | 'Recorded';
+  detail: string;
+  timestamp: string;
+}
+
+export interface WorkflowDoctorState {
+  workspaceId: string;
+  persistenceMode: 'server_json_store';
+  firebaseConnected: false;
+  mlPredictionActive: false;
+  workflow_failures: WorkflowFailureRecord[];
+  workflow_diagnostics: WorkflowDiagnosticRecord[];
+  repair_suggestions: RepairSuggestionRecord[];
+  repair_approvals: RepairApprovalRecord[];
+  recovery_attempts: RecoveryAttemptRecord[];
+  incidents: IncidentRecord[];
+  workflow_health_records: WorkflowHealthRecord;
+  monitoring_settings: MonitoringSettings;
+  doctor_notifications: DoctorNotificationEvent[];
+  doctor_audit_log: DoctorAuditEvent[];
+  workflow_snapshots_count: number;
+}
+
+// ---------------------------------------------------------------------------
+// Voice Command Center Types
+// ---------------------------------------------------------------------------
+export type VoiceMode = 'voice_command' | 'ai_manager' | 'team_meeting';
+
+export type VoiceSpeakerType = 'user' | 'manager' | 'agent' | 'system';
+
+export type VoiceLanguageCode =
+  | 'en-US'
+  | 'en-IN'
+  | 'hi-IN'
+  | 'es-ES'
+  | 'fr-FR'
+  | 'de-DE'
+  | 'ja-JP'
+  | 'ar-SA'
+  | 'pt-BR';
+
+export type VoiceActionType =
+  | 'create_project'
+  | 'assign_task'
+  | 'check_progress'
+  | 'generate_report'
+  | 'find_member'
+  | 'start_meeting'
+  | 'pause_workflow'
+  | 'summarize_today'
+  | 'external_email_or_message'
+  | 'delete_record'
+  | 'spend_money'
+  | 'publish_content'
+  | 'security_change'
+  | 'irreversible_action'
+  | 'none';
+
+export interface VoiceActionProposal {
+  id: string;
+  actionType: VoiceActionType;
+  label: string;
+  summary: string;
+  riskLevel: 'safe' | 'requires_confirmation';
+  requiresConfirmation: boolean;
+  confirmationReason?: string;
+  params: {
+    name?: string;
+    title?: string;
+    description?: string;
+    assigneeRole?: string;
+    assigneeName?: string;
+    priority?: TaskPriority;
+    workflowName?: string;
+    query?: string;
+    meetingObjective?: string;
+  };
+  status: 'ready' | 'pending_confirmation' | 'executed' | 'blocked' | 'cancelled';
+  executionResult?: string;
+}
+
+export interface VoiceMessageRecord {
+  id: string;
+  conversationId: string;
+  workspaceId: string;
+  userId: string;
+  speakerType: VoiceSpeakerType;
+  speakerName: string;
+  agentId?: string;
+  agentRole?: string;
+  text: string;
+  language: VoiceLanguageCode;
+  mode: VoiceMode;
+  objective?: string;
+  clarifyingQuestions?: string[];
+  actionProposals?: VoiceActionProposal[];
+  provider?: 'gemini' | 'system';
+  model?: string;
+  estimatedInputTokens?: number;
+  estimatedOutputTokens?: number;
+  latencyMs?: number;
+  timestamp: string;
+}
+
+export interface VoiceConversationRecord {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  mode: VoiceMode;
+  title: string;
+  language: VoiceLanguageCode;
+  agentId?: string;
+  agentName?: string;
+  participantAgentIds?: string[];
+  turnCount: number;
+  maxTurns: number;
+  status: 'active' | 'completed' | 'stopped';
+  summary?: string;
+  messages: VoiceMessageRecord[];
+  createdAt: string;
+  updatedAt: string;
+  persistenceSource: 'firestore' | 'local_only';
+  persistenceError?: string;
+}
+
+export interface VoiceMeetingRecord {
+  id: string;
+  conversationId: string;
+  workspaceId: string;
+  userId: string;
+  objective: string;
+  language: VoiceLanguageCode;
+  participantAgentIds: string[];
+  participantNames: string[];
+  turns: VoiceMessageRecord[];
+  summary: string;
+  status: 'completed' | 'stopped' | 'blocked';
+  maxTurns: number;
+  totalEstimatedTokens: number;
+  createdAt: string;
+  updatedAt: string;
+  persistenceSource: 'firestore' | 'local_only';
+  persistenceError?: string;
+}
+
+export interface VoiceProviderStatus {
+  configured: boolean;
+  provider: 'gemini' | 'unconfigured';
+  model: string;
+  message: string;
+  rateLimitPerHour: number;
+  timeoutSeconds: number;
+  maxMeetingParticipants: number;
+  maxMeetingTurns: number;
+  supportedLanguages: { code: VoiceLanguageCode; label: string; nativeLabel: string }[];
+}
+

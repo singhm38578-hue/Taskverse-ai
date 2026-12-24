@@ -1,0 +1,416 @@
+{
+  "workflow_failures": [
+    {
+      "id": "wfl-0be3dcc5",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_d34c3dbc83",
+      "workflowName": "Doctor Test WF",
+      "executionId": "wxe_ff47e8925a",
+      "failedNodeId": "d2",
+      "failedNodeLabel": "Send Customer Email",
+      "failedNodeType": "action",
+      "errorCategory": "external_connector_blocked",
+      "errorDetails": "External connector \"external_email\" is not configured. External actions are blocked honestly and never simulated.",
+      "isIrreversible": true,
+      "safeAutoRetryEligible": false,
+      "recoveryStatus": "Recovered",
+      "timestamp": "2026-12-23T11:56:12.733Z"
+    },
+    {
+      "id": "wfl-2564d134",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_50ce125b87",
+      "workflowName": "Ext Block Test",
+      "executionId": "wxe_7c66f3c445",
+      "failedNodeId": "x2",
+      "failedNodeLabel": "Send SMTP Email",
+      "failedNodeType": "action",
+      "errorCategory": "external_connector_blocked",
+      "errorDetails": "External connector \"external_email\" is not configured. External actions are blocked honestly and never simulated.",
+      "isIrreversible": false,
+      "safeAutoRetryEligible": false,
+      "recoveryStatus": "Blocked",
+      "timestamp": "2026-12-23T11:46:47.236Z"
+    }
+  ],
+  "workflow_diagnostics": [
+    {
+      "id": "wdg-37e3ff95",
+      "failureId": "wfl-0be3dcc5",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_d34c3dbc83",
+      "executionId": "wxe_ff47e8925a",
+      "engine": "rule_based",
+      "problemSummary": "External action node \"Send Customer Email\" was blocked because no live connector is configured.",
+      "probableRootCause": "The workflow targets an external integration (email, Slack, webhook, or payment) that is not connected in this environment.",
+      "evidence": [
+        "Failure category classified as \"external_connector_blocked\" from execution error text.",
+        "Failed node: \"Send Customer Email\" (action).",
+        "Execution mode: demo_simulated, duration: 0ms, retries used: 0/2.",
+        "External connector guard refused execution to prevent simulated/fake sends."
+      ],
+      "confidence": "High",
+      "suggestedSolution": "Disable or replace the external node with an internal notification/task action, or configure and verify the connector before re-enabling.",
+      "riskLevel": "High",
+      "verifiedCause": true,
+      "createdAt": "2026-12-23T11:56:12.756Z"
+    }
+  ],
+  "repair_suggestions": [
+    {
+      "id": "wrs-922b439e",
+      "failureId": "wfl-0be3dcc5",
+      "diagnosticId": "wdg-37e3ff95",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_d34c3dbc83",
+      "workflowName": "Doctor Test WF",
+      "nodeId": "d2",
+      "title": "Replace blocked \"Send Customer Email\" with internal notification",
+      "description": "Converts the unconfigured external action node into a real in-app notification so the workflow no longer fails on missing credentials. Requires Owner/Admin approval.",
+      "patchType": "disable_blocked_external_node",
+      "canAutoApplyPatch": true,
+      "safeAutoRetry": false,
+      "riskLevel": "High",
+      "beforeSnapshot": "{\n  \"id\": \"d2\",\n  \"type\": \"action\",\n  \"actionKind\": \"external_email\",\n  \"externalAction\": true\n}",
+      "afterSnapshot": "{\n  \"id\": \"d2\",\n  \"type\": \"notification\",\n  \"notificationTitle\": \"[Review Required] Send Customer Email\",\n  \"externalAction\": false\n}",
+      "patchPayload": {
+        "nodeId": "d2"
+      },
+      "status": "Rolled Back",
+      "createdAt": "2026-12-23T11:56:12.756Z"
+    }
+  ],
+  "repair_approvals": [
+    {
+      "id": "wrap-a7872900",
+      "suggestionId": "wrs-922b439e",
+      "failureId": "wfl-0be3dcc5",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_d34c3dbc83",
+      "workflowName": "Doctor Test WF",
+      "title": "Replace blocked \"Send Customer Email\" with internal notification",
+      "riskLevel": "High",
+      "beforeSnapshot": "{\n  \"id\": \"d2\",\n  \"type\": \"action\",\n  \"actionKind\": \"external_email\",\n  \"externalAction\": true\n}",
+      "afterSnapshot": "{\n  \"id\": \"d2\",\n  \"type\": \"notification\",\n  \"notificationTitle\": \"[Review Required] Send Customer Email\",\n  \"externalAction\": false\n}",
+      "status": "Rolled Back",
+      "requestedBy": "QA",
+      "rollbackAvailable": false,
+      "requestedAt": "2026-12-23T11:56:12.762Z",
+      "decidedBy": "QA Admin",
+      "decidedRole": "Admin",
+      "comment": "Convert to internal notification",
+      "decidedAt": "2026-12-23T11:56:12.773Z",
+      "validationPassed": true,
+      "validationSummary": "Patched workflow passed Phase 4 graph validation.",
+      "previousWorkflowVersion": 1,
+      "testRunStatus": "Completed"
+    }
+  ],
+  "recovery_attempts": [
+    {
+      "id": "wrc-d125c805",
+      "workspaceId": "ws-northstar",
+      "failureId": "wfl-0be3dcc5",
+      "workflowId": "wf_d34c3dbc83",
+      "workflowName": "Doctor Test WF",
+      "executionId": "rollback-wrap-a7872900",
+      "recoveryType": "rollback",
+      "attemptNumber": 1,
+      "maxRetries": 1,
+      "backoffMs": 0,
+      "status": "Succeeded",
+      "message": "Rolled back \"Doctor Test WF\" to pre-patch v1 snapshot.",
+      "actorName": "QA Admin",
+      "startedAt": "2026-12-23T11:56:12.791Z",
+      "completedAt": "2026-12-23T11:56:12.791Z"
+    },
+    {
+      "id": "wrc-2ddefd6f",
+      "workspaceId": "ws-northstar",
+      "failureId": "wfl-0be3dcc5",
+      "workflowId": "wf_d34c3dbc83",
+      "workflowName": "Doctor Test WF",
+      "executionId": "wxe_35637abbb3",
+      "recoveryType": "approved_patch_test",
+      "attemptNumber": 1,
+      "maxRetries": 1,
+      "backoffMs": 0,
+      "status": "Succeeded",
+      "message": "Controlled test ended with status \"Completed\".",
+      "actorName": "QA Admin",
+      "startedAt": "2026-12-23T11:56:12.775Z",
+      "completedAt": "2026-12-23T11:56:12.776Z"
+    }
+  ],
+  "incidents": [
+    {
+      "id": "inc-27535a3b",
+      "workspaceId": "ws-northstar",
+      "title": "Blocked Email Node Incident",
+      "severity": "High",
+      "status": "Resolved",
+      "affectedWorkflowIds": [
+        "wf_d34c3dbc83"
+      ],
+      "affectedWorkflowNames": [
+        "Doctor Test WF"
+      ],
+      "failureId": "wfl-0be3dcc5",
+      "diagnosis": "External SMTP missing",
+      "resolutionNotes": "Converted to internal alert",
+      "history": [
+        {
+          "actor": "QA",
+          "role": "Manager",
+          "action": "Status: Open → Resolved · Updated resolution notes",
+          "note": "Converted to internal alert",
+          "timestamp": "2026-12-23T11:56:12.800Z"
+        },
+        {
+          "actor": "QA",
+          "role": "Manager",
+          "action": "Created incident",
+          "note": "Severity: High",
+          "timestamp": "2026-12-23T11:56:12.796Z"
+        }
+      ],
+      "createdAt": "2026-12-23T11:56:12.796Z",
+      "updatedAt": "2026-12-23T11:56:12.800Z"
+    }
+  ],
+  "monitoring_settings": [
+    {
+      "workspaceId": "ws-northstar",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 3,
+      "baseBackoffMs": 2000,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 1,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-23T11:56:12.804Z"
+    },
+    {
+      "workspaceId": "ws-studio-north",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-24T11:49:08.490Z"
+    }
+  ],
+  "doctor_notifications": [
+    {
+      "id": "dntf-b807c623",
+      "workspaceId": "ws-northstar",
+      "kind": "recovery_succeeded",
+      "title": "Repair verification succeeded: Doctor Test WF",
+      "detail": "Controlled test ended with status \"Completed\".",
+      "timestamp": "2026-12-23T11:56:12.776Z"
+    },
+    {
+      "id": "dntf-9f5643d7",
+      "workspaceId": "ws-northstar",
+      "kind": "repair_approval_needed",
+      "title": "Repair approval needed: Doctor Test WF",
+      "detail": "Replace blocked \"Send Customer Email\" with internal notification (Risk: High) awaits Owner/Admin sign-off.",
+      "timestamp": "2026-12-23T11:56:12.762Z"
+    },
+    {
+      "id": "dntf-eafdb9eb",
+      "workspaceId": "ws-northstar",
+      "kind": "critical_failure",
+      "title": "Critical failure in \"Doctor Test WF\"",
+      "detail": "Node \"Send Customer Email\" halted (external_connector_blocked): External connector \"external_email\" is not configured. External actions are blocked honestly and never simulated.",
+      "timestamp": "2026-12-23T11:56:12.745Z"
+    }
+  ],
+  "doctor_audit_log": [
+    {
+      "id": "daud-dc29c321",
+      "workspaceId": "ws-northstar",
+      "actor": "QA Admin",
+      "actorRole": "Admin",
+      "action": "Updated monitoring settings",
+      "outcome": "Allowed",
+      "detail": "Safe auto-retry: false, max retries: 3",
+      "timestamp": "2026-12-23T11:56:12.804Z"
+    },
+    {
+      "id": "daud-42a8ce66",
+      "workspaceId": "ws-northstar",
+      "actor": "QA",
+      "actorRole": "Manager",
+      "action": "Updated incident",
+      "outcome": "Allowed",
+      "detail": "Blocked Email Node Incident: Status: Open → Resolved, Updated resolution notes",
+      "timestamp": "2026-12-23T11:56:12.800Z"
+    },
+    {
+      "id": "daud-3624ff15",
+      "workspaceId": "ws-northstar",
+      "actor": "QA",
+      "actorRole": "Manager",
+      "action": "Created incident",
+      "outcome": "Recorded",
+      "detail": "Blocked Email Node Incident",
+      "timestamp": "2026-12-23T11:56:12.796Z"
+    },
+    {
+      "id": "daud-4681c3e0",
+      "workspaceId": "ws-northstar",
+      "actor": "QA Admin",
+      "actorRole": "Admin",
+      "action": "Rolled back workflow repair",
+      "outcome": "Allowed",
+      "detail": "Restored v1 of \"Doctor Test WF\".",
+      "timestamp": "2026-12-23T11:56:12.791Z"
+    },
+    {
+      "id": "daud-6c5be9a2",
+      "workspaceId": "ws-northstar",
+      "actor": "QA Admin",
+      "actorRole": "Admin",
+      "action": "Approved & applied workflow repair",
+      "outcome": "Allowed",
+      "detail": "Replace blocked \"Send Customer Email\" with internal notification (pre-patch v1 snapshot preserved)",
+      "timestamp": "2026-12-23T11:56:12.776Z"
+    },
+    {
+      "id": "daud-5fbfbd81",
+      "workspaceId": "ws-northstar",
+      "actor": "QA",
+      "actorRole": "Manager",
+      "action": "Requested repair approval",
+      "outcome": "Recorded",
+      "detail": "Replace blocked \"Send Customer Email\" with internal notification",
+      "timestamp": "2026-12-23T11:56:12.762Z"
+    },
+    {
+      "id": "daud-7483dc8e",
+      "workspaceId": "ws-northstar",
+      "actor": "QA",
+      "actorRole": "Manager",
+      "action": "Diagnosed failure: Send Customer Email",
+      "outcome": "Recorded",
+      "detail": "Engine: rule_based, Risk: High, Suggestion: Replace blocked \"Send Customer Email\" with internal notification",
+      "timestamp": "2026-12-23T11:56:12.756Z"
+    },
+    {
+      "id": "daud-55d85a04",
+      "workspaceId": "ws-northstar",
+      "actor": "QA",
+      "actorRole": "Admin",
+      "action": "Blocked unsafe retry",
+      "outcome": "Blocked",
+      "detail": "Irreversible action \"Send Customer Email\" cannot be automatically retried.",
+      "timestamp": "2026-12-23T11:56:12.751Z"
+    },
+    {
+      "id": "daud-21f5ffb6",
+      "workspaceId": "ws-northstar",
+      "actor": "Workflow Doctor",
+      "actorRole": "System",
+      "action": "Failure scan detected issues",
+      "outcome": "Recorded",
+      "detail": "Detected 1 new failure record(s) from real execution history.",
+      "timestamp": "2026-12-23T11:56:12.745Z"
+    },
+    {
+      "id": "daud-4c42f8ba",
+      "workspaceId": "ws-northstar",
+      "actor": "Workflow Doctor",
+      "actorRole": "System",
+      "action": "Failure scan detected issues",
+      "outcome": "Recorded",
+      "detail": "Detected 1 new failure record(s) from real execution history.",
+      "timestamp": "2026-12-23T11:56:12.682Z"
+    }
+  ],
+  "workflow_snapshots": [
+    {
+      "id": "wsnp-9fe0008d",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_d34c3dbc83",
+      "approvalId": "wrap-a7872900",
+      "savedVersion": 1,
+      "snapshot": {
+        "id": "wf_d34c3dbc83",
+        "workspaceId": "ws-northstar",
+        "name": "Doctor Test WF",
+        "description": "",
+        "status": "Validated Draft",
+        "isTemplate": false,
+        "triggerType": "manual",
+        "version": 1,
+        "maxRetries": 2,
+        "timeoutSeconds": 30,
+        "executionMode": "demo_simulated",
+        "nodes": [
+          {
+            "id": "d1",
+            "type": "trigger",
+            "label": "Manual",
+            "triggerType": "manual",
+            "description": "",
+            "configSummary": "",
+            "workflowId": "wf_d34c3dbc83"
+          },
+          {
+            "id": "d2",
+            "type": "action",
+            "label": "Send Customer Email",
+            "actionKind": "external_email",
+            "externalAction": true,
+            "description": "",
+            "configSummary": "",
+            "workflowId": "wf_d34c3dbc83"
+          },
+          {
+            "id": "d3",
+            "type": "end",
+            "label": "Done",
+            "description": "",
+            "configSummary": "",
+            "workflowId": "wf_d34c3dbc83"
+          }
+        ],
+        "edges": [
+          {
+            "id": "de1",
+            "from": "d1",
+            "to": "d2",
+            "workflowId": "wf_d34c3dbc83"
+          },
+          {
+            "id": "de2",
+            "from": "d2",
+            "to": "d3",
+            "workflowId": "wf_d34c3dbc83"
+          }
+        ],
+        "ownerName": "QA",
+        "lastValidationMessage": "Graph passed structural validation.",
+        "createdAt": "2026-12-23T11:56:12.725Z",
+        "updatedAt": "2026-12-23T11:56:12.725Z"
+      },
+      "createdAt": "2026-12-23T11:56:12.774Z"
+    }
+  ],
+  "diagnostic_timestamps": {
+    "ws-northstar": [
+      1798026972756
+    ]
+  }
+}

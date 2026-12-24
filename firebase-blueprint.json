@@ -1,0 +1,415 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "photoURL": { "type": "string", "maxLength": 400 },
+        "role": { "type": "string", "enum": ["Owner", "Admin", "Manager", "Member"] },
+        "settings": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "settings", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Isolated tenant workspace owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "industry": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 400 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "memberIds": { "type": "array" },
+        "plan": { "type": "string", "maxLength": 40 },
+        "agentLimit": { "type": "number" },
+        "demoCreditsTotal": { "type": "number" },
+        "demoCreditsUsed": { "type": "number" },
+        "liveCreditsTotal": { "type": "number" },
+        "liveCreditsUsed": { "type": "number" },
+        "dailyAiRunLimit": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerId", "memberIds", "plan", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Membership record keyed by {workspaceId}_{userId} preventing duplicate memberships.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["Owner", "Admin", "Manager", "Member"] },
+        "status": { "type": "string", "enum": ["Active", "Pending", "Revoked"] },
+        "canApproveExternal": { "type": "boolean" },
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "userId", "role", "status", "joinedAt"]
+    },
+    "InvitationRecord": {
+      "title": "InvitationRecord",
+      "description": "Deterministic in-app workspace invitation keyed by inv_{workspaceId}_{emailHash}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["Admin", "Manager", "Member"] },
+        "invitedBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Pending In-App", "Accepted", "Rejected", "Revoked"] },
+        "deliveryMode": { "type": "string", "enum": ["in_app_only"] },
+        "emailSent": { "type": "boolean" },
+        "resendCount": { "type": "number" },
+        "respondedByUid": { "type": "string", "maxLength": 128 },
+        "respondedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "email", "name", "role", "invitedBy", "invitedByUid", "status", "deliveryMode", "emailSent", "resendCount", "createdAt", "updatedAt"]
+    },
+    "AgentRecord": {
+      "title": "AgentRecord",
+      "description": "AI agent configuration scoped to a workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "maxLength": 32 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "role", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ProjectRecord": {
+      "title": "ProjectRecord",
+      "description": "Collaborative project scoped to a workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "maxLength": 32 },
+        "ownerName": { "type": "string", "maxLength": 80 },
+        "memberIds": { "type": "array" },
+        "agentIds": { "type": "array" },
+        "sharedNotes": { "type": "string", "maxLength": 4000 },
+        "targetDate": { "type": "string", "maxLength": 32 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TaskRecord": {
+      "title": "TaskRecord",
+      "description": "Human/AI task scoped to a workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "priority": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "maxLength": 32 },
+        "boardStatus": { "type": "string", "maxLength": 32 },
+        "projectId": { "type": "string", "maxLength": 80 },
+        "assigneeType": { "type": "string", "enum": ["agent", "human"] },
+        "assigneeId": { "type": "string", "maxLength": 128 },
+        "assigneeName": { "type": "string", "maxLength": 80 },
+        "deliverableSummary": { "type": "string", "maxLength": 2000 },
+        "reviewNote": { "type": "string", "maxLength": 1000 },
+        "revisionInstructions": { "type": "string", "maxLength": 1000 },
+        "attachmentNote": { "type": "string", "maxLength": 500 },
+        "demoCreditsEstimated": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "reassignedAt": { "type": "string", "maxLength": 40 },
+        "planId": { "type": "string", "maxLength": 80 },
+        "stepOrder": { "type": "number" },
+        "dependencies": { "type": "array" },
+        "requiresHumanApproval": { "type": "boolean" },
+        "approvalGranted": { "type": "boolean" },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "latestOutputId": { "type": "string", "maxLength": 80 },
+        "attempts": { "type": "number" },
+        "lastRunMode": { "type": "string", "enum": ["live", "demo_simulated"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "title", "priority", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ReviewRecord": {
+      "title": "ReviewRecord",
+      "description": "Append-only human review decision record for task deliverables.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "taskTitle": { "type": "string", "maxLength": 160 },
+        "agentId": { "type": "string", "maxLength": 80 },
+        "agentName": { "type": "string", "maxLength": 80 },
+        "reviewerUid": { "type": "string", "maxLength": 128 },
+        "reviewerName": { "type": "string", "maxLength": 80 },
+        "reviewerRole": { "type": "string", "enum": ["Owner", "Admin", "Manager", "Member"] },
+        "decision": { "type": "string", "enum": ["Approved", "Rejected", "Changes Requested"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "revisionInstructions": { "type": "string", "maxLength": 1000 },
+        "outputSnapshot": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "taskId", "taskTitle", "reviewerUid", "reviewerName", "reviewerRole", "decision", "notes", "createdAt"]
+    },
+    "WorkflowRecord": {
+      "title": "WorkflowRecord",
+      "description": "Automation workflow metadata scoped to a workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "maxLength": 32 },
+        "triggerType": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "status", "triggerType", "createdBy", "createdAt", "updatedAt"]
+    },
+    "WorkflowExecution": {
+      "title": "WorkflowExecution",
+      "description": "Append-only workflow execution record.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "workflowId": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "maxLength": 32 },
+        "triggerEvent": { "type": "string", "maxLength": 40 },
+        "durationMs": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "workflowId", "status", "triggerEvent", "createdBy", "createdAt"]
+    },
+    "MessageRecord": {
+      "title": "MessageRecord",
+      "description": "Immutable workspace or project chat message with readByIds receipt array.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "channelType": { "type": "string", "enum": ["workspace", "project"] },
+        "projectId": { "type": "string", "maxLength": 80 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "senderRole": { "type": "string", "maxLength": 32 },
+        "readByIds": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "body", "channelType", "createdBy", "createdAt"]
+    },
+    "NotificationRecord": {
+      "title": "NotificationRecord",
+      "description": "In-app notification scoped to a workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 160 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "type": { "type": "string", "maxLength": 40 },
+        "targetRoute": { "type": "string", "maxLength": 40 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "title", "type", "read", "createdBy", "createdAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Append-only workspace activity audit log.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "actor": { "type": "string", "maxLength": 80 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "action": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 40 },
+        "outcome": { "type": "string", "maxLength": 40 },
+        "detail": { "type": "string", "maxLength": 600 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "action", "category", "outcome", "createdBy", "createdAt"]
+    },
+    "UsageRecord": {
+      "title": "UsageRecord",
+      "description": "Append-only AI usage tracking record.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 80 },
+        "operation": { "type": "string", "maxLength": 40 },
+        "provider": { "type": "string", "maxLength": 40 },
+        "model": { "type": "string", "maxLength": 60 },
+        "estimatedTokens": { "type": "number" },
+        "isSimulated": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "operation", "provider", "model", "createdBy", "createdAt"]
+    },
+    "VoiceConversation": {
+      "title": "VoiceConversation",
+      "description": "Authorized Voice Command Center conversation metadata scoped to a workspace and user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["voice_command", "ai_manager", "team_meeting"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "language": { "type": "string", "maxLength": 16 },
+        "agentId": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "completed", "stopped"] },
+        "turnCount": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "userId", "mode", "title", "language", "status", "turnCount", "createdAt", "updatedAt"]
+    },
+    "VoiceMessage": {
+      "title": "VoiceMessage",
+      "description": "Append-only voice command transcript message.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "speakerType": { "type": "string", "enum": ["user", "manager", "agent", "system"] },
+        "speakerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "agentId": { "type": "string", "maxLength": 80 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "language": { "type": "string", "maxLength": 16 },
+        "mode": { "type": "string", "enum": ["voice_command", "ai_manager", "team_meeting"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "workspaceId", "userId", "speakerType", "speakerName", "text", "language", "mode", "createdAt", "updatedAt"]
+    },
+    "VoiceMeeting": {
+      "title": "VoiceMeeting",
+      "description": "Saved team voice meeting summary and participant metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "objective": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "language": { "type": "string", "maxLength": 16 },
+        "participantAgentIds": { "type": "array" },
+        "summary": { "type": "string", "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["completed", "stopped", "blocked"] },
+        "turnCount": { "type": "number" },
+        "totalEstimatedTokens": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "workspaceId", "userId", "objective", "language", "participantAgentIds", "summary", "status", "turnCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles isolated by Firebase UID."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Isolated workspaces accessible only to listed members."
+    },
+    "/workspace_members/{membershipId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Workspace RBAC membership documents keyed by {workspaceId}_{userId}."
+    },
+    "/invitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/InvitationRecord" },
+      "description": "Deterministic in-app workspace invitations supporting atomic verified acceptance."
+    },
+    "/agents/{agentId}": {
+      "schema": { "$ref": "#/entities/AgentRecord" },
+      "description": "Workspace-scoped AI agents."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectRecord" },
+      "description": "Workspace-scoped collaborative projects."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskRecord" },
+      "description": "Workspace-scoped human/AI tasks."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ReviewRecord" },
+      "description": "Append-only human review decisions for task deliverables."
+    },
+    "/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/WorkflowRecord" },
+      "description": "Workspace-scoped automation workflows."
+    },
+    "/workflow_executions/{executionId}": {
+      "schema": { "$ref": "#/entities/WorkflowExecution" },
+      "description": "Append-only workflow execution history."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/MessageRecord" },
+      "description": "Immutable workspace and project chat messages with append-only readByIds receipts."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationRecord" },
+      "description": "Workspace notifications."
+    },
+    "/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Append-only workspace audit logs."
+    },
+    "/usage_records/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageRecord" },
+      "description": "Append-only AI usage records."
+    },
+    "/voice_conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/VoiceConversation" },
+      "description": "Workspace- and user-isolated Voice Command Center conversations."
+    },
+    "/voice_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/VoiceMessage" },
+      "description": "Append-only Voice Command Center transcript messages."
+    },
+    "/voice_meetings/{meetingId}": {
+      "schema": { "$ref": "#/entities/VoiceMeeting" },
+      "description": "Workspace-scoped team voice meeting summaries and records."
+    }
+  }
+}

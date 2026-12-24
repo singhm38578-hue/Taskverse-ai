@@ -1,0 +1,868 @@
+{
+  "workflows": [
+    {
+      "id": "wf-order-followup-starter",
+      "workspaceId": "ws-northstar",
+      "name": "High-Priority Task Triage",
+      "description": "Triages high-priority tasks with an AI agent, pauses for human approval, then creates an internal notification.",
+      "status": "Validated Draft",
+      "triggerType": "task_created",
+      "version": 1,
+      "maxRetries": 2,
+      "timeoutSeconds": 35,
+      "executionMode": "demo_simulated",
+      "nodes": [
+        {
+          "id": "wn-1",
+          "workflowId": "wf-order-followup-starter",
+          "type": "trigger",
+          "label": "New Task Created",
+          "description": "Starts when a new task is created in this workspace.",
+          "configSummary": "Trigger: task_created",
+          "triggerType": "task_created"
+        },
+        {
+          "id": "wn-2",
+          "workflowId": "wf-order-followup-starter",
+          "type": "condition",
+          "label": "High Priority Check",
+          "description": "Only routes urgent or high-priority tasks into the approval flow.",
+          "configSummary": "priority equals High OR priority equals Urgent",
+          "conditionCombinator": "OR",
+          "conditions": [
+            {
+              "id": "c-1",
+              "field": "priority",
+              "operator": "equals",
+              "value": "High"
+            },
+            {
+              "id": "c-2",
+              "field": "priority",
+              "operator": "equals",
+              "value": "Urgent"
+            }
+          ]
+        },
+        {
+          "id": "wn-3",
+          "workflowId": "wf-order-followup-starter",
+          "type": "agent",
+          "label": "AI Triage Brief",
+          "description": "Uses an AI agent to draft an actionable triage summary.",
+          "configSummary": "Format: bullet_summary · Destination: execution_log",
+          "agentName": "Orchestra Manager",
+          "agentRole": "Project Manager Agent",
+          "taskInstructions": "Summarize the incoming task, risks, suggested owner, and immediate next 3 steps.",
+          "outputFormat": "bullet_summary",
+          "timeoutSeconds": 30,
+          "outputDestination": "execution_log"
+        },
+        {
+          "id": "wn-4",
+          "workflowId": "wf-order-followup-starter",
+          "type": "approval",
+          "label": "Manager Approval Gate",
+          "description": "Requires Manager, Admin, or Owner sign-off before sending the team notification.",
+          "configSummary": "Reviewer role: Manager · Deadline: 24h",
+          "requiresApproval": true,
+          "reviewerRole": "Manager",
+          "approvalDeadlineHours": 24
+        },
+        {
+          "id": "wn-5",
+          "workflowId": "wf-order-followup-starter",
+          "type": "notification",
+          "label": "Notify Team Workspace",
+          "description": "Creates a real in-app notification for workspace members.",
+          "configSummary": "Internal in-app notification",
+          "notificationTitle": "Approved high-priority workflow brief ready",
+          "notificationBody": "A high-priority task was triaged and approved through automation."
+        },
+        {
+          "id": "wn-6",
+          "workflowId": "wf-order-followup-starter",
+          "type": "end",
+          "label": "Workflow Complete",
+          "description": "Records final status and duration.",
+          "configSummary": "Audit outcome saved"
+        }
+      ],
+      "edges": [
+        {
+          "id": "we-1",
+          "workflowId": "wf-order-followup-starter",
+          "from": "wn-1",
+          "to": "wn-2"
+        },
+        {
+          "id": "we-2",
+          "workflowId": "wf-order-followup-starter",
+          "from": "wn-2",
+          "to": "wn-3",
+          "label": "True",
+          "branch": "true"
+        },
+        {
+          "id": "we-3",
+          "workflowId": "wf-order-followup-starter",
+          "from": "wn-3",
+          "to": "wn-4"
+        },
+        {
+          "id": "we-4",
+          "workflowId": "wf-order-followup-starter",
+          "from": "wn-4",
+          "to": "wn-5",
+          "label": "Approved"
+        },
+        {
+          "id": "we-5",
+          "workflowId": "wf-order-followup-starter",
+          "from": "wn-5",
+          "to": "wn-6"
+        }
+      ],
+      "ownerName": "Rohan Mehta",
+      "lastValidationMessage": "Starter validated workflow. Click Test Run or Activate to start catching task_created events.",
+      "createdAt": "2026-12-23T11:46:47.115Z",
+      "updatedAt": "2026-12-23T11:46:47.115Z"
+    }
+  ],
+  "workflow_versions": [
+    {
+      "id": "wv_1937ae7df4",
+      "workflowId": "wf_d34c3dbc83",
+      "workspaceId": "ws-northstar",
+      "version": 3,
+      "name": "Doctor Test WF",
+      "nodesCount": 3,
+      "edgesCount": 2,
+      "savedBy": "QA Admin (Rollback to v1)",
+      "snapshotSummary": "Validated v3 (3 nodes, 2 connections)",
+      "createdAt": "2026-12-23T11:56:12.783Z"
+    },
+    {
+      "id": "wv_c72da87e5c",
+      "workflowId": "wf_d34c3dbc83",
+      "workspaceId": "ws-northstar",
+      "version": 2,
+      "name": "Doctor Test WF",
+      "nodesCount": 3,
+      "edgesCount": 2,
+      "savedBy": "QA Admin (Workflow Doctor Patch)",
+      "snapshotSummary": "Validated v2 (3 nodes, 2 connections)",
+      "createdAt": "2026-12-23T11:56:12.774Z"
+    },
+    {
+      "id": "wv_a2c01d84de",
+      "workflowId": "wf_d34c3dbc83",
+      "workspaceId": "ws-northstar",
+      "version": 1,
+      "name": "Doctor Test WF",
+      "nodesCount": 3,
+      "edgesCount": 2,
+      "savedBy": "QA",
+      "snapshotSummary": "Validated v1 (3 nodes, 2 connections)",
+      "createdAt": "2026-12-23T11:56:12.725Z"
+    },
+    {
+      "id": "wv_e8e9c07994",
+      "workflowId": "wf_50ce125b87",
+      "workspaceId": "ws-northstar",
+      "version": 1,
+      "name": "Ext Block Test",
+      "nodesCount": 3,
+      "edgesCount": 2,
+      "savedBy": "QA",
+      "snapshotSummary": "Validated v1 (3 nodes, 2 connections)",
+      "createdAt": "2026-12-23T11:46:47.231Z"
+    },
+    {
+      "id": "wv_b555d67be4",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "version": 1,
+      "name": "Smoke WF",
+      "nodesCount": 6,
+      "edgesCount": 5,
+      "savedBy": "QA",
+      "snapshotSummary": "Validated v1 (6 nodes, 5 connections)",
+      "createdAt": "2026-12-23T11:46:47.178Z"
+    },
+    {
+      "id": "wv-1",
+      "workflowId": "wf-order-followup-starter",
+      "workspaceId": "ws-northstar",
+      "version": 1,
+      "name": "High-Priority Task Triage",
+      "nodesCount": 6,
+      "edgesCount": 5,
+      "savedBy": "System Seed",
+      "snapshotSummary": "Initial validated Phase 4 starter workflow.",
+      "createdAt": "2026-12-23T11:46:47.115Z"
+    }
+  ],
+  "workflow_nodes": [
+    {
+      "id": "wn-1",
+      "workflowId": "wf-order-followup-starter",
+      "type": "trigger",
+      "label": "New Task Created",
+      "description": "Starts when a new task is created in this workspace.",
+      "configSummary": "Trigger: task_created",
+      "triggerType": "task_created"
+    },
+    {
+      "id": "wn-2",
+      "workflowId": "wf-order-followup-starter",
+      "type": "condition",
+      "label": "High Priority Check",
+      "description": "Only routes urgent or high-priority tasks into the approval flow.",
+      "configSummary": "priority equals High OR priority equals Urgent",
+      "conditionCombinator": "OR",
+      "conditions": [
+        {
+          "id": "c-1",
+          "field": "priority",
+          "operator": "equals",
+          "value": "High"
+        },
+        {
+          "id": "c-2",
+          "field": "priority",
+          "operator": "equals",
+          "value": "Urgent"
+        }
+      ]
+    },
+    {
+      "id": "wn-3",
+      "workflowId": "wf-order-followup-starter",
+      "type": "agent",
+      "label": "AI Triage Brief",
+      "description": "Uses an AI agent to draft an actionable triage summary.",
+      "configSummary": "Format: bullet_summary · Destination: execution_log",
+      "agentName": "Orchestra Manager",
+      "agentRole": "Project Manager Agent",
+      "taskInstructions": "Summarize the incoming task, risks, suggested owner, and immediate next 3 steps.",
+      "outputFormat": "bullet_summary",
+      "timeoutSeconds": 30,
+      "outputDestination": "execution_log"
+    },
+    {
+      "id": "wn-4",
+      "workflowId": "wf-order-followup-starter",
+      "type": "approval",
+      "label": "Manager Approval Gate",
+      "description": "Requires Manager, Admin, or Owner sign-off before sending the team notification.",
+      "configSummary": "Reviewer role: Manager · Deadline: 24h",
+      "requiresApproval": true,
+      "reviewerRole": "Manager",
+      "approvalDeadlineHours": 24
+    },
+    {
+      "id": "wn-5",
+      "workflowId": "wf-order-followup-starter",
+      "type": "notification",
+      "label": "Notify Team Workspace",
+      "description": "Creates a real in-app notification for workspace members.",
+      "configSummary": "Internal in-app notification",
+      "notificationTitle": "Approved high-priority workflow brief ready",
+      "notificationBody": "A high-priority task was triaged and approved through automation."
+    },
+    {
+      "id": "wn-6",
+      "workflowId": "wf-order-followup-starter",
+      "type": "end",
+      "label": "Workflow Complete",
+      "description": "Records final status and duration.",
+      "configSummary": "Audit outcome saved"
+    }
+  ],
+  "workflow_connections": [
+    {
+      "id": "we-1",
+      "workflowId": "wf-order-followup-starter",
+      "from": "wn-1",
+      "to": "wn-2"
+    },
+    {
+      "id": "we-2",
+      "workflowId": "wf-order-followup-starter",
+      "from": "wn-2",
+      "to": "wn-3",
+      "label": "True",
+      "branch": "true"
+    },
+    {
+      "id": "we-3",
+      "workflowId": "wf-order-followup-starter",
+      "from": "wn-3",
+      "to": "wn-4"
+    },
+    {
+      "id": "we-4",
+      "workflowId": "wf-order-followup-starter",
+      "from": "wn-4",
+      "to": "wn-5",
+      "label": "Approved"
+    },
+    {
+      "id": "we-5",
+      "workflowId": "wf-order-followup-starter",
+      "from": "wn-5",
+      "to": "wn-6"
+    }
+  ],
+  "workflow_executions": [
+    {
+      "id": "wxe_35637abbb3",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_d34c3dbc83",
+      "workflowName": "Doctor Test WF",
+      "workflowVersion": 2,
+      "triggerEvent": "manual",
+      "triggerPayload": {
+        "title": "Workflow Doctor verification test",
+        "priority": "High"
+      },
+      "idempotencyKey": "doctor-test-wrap-a7872900-1798026972775",
+      "executionMode": "demo_simulated",
+      "status": "Completed",
+      "retryCount": 0,
+      "maxRetries": 2,
+      "actorName": "QA Admin",
+      "actorRole": "Admin",
+      "internalEffects": [
+        {
+          "type": "create_notification",
+          "label": "[Review Required] Send Customer Email",
+          "data": {
+            "title": "[Review Required] Send Customer Email",
+            "detail": "External action replaced by in-app notification pending connector setup.",
+            "targetRoute": "workflows"
+          }
+        }
+      ],
+      "durationMs": 1,
+      "startedAt": "2026-12-23T11:56:12.775Z",
+      "completedAt": "2026-12-23T11:56:12.776Z"
+    },
+    {
+      "id": "wxe_ff47e8925a",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_d34c3dbc83",
+      "workflowName": "Doctor Test WF",
+      "workflowVersion": 1,
+      "triggerEvent": "manual",
+      "triggerPayload": {
+        "title": "Check doctor"
+      },
+      "idempotencyKey": "doc-fail-1798026972729",
+      "executionMode": "demo_simulated",
+      "status": "Failed",
+      "retryCount": 0,
+      "maxRetries": 2,
+      "actorName": "QA",
+      "actorRole": "Admin",
+      "internalEffects": [],
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:56:12.732Z",
+      "currentNodeId": "d2",
+      "failedNodeId": "d2",
+      "errorMessage": "External connector \"external_email\" is not configured. External actions are blocked honestly and never simulated.",
+      "nextRetryBackoffMs": 1000,
+      "completedAt": "2026-12-23T11:56:12.733Z"
+    },
+    {
+      "id": "wxe_7c66f3c445",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_50ce125b87",
+      "workflowName": "Ext Block Test",
+      "workflowVersion": 1,
+      "triggerEvent": "manual",
+      "triggerPayload": {},
+      "idempotencyKey": "ext-1798026407233",
+      "executionMode": "demo_simulated",
+      "status": "Failed",
+      "retryCount": 0,
+      "maxRetries": 2,
+      "actorName": "QA",
+      "actorRole": "Admin",
+      "internalEffects": [],
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.235Z",
+      "currentNodeId": "x2",
+      "failedNodeId": "x2",
+      "errorMessage": "External connector \"external_email\" is not configured. External actions are blocked honestly and never simulated.",
+      "nextRetryBackoffMs": 1000,
+      "completedAt": "2026-12-23T11:46:47.236Z"
+    },
+    {
+      "id": "wxe_0f7d1c50f0",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_47548093b9",
+      "workflowName": "Smoke WF",
+      "workflowVersion": 1,
+      "triggerEvent": "manual",
+      "triggerPayload": {
+        "title": "Low task",
+        "priority": "Low"
+      },
+      "idempotencyKey": "smoke-idem-1798026407194-low",
+      "executionMode": "demo_simulated",
+      "status": "Completed",
+      "retryCount": 0,
+      "maxRetries": 2,
+      "actorName": "QA",
+      "actorRole": "Manager",
+      "internalEffects": [],
+      "durationMs": 1,
+      "startedAt": "2026-12-23T11:46:47.222Z",
+      "completedAt": "2026-12-23T11:46:47.224Z"
+    },
+    {
+      "id": "wxe_644ffb8a96",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_47548093b9",
+      "workflowName": "Smoke WF",
+      "workflowVersion": 1,
+      "triggerEvent": "manual",
+      "triggerPayload": {
+        "title": "Billing audit",
+        "priority": "High"
+      },
+      "idempotencyKey": "smoke-idem-1798026407194",
+      "executionMode": "demo_simulated",
+      "status": "Completed",
+      "retryCount": 0,
+      "maxRetries": 2,
+      "actorName": "QA",
+      "actorRole": "Manager",
+      "internalEffects": [
+        {
+          "type": "create_notification",
+          "label": "Approved!",
+          "data": {
+            "title": "Approved!",
+            "detail": "Done",
+            "targetRoute": "workflows"
+          }
+        }
+      ],
+      "durationMs": 2,
+      "startedAt": "2026-12-23T11:46:47.199Z",
+      "completedAt": "2026-12-23T11:46:47.218Z"
+    }
+  ],
+  "workflow_execution_steps": [
+    {
+      "id": "wxs_fc5154127a",
+      "executionId": "wxe_644ffb8a96",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n1",
+      "nodeLabel": "Task Created",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.200Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Billing audit\",\"priority\":\"High\"},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: title, priority.",
+      "completedAt": "2026-12-23T11:46:47.200Z"
+    },
+    {
+      "id": "wxs_1d64078e26",
+      "executionId": "wxe_644ffb8a96",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n2",
+      "nodeLabel": "High Priority?",
+      "nodeType": "condition",
+      "orderIndex": 2,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.200Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Billing audit\",\"priority\":\"High\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, priority.\"}",
+      "outputSnapshot": "AND result: TRUE\npriority (High) equals \"High\" => TRUE",
+      "completedAt": "2026-12-23T11:46:47.200Z"
+    },
+    {
+      "id": "wxs_0f58e4ddfa",
+      "executionId": "wxe_644ffb8a96",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n3",
+      "nodeLabel": "Draft Summary",
+      "nodeType": "agent",
+      "orderIndex": 3,
+      "status": "Completed",
+      "costClass": "demo_simulated",
+      "attempts": 1,
+      "durationMs": 1,
+      "startedAt": "2026-12-23T11:46:47.200Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Billing audit\",\"priority\":\"High\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, priority.\"}",
+      "outputSnapshot": "[SIMULATED OUTPUT — NOT GENERATED BY A LIVE AI MODEL]\n\nAgent: Scout (Research Agent)\nTask: Smoke WF: Draft Summary\n\nObjective Scope:\nSummarize {{title}}\n\n\nUpstream inputs acknowledged:\n- Previous workflow step (Workflow Engine): Triggered via \"manual\". Payload keys: title, priority....\n\n\nSimulated Deliverable Outline:\n1. Key findings structured around the requested objective.\n2. Recommended actions prioritized by operational impact and risk.\n3. Items flagged for human verification before any external action.\n\nNote: Configure GEMINI_API_KEY in Settings > Secrets and switch Execution Mode to \"Live Gemini\" to generate real AI outputs.",
+      "completedAt": "2026-12-23T11:46:47.201Z"
+    },
+    {
+      "id": "wxs_bece145f88",
+      "executionId": "wxe_644ffb8a96",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n4",
+      "nodeLabel": "Manager Sign-off",
+      "nodeType": "approval",
+      "orderIndex": 4,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.201Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Billing audit\",\"priority\":\"High\"},\"previousOutputPreview\":\"[SIMULATED OUTPUT — NOT GENERATED BY A LIVE AI MODEL]\\n\\nAgent: Scout (Research Agent)\\nTask: Smoke WF: Draft Summary\\n\\nObjective Scope:\\nSummarize {{title}}\\n\\n\\nUpstream inputs acknowledged:\\n- Previous workflow step (Workflow Engine): Triggered v\"}",
+      "outputSnapshot": "Approved by QA (Manager). Looks good",
+      "completedAt": "2026-12-23T11:46:47.217Z"
+    },
+    {
+      "id": "wxs_738415f9f8",
+      "executionId": "wxe_644ffb8a96",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n5",
+      "nodeLabel": "Notify Team",
+      "nodeType": "notification",
+      "orderIndex": 5,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.218Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Billing audit\",\"priority\":\"High\"},\"previousOutputPreview\":\"Approved by QA (Manager). Looks good\"}",
+      "outputSnapshot": "Created real in-app notification: \"Approved!\".",
+      "completedAt": "2026-12-23T11:46:47.218Z"
+    },
+    {
+      "id": "wxs_36c63c7d5d",
+      "executionId": "wxe_644ffb8a96",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n6",
+      "nodeLabel": "Done",
+      "nodeType": "end",
+      "orderIndex": 6,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.218Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Billing audit\",\"priority\":\"High\"},\"previousOutputPreview\":\"Approved by QA (Manager). Looks good\"}",
+      "outputSnapshot": "All preceding steps finished successfully.",
+      "completedAt": "2026-12-23T11:46:47.218Z"
+    },
+    {
+      "id": "wxs_76ff3b1cbf",
+      "executionId": "wxe_0f7d1c50f0",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n1",
+      "nodeLabel": "Task Created",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.223Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Low task\",\"priority\":\"Low\"},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: title, priority.",
+      "completedAt": "2026-12-23T11:46:47.223Z"
+    },
+    {
+      "id": "wxs_cd7fd53386",
+      "executionId": "wxe_0f7d1c50f0",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n2",
+      "nodeLabel": "High Priority?",
+      "nodeType": "condition",
+      "orderIndex": 2,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 1,
+      "startedAt": "2026-12-23T11:46:47.223Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Low task\",\"priority\":\"Low\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, priority.\"}",
+      "outputSnapshot": "AND result: FALSE\npriority (Low) equals \"High\" => FALSE",
+      "completedAt": "2026-12-23T11:46:47.224Z"
+    },
+    {
+      "id": "wxs_adefb62408",
+      "executionId": "wxe_0f7d1c50f0",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n3",
+      "nodeLabel": "Draft Summary",
+      "nodeType": "agent",
+      "orderIndex": 3,
+      "status": "Skipped",
+      "costClass": "demo_simulated",
+      "attempts": 0,
+      "durationMs": 0,
+      "outputSnapshot": "Skipped because an upstream Condition node evaluated FALSE.",
+      "completedAt": "2026-12-23T11:46:47.224Z"
+    },
+    {
+      "id": "wxs_24950e6b16",
+      "executionId": "wxe_0f7d1c50f0",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n4",
+      "nodeLabel": "Manager Sign-off",
+      "nodeType": "approval",
+      "orderIndex": 4,
+      "status": "Skipped",
+      "costClass": "internal_free",
+      "attempts": 0,
+      "durationMs": 0,
+      "outputSnapshot": "Skipped because an upstream Condition node evaluated FALSE.",
+      "completedAt": "2026-12-23T11:46:47.224Z"
+    },
+    {
+      "id": "wxs_6e4565624c",
+      "executionId": "wxe_0f7d1c50f0",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n5",
+      "nodeLabel": "Notify Team",
+      "nodeType": "notification",
+      "orderIndex": 5,
+      "status": "Skipped",
+      "costClass": "internal_free",
+      "attempts": 0,
+      "durationMs": 0,
+      "outputSnapshot": "Skipped because an upstream Condition node evaluated FALSE.",
+      "completedAt": "2026-12-23T11:46:47.224Z"
+    },
+    {
+      "id": "wxs_b26f8e5201",
+      "executionId": "wxe_0f7d1c50f0",
+      "workflowId": "wf_47548093b9",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n6",
+      "nodeLabel": "Done",
+      "nodeType": "end",
+      "orderIndex": 6,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.224Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Low task\",\"priority\":\"Low\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, priority.\"}",
+      "outputSnapshot": "Ended early after Condition evaluated FALSE.",
+      "completedAt": "2026-12-23T11:46:47.224Z"
+    },
+    {
+      "id": "wxs_5ff850e73a",
+      "executionId": "wxe_7c66f3c445",
+      "workflowId": "wf_50ce125b87",
+      "workspaceId": "ws-northstar",
+      "nodeId": "x1",
+      "nodeLabel": "Start",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.236Z",
+      "inputSnapshot": "{\"payload\":{},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: none.",
+      "completedAt": "2026-12-23T11:46:47.236Z"
+    },
+    {
+      "id": "wxs_5c5f9d8610",
+      "executionId": "wxe_7c66f3c445",
+      "workflowId": "wf_50ce125b87",
+      "workspaceId": "ws-northstar",
+      "nodeId": "x2",
+      "nodeLabel": "Send SMTP Email",
+      "nodeType": "action",
+      "orderIndex": 2,
+      "status": "Failed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:46:47.236Z",
+      "inputSnapshot": "{\"payload\":{},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: none.\"}",
+      "errorMessage": "External connector \"external_email\" is not configured. External actions are blocked honestly and never simulated.",
+      "completedAt": "2026-12-23T11:46:47.236Z"
+    },
+    {
+      "id": "wxs_c50f4a593c",
+      "executionId": "wxe_ff47e8925a",
+      "workflowId": "wf_d34c3dbc83",
+      "workspaceId": "ws-northstar",
+      "nodeId": "d1",
+      "nodeLabel": "Manual",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:56:12.733Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Check doctor\"},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: title.",
+      "completedAt": "2026-12-23T11:56:12.733Z"
+    },
+    {
+      "id": "wxs_fac166cc0b",
+      "executionId": "wxe_ff47e8925a",
+      "workflowId": "wf_d34c3dbc83",
+      "workspaceId": "ws-northstar",
+      "nodeId": "d2",
+      "nodeLabel": "Send Customer Email",
+      "nodeType": "action",
+      "orderIndex": 2,
+      "status": "Failed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:56:12.733Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Check doctor\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title.\"}",
+      "errorMessage": "External connector \"external_email\" is not configured. External actions are blocked honestly and never simulated.",
+      "completedAt": "2026-12-23T11:56:12.733Z"
+    },
+    {
+      "id": "wxs_b0ce19aeb4",
+      "executionId": "wxe_35637abbb3",
+      "workflowId": "wf_d34c3dbc83",
+      "workspaceId": "ws-northstar",
+      "nodeId": "d1",
+      "nodeLabel": "Manual",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:56:12.775Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Workflow Doctor verification test\",\"priority\":\"High\"},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: title, priority.",
+      "completedAt": "2026-12-23T11:56:12.775Z"
+    },
+    {
+      "id": "wxs_7e3856872f",
+      "executionId": "wxe_35637abbb3",
+      "workflowId": "wf_d34c3dbc83",
+      "workspaceId": "ws-northstar",
+      "nodeId": "d2",
+      "nodeLabel": "Send Customer Email",
+      "nodeType": "notification",
+      "orderIndex": 2,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:56:12.775Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Workflow Doctor verification test\",\"priority\":\"High\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, priority.\"}",
+      "outputSnapshot": "Created real in-app notification: \"[Review Required] Send Customer Email\".",
+      "completedAt": "2026-12-23T11:56:12.775Z"
+    },
+    {
+      "id": "wxs_2f8b6ffe38",
+      "executionId": "wxe_35637abbb3",
+      "workflowId": "wf_d34c3dbc83",
+      "workspaceId": "ws-northstar",
+      "nodeId": "d3",
+      "nodeLabel": "Done",
+      "nodeType": "end",
+      "orderIndex": 3,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-23T11:56:12.775Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Workflow Doctor verification test\",\"priority\":\"High\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, priority.\"}",
+      "outputSnapshot": "All preceding steps finished successfully.",
+      "completedAt": "2026-12-23T11:56:12.775Z"
+    }
+  ],
+  "workflow_schedules": [],
+  "workflow_approvals": [
+    {
+      "id": "wap_9ac8fdc701",
+      "workspaceId": "ws-northstar",
+      "workflowId": "wf_47548093b9",
+      "workflowName": "Smoke WF",
+      "executionId": "wxe_644ffb8a96",
+      "nodeId": "n4",
+      "nodeLabel": "Manager Sign-off",
+      "reviewerRole": "Manager",
+      "status": "Approved",
+      "deadlineAt": "2026-12-24T11:46:47.201Z",
+      "comments": "Looks good",
+      "history": [
+        {
+          "actor": "Workflow Engine",
+          "role": "System",
+          "decision": "Requested",
+          "comment": "Paused at \"Manager Sign-off\" awaiting Manager approval.",
+          "timestamp": "2026-12-23T11:46:47.201Z"
+        },
+        {
+          "actor": "QA",
+          "role": "Manager",
+          "decision": "Approved",
+          "comment": "Looks good",
+          "timestamp": "2026-12-23T11:46:47.217Z"
+        }
+      ],
+      "requestedAt": "2026-12-23T11:46:47.201Z",
+      "decidedAt": "2026-12-23T11:46:47.217Z"
+    }
+  ],
+  "workflow_events": [],
+  "workflow_secrets_metadata": [
+    {
+      "id": "sec-gemini",
+      "workspaceId": "ws-northstar",
+      "name": "GEMINI_API_KEY",
+      "scope": "Server-side AI Agent workflow nodes",
+      "configured": true,
+      "storageLocation": "server_env_only",
+      "updatedAt": "2026-12-23T11:46:47.115Z"
+    },
+    {
+      "id": "sec-email",
+      "workspaceId": "ws-northstar",
+      "name": "SMTP_EMAIL_PROVIDER",
+      "scope": "Outbound email external actions (not connected)",
+      "configured": false,
+      "storageLocation": "server_env_only",
+      "updatedAt": "2026-12-23T11:46:47.115Z"
+    },
+    {
+      "id": "sec-slack",
+      "workspaceId": "ws-northstar",
+      "name": "SLACK_WEBHOOK_URL",
+      "scope": "Outbound Slack external actions (not connected)",
+      "configured": false,
+      "storageLocation": "server_env_only",
+      "updatedAt": "2026-12-23T11:46:47.115Z"
+    }
+  ],
+  "processedEventKeys": [
+    "smoke-idem-1798026407194",
+    "smoke-idem-1798026407194-low",
+    "ext-1798026407233",
+    "doc-fail-1798026972729",
+    "doctor-test-wrap-a7872900-1798026972775"
+  ]
+}
