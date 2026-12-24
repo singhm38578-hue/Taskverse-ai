@@ -2108,6 +2108,7 @@ export default function App() {
   // Phase 4: Workflow Engine Helpers & API Handlers
   const applyWorkflowEffects = (effects: WorkflowInternalEffect[] | undefined) => {
     if (!effects || effects.length === 0) return;
+    const targetWsId = activeWorkspace.id;
     setState((prev) => {
       let tasks = [...prev.tasks];
       let projects = [...prev.projects];
@@ -2122,7 +2123,7 @@ export default function App() {
         if (eff.type === 'create_task') {
           const newTask: TaskItem = {
             id: `tsk-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            workspaceId: prev.activeWorkspaceId,
+            workspaceId: targetWsId,
             title: String(d.title || eff.label || 'Workflow Task'),
             description: String(d.description || 'Created by Phase 4 workflow execution.'),
             assigneeType: d.assigneeType === 'agent' ? 'agent' : 'human',
@@ -2161,7 +2162,7 @@ export default function App() {
         } else if (eff.type === 'add_task_comment' && d.taskId) {
           const c: TaskComment = {
             id: `cmt-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            workspaceId: prev.activeWorkspaceId,
+            workspaceId: targetWsId,
             taskId: String(d.taskId),
             authorId: 'workflow-engine',
             authorName: 'Workflow Engine',
@@ -2174,7 +2175,7 @@ export default function App() {
         } else if (eff.type === 'create_project') {
           const prj: Project = {
             id: `prj-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            workspaceId: prev.activeWorkspaceId,
+            workspaceId: targetWsId,
             name: String(d.projectName || d.title || 'Workflow Project'),
             description: String(d.description || 'Created by automation workflow.'),
             status: 'Active',
@@ -2196,7 +2197,7 @@ export default function App() {
         } else if (eff.type === 'send_internal_message') {
           const msg: ChatMessage = {
             id: `msg-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            workspaceId: prev.activeWorkspaceId,
+            workspaceId: targetWsId,
             channelType: d.projectId ? 'project' : 'workspace',
             projectId: d.projectId ? String(d.projectId) : undefined,
             senderId: 'workflow-engine',
@@ -2207,10 +2208,10 @@ export default function App() {
             createdAt: now,
           };
           messages = [...messages, msg];
-        } else if (eff.type === 'create_notification' || eff.type === 'request_human_approval') {
+        } else if (eff.type === 'create_notification' || eff.type === 'request_human_approval' || eff.type === 'generate_ai_content') {
           const notif: WorkspaceNotification = {
             id: `ntf-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            workspaceId: prev.activeWorkspaceId,
+            workspaceId: targetWsId,
             type: eff.type === 'request_human_approval' ? 'review_requested' : 'project_updated',
             title: String(d.title || eff.label),
             detail: String(d.detail || d.description || 'Triggered by workflow engine.'),
@@ -2225,7 +2226,7 @@ export default function App() {
         auditLogs = [
           {
             id: `aud-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            workspaceId: prev.activeWorkspaceId,
+            workspaceId: targetWsId,
             actor: 'Workflow Engine',
             actorRole: 'System',
             action: `Executed internal action: ${eff.type}`,
@@ -2240,11 +2241,67 @@ export default function App() {
 
       return { ...prev, tasks, projects, taskComments: comments, messages, notifications, auditLogs };
     });
+
+    if (activeCloudReady) {
+      const cloudNow = new Date().toISOString();
+      for (const eff of effects) {
+        const d = eff.data || {};
+        if (eff.type === 'create_task') {
+          void cloudCreateTask({
+            id: `tsk-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: targetWsId,
+            title: String(d.title || eff.label || 'Workflow Task'),
+            description: String(d.description || 'Created by automation workflow.'),
+            assigneeType: d.assigneeType === 'agent' ? 'agent' : 'human',
+            assigneeId: String(d.assigneeId || 'unassigned'),
+            assigneeName: String(d.assigneeName || 'Unassigned'),
+            priority: (d.priority as TaskPriority) || 'Medium',
+            status: 'To Do',
+            boardStatus: 'To Do',
+            dueDate: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
+            demoCreditsEstimated: d.assigneeType === 'agent' ? 2 : 0,
+            requiresHumanApproval: false,
+            approvalGranted: true,
+            dependencies: [],
+            attempts: 0,
+            createdAt: cloudNow,
+          }).catch(() => undefined);
+        } else if (eff.type === 'create_project') {
+          void cloudCreateProject({
+            id: `prj-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: targetWsId,
+            name: String(d.projectName || d.title || 'Workflow Project'),
+            description: String(d.description || 'Created by automation workflow.'),
+            status: 'Active',
+            ownerName: actorName,
+            targetDate: new Date(Date.now() + 86400000 * 14).toISOString().slice(0, 10),
+            memberIds: [],
+            agentIds: [],
+            sharedNotes: '',
+            createdAt: cloudNow,
+            updatedAt: cloudNow,
+          }).catch(() => undefined);
+        } else if (eff.type === 'send_internal_message') {
+          void cloudSendMessage({
+            id: `msg-wf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            workspaceId: targetWsId,
+            channelType: d.projectId ? 'project' : 'workspace',
+            projectId: d.projectId ? String(d.projectId) : undefined,
+            senderId: 'workflow-engine',
+            senderName: 'Workflow Engine',
+            senderRole: 'System',
+            body: String(d.body || d.description || eff.label),
+            readByIds: [],
+            createdAt: cloudNow,
+          }).catch(() => undefined);
+        }
+      }
+    }
   };
 
   const getWorkflowAgentPayload = () =>
     stateRef.current.agents
-      .filter((a) => a.workspaceId === stateRef.current.activeWorkspaceId)
+      .filter((a) => a.workspaceId === activeWorkspace.id)
       .map((a) => ({
         id: a.id,
         name: a.name,
@@ -2264,7 +2321,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          workspaceId: stateRef.current.activeWorkspaceId,
+          workspaceId: activeWorkspace.id,
           eventType,
           idempotencyKey,
           summary,
@@ -2415,9 +2472,10 @@ export default function App() {
 
   const handleRetryWorkflowExecution = async (execId: string) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/retry`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           workspaceId: activeWorkspace.id,
           actorRole,
@@ -2464,9 +2522,10 @@ export default function App() {
     comment: string
   ): Promise<string | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/workflows/approvals/${encodeURIComponent(approvalId)}/decide`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           workspaceId: activeWorkspace.id,
           actorRole,

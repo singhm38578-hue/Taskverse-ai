@@ -1032,6 +1032,7 @@ app.post('/api/workflows/:id/execute', async (req: Request, res: Response) => {
     mode,
     actorName: safeText(req.body?.actorName, 80) || 'Owner',
     actorRole: authz.actorRole,
+    userId: mode === 'live' ? getRequestCaller(req)?.uid : undefined,
     availableAgents,
   });
 
@@ -1092,9 +1093,27 @@ app.post('/api/workflows/executions/:execId/retry', async (req: Request, res: Re
     })
   );
 
+  const wsStateForRetry = getWorkspaceWorkflowState(workspaceId);
+  const execForRetry = wsStateForRetry.workflow_executions.find((e) => e.id === req.params.execId);
+  let retryUserId: string | undefined;
+  if (execForRetry?.executionMode === 'live') {
+    await new Promise<void>((resolve) => {
+      requireVerifiedAuth(req, res, () => resolve());
+    });
+    if (res.headersSent) return;
+    const caller = getRequestCaller(req)!;
+    const membership = await verifyWorkspaceMembership(workspaceId, caller);
+    if (!membership.allowed) {
+      res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+      return;
+    }
+    retryUserId = caller.uid;
+  }
+
   const out = await retryFailedExecution({
     executionId: req.params.execId,
     workspaceId,
+    userId: retryUserId,
     availableAgents,
   });
   if (!out.ok) {
@@ -1142,6 +1161,28 @@ app.post('/api/workflows/approvals/:approvalId/decide', async (req: Request, res
     })
   );
 
+  let approveUserId: string | undefined;
+  if (decision === 'Approved') {
+    const wsStateForApprove = getWorkspaceWorkflowState(workspaceId);
+    const apForApprove = wsStateForApprove.workflow_approvals.find((a) => a.id === req.params.approvalId);
+    const execForApprove = apForApprove
+      ? wsStateForApprove.workflow_executions.find((e) => e.id === apForApprove.executionId)
+      : undefined;
+    if (execForApprove?.executionMode === 'live') {
+      await new Promise<void>((resolve) => {
+        requireVerifiedAuth(req, res, () => resolve());
+      });
+      if (res.headersSent) return;
+      const caller = getRequestCaller(req)!;
+      const membership = await verifyWorkspaceMembership(workspaceId, caller);
+      if (!membership.allowed) {
+        res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+        return;
+      }
+      approveUserId = caller.uid;
+    }
+  }
+
   const out = await decideWorkflowApproval({
     approvalId: req.params.approvalId,
     workspaceId,
@@ -1149,6 +1190,7 @@ app.post('/api/workflows/approvals/:approvalId/decide', async (req: Request, res
     comment: safeText(req.body?.comment, 800),
     actorName: safeText(req.body?.actorName, 80) || 'Owner',
     actorRole: authz.actorRole,
+    userId: approveUserId,
     availableAgents,
   });
   if (!out.ok) {

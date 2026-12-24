@@ -1078,6 +1078,36 @@ function interpolateTemplate(template: string, payload: Record<string, unknown>,
     .replace(/\{\{lastOutput\}\}/g, lastOutput.slice(0, 1200));
 }
 
+async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Step "${label}" exceeded timeout (${Math.round(timeoutMs / 1000)}s).`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function collectReachable(startId: string, adj: Map<string, WorkflowEdgeRecord[]>): Set<string> {
+  const seen = new Set<string>();
+  const stack = [startId];
+  while (stack.length > 0) {
+    const curr = stack.pop()!;
+    if (seen.has(curr)) continue;
+    seen.add(curr);
+    for (const edge of adj.get(curr) || []) {
+      if (!seen.has(edge.to)) stack.push(edge.to);
+    }
+  }
+  return seen;
+}
+
 async function runSequentialSteps(params: {
   workflow: WorkflowRecord;
   execution: WorkflowExecutionRecord;
@@ -1085,21 +1115,75 @@ async function runSequentialSteps(params: {
   startIndex: number;
   payload: Record<string, unknown>;
   mode: 'live' | 'demo_simulated';
+  userId?: string;
   availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
 }): Promise<{ execution: WorkflowExecutionRecord; steps: ExecutionStepRecord[] }> {
   const store = ensureLoaded();
-  const { workflow, execution, orderedNodes, startIndex, payload, mode, availableAgents } = params;
+  const { workflow, execution, orderedNodes, startIndex, payload, mode, userId, availableAgents } = params;
   const execStarted = Date.now();
   let lastOutputText = '';
-  let conditionHalted = false;
+  const skippedNodeIds = new Set<string>();
+  let anyConditionFalse = false;
 
-  // Recover previous completed step outputs when resuming/retrying
+  const outgoingEdges = new Map<string, WorkflowEdgeRecord[]>();
+  for (const edge of workflow.edges || []) {
+    const list = outgoingEdges.get(edge.from) || [];
+    list.push(edge);
+    outgoingEdges.set(edge.from, list);
+  }
+
+  // Recover previous completed step outputs and upstream condition branch skips when resuming/retrying
   for (let i = 0; i < startIndex; i++) {
+    const prevNode = orderedNodes[i];
     const prevStep = store.workflow_execution_steps.find(
-      (s) => s.executionId === execution.id && s.nodeId === orderedNodes[i].id
+      (s) => s.executionId === execution.id && s.nodeId === prevNode.id
     );
     if (prevStep?.outputSnapshot) {
       lastOutputText = prevStep.outputSnapshot;
+    }
+    if (prevNode.type === 'condition' && prevStep?.status === 'Completed' && !skippedNodeIds.has(prevNode.id)) {
+      const rules = Array.isArray(prevNode.conditions) ? prevNode.conditions : [];
+      const combinator = prevNode.conditionCombinator === 'OR' ? 'OR' : 'AND';
+      const evalRes = evaluateConditionGroup(rules, combinator, payload);
+      const edgesFromCond = outgoingEdges.get(prevNode.id) || [];
+      const hasFalseBranch = edgesFromCond.some((e) => e.branch === 'false');
+      const hasTrueBranch = edgesFromCond.some((e) => e.branch === 'true' || !e.branch || e.branch === 'default');
+      if (evalRes.passed && hasFalseBranch) {
+        const taken = new Set<string>();
+        for (const e of edgesFromCond) {
+          if (e.branch !== 'false') {
+            for (const id of collectReachable(e.to, outgoingEdges)) taken.add(id);
+          }
+        }
+        for (const e of edgesFromCond) {
+          if (e.branch === 'false') {
+            for (const id of collectReachable(e.to, outgoingEdges)) {
+              if (!taken.has(id)) skippedNodeIds.add(id);
+            }
+          }
+        }
+      } else if (!evalRes.passed) {
+        anyConditionFalse = true;
+        if (hasFalseBranch) {
+          const taken = new Set<string>();
+          for (const e of edgesFromCond) {
+            if (e.branch === 'false') {
+              for (const id of collectReachable(e.to, outgoingEdges)) taken.add(id);
+            }
+          }
+          for (const e of edgesFromCond) {
+            if (e.branch !== 'false') {
+              for (const id of collectReachable(e.to, outgoingEdges)) {
+                if (!taken.has(id)) skippedNodeIds.add(id);
+              }
+            }
+          }
+        } else if (hasTrueBranch) {
+          for (let j = i + 1; j < orderedNodes.length; j++) {
+            if (orderedNodes[j].type !== 'end') skippedNodeIds.add(orderedNodes[j].id);
+          }
+        }
+      }
     }
   }
 
@@ -1128,9 +1212,21 @@ async function runSequentialSteps(params: {
       step = created;
     }
 
-    if (conditionHalted && node.type !== 'end') {
+    // Honor in-flight cancellation before advancing to the next node
+    if (execution.status === 'Cancelled') {
+      step.status = 'Cancelled';
+      step.outputSnapshot = 'Cancelled before step started.';
+      step.completedAt = new Date().toISOString();
+      persistStore();
+      return {
+        execution,
+        steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+      };
+    }
+
+    if (skippedNodeIds.has(node.id) && node.type !== 'end') {
       step.status = 'Skipped';
-      step.outputSnapshot = 'Skipped because an upstream Condition node evaluated FALSE.';
+      step.outputSnapshot = 'Skipped because an upstream Condition branch was not selected.';
       step.completedAt = new Date().toISOString();
       continue;
     }
@@ -1153,8 +1249,45 @@ async function runSequentialSteps(params: {
         const evalRes = evaluateConditionGroup(rules, combinator, payload);
         step.status = 'Completed';
         step.outputSnapshot = `${combinator} result: ${evalRes.passed ? 'TRUE' : 'FALSE'}\n${evalRes.details.join('\n')}`;
-        if (!evalRes.passed) {
-          conditionHalted = true;
+        const edgesFromCond = outgoingEdges.get(node.id) || [];
+        const hasFalseBranch = edgesFromCond.some((e) => e.branch === 'false');
+        const hasTrueBranch = edgesFromCond.some((e) => e.branch === 'true' || !e.branch || e.branch === 'default');
+        if (evalRes.passed && hasFalseBranch) {
+          const taken = new Set<string>();
+          for (const e of edgesFromCond) {
+            if (e.branch !== 'false') {
+              for (const id of collectReachable(e.to, outgoingEdges)) taken.add(id);
+            }
+          }
+          for (const e of edgesFromCond) {
+            if (e.branch === 'false') {
+              for (const id of collectReachable(e.to, outgoingEdges)) {
+                if (!taken.has(id)) skippedNodeIds.add(id);
+              }
+            }
+          }
+        } else if (!evalRes.passed) {
+          anyConditionFalse = true;
+          if (hasFalseBranch) {
+            const taken = new Set<string>();
+            for (const e of edgesFromCond) {
+              if (e.branch === 'false') {
+                for (const id of collectReachable(e.to, outgoingEdges)) taken.add(id);
+              }
+            }
+            for (const e of edgesFromCond) {
+              if (e.branch !== 'false') {
+                for (const id of collectReachable(e.to, outgoingEdges)) {
+                  if (!taken.has(id)) skippedNodeIds.add(id);
+                }
+              }
+            }
+          } else if (hasTrueBranch) {
+            // Legacy single-branch condition: skip downstream nodes on FALSE
+            for (let j = idx + 1; j < orderedNodes.length; j++) {
+              if (orderedNodes[j].type !== 'end') skippedNodeIds.add(orderedNodes[j].id);
+            }
+          }
         }
       } else if (node.type === 'delay') {
         const secs = Math.max(0, Math.min(2, Number(node.delaySeconds) || 0));
@@ -1197,24 +1330,29 @@ async function runSequentialSteps(params: {
             ? '\nFormat strictly as concise bullet points.'
             : '';
 
-        const aiRes = await executeAgentTask({
-          taskId: `${execution.id}-${node.id}`,
-          requestId: `${execution.id}-${node.id}`,
-          workspaceId: execution.workspaceId,
-          userId: execution.actorName || 'workflow-engine',
-          operation: 'workflow_agent',
-          taskTitle: `${workflow.name}: ${node.label}`,
-          taskDescription: `${instructions}${formatSuffix}${node.inputVariables ? `\nInput Variables: ${node.inputVariables}` : ''}`,
-          agentName: matchedAgent?.name || node.agentName || 'Workflow AI Agent',
-          agentRole: matchedAgent?.role || node.agentRole || 'Specialist Agent',
-          agentInstructions:
-            matchedAgent?.instructions || 'Provide accurate, structured outputs for human review.',
-          agentCapabilities: matchedAgent?.capabilities || ['Structured analysis'],
-          dependencyOutputs: lastOutputText
-            ? [{ taskTitle: 'Previous workflow step', agentName: 'Workflow Engine', output: lastOutputText }]
-            : [],
-          mode,
-        });
+        const stepTimeoutMs = Math.max(5, Math.min(90, Number(node.timeoutSeconds || workflow.timeoutSeconds || 55))) * 1000;
+        const aiRes = await runWithTimeout(
+          executeAgentTask({
+            taskId: `${execution.id}-${node.id}`,
+            requestId: `${execution.id}-${node.id}`,
+            workspaceId: execution.workspaceId,
+            userId: userId || execution.actorName || 'workflow-engine',
+            operation: 'workflow_agent',
+            taskTitle: `${workflow.name}: ${node.label}`,
+            taskDescription: `${instructions}${formatSuffix}${node.inputVariables ? `\nInput Variables: ${node.inputVariables}` : ''}`,
+            agentName: matchedAgent?.name || node.agentName || 'Workflow AI Agent',
+            agentRole: matchedAgent?.role || node.agentRole || 'Specialist Agent',
+            agentInstructions:
+              matchedAgent?.instructions || 'Provide accurate, structured outputs for human review.',
+            agentCapabilities: matchedAgent?.capabilities || ['Structured analysis'],
+            dependencyOutputs: lastOutputText
+              ? [{ taskTitle: 'Previous workflow step', agentName: 'Workflow Engine', output: lastOutputText }]
+              : [],
+            mode,
+          }),
+          stepTimeoutMs,
+          node.label
+        );
 
         step.status = 'Completed';
         step.costClass = aiRes.isSimulated ? 'demo_simulated' : 'live_ai_metered';
@@ -1305,6 +1443,66 @@ async function runSequentialSteps(params: {
         const title = interpolateTemplate(p.title || node.label, payload, lastOutputText);
         const body = interpolateTemplate(p.description || p.commentBody || p.messageBody || lastOutputText || node.description, payload, lastOutputText);
 
+        if (kind === 'generate_ai_content') {
+          if (mode === 'live' && !getProviderStatus().configured) {
+            step.status = 'Blocked';
+            step.errorMessage = 'GEMINI_API_KEY is not configured. Live AI content action blocked honestly (no fabricated output).';
+            step.durationMs = Date.now() - stepStart;
+            step.completedAt = new Date().toISOString();
+            execution.status = 'Blocked';
+            execution.failedNodeId = node.id;
+            execution.errorMessage = step.errorMessage;
+            execution.durationMs += Date.now() - execStarted;
+            execution.completedAt = new Date().toISOString();
+            persistStore();
+            return {
+              execution,
+              steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+            };
+          }
+          const matchedAgent = availableAgents[0];
+          const stepTimeoutMs = Math.max(5, Math.min(90, Number(node.timeoutSeconds || workflow.timeoutSeconds || 55))) * 1000;
+          const aiRes = await runWithTimeout(
+            executeAgentTask({
+              taskId: `${execution.id}-${node.id}`,
+              requestId: `${execution.id}-${node.id}`,
+              workspaceId: execution.workspaceId,
+              userId: userId || execution.actorName || 'workflow-engine',
+              operation: 'workflow_agent',
+              taskTitle: `${workflow.name}: ${title}`,
+              taskDescription: body || node.description || 'Generate concise structured content.',
+              agentName: matchedAgent?.name || 'Workflow Content Agent',
+              agentRole: matchedAgent?.role || 'Content Writer Agent',
+              agentInstructions: matchedAgent?.instructions || 'Produce concise, accurate, ready-to-review output.',
+              agentCapabilities: matchedAgent?.capabilities || ['Content generation'],
+              dependencyOutputs: lastOutputText
+                ? [{ taskTitle: 'Previous workflow step', agentName: 'Workflow Engine', output: lastOutputText }]
+                : [],
+              mode,
+            }),
+            stepTimeoutMs,
+            node.label
+          );
+          step.status = 'Completed';
+          step.costClass = aiRes.isSimulated ? 'demo_simulated' : 'live_ai_metered';
+          step.outputSnapshot = aiRes.outputText;
+          lastOutputText = aiRes.outputText;
+          execution.internalEffects.push({
+            type: 'generate_ai_content',
+            label: `AI Content: ${title}`,
+            data: {
+              title,
+              detail: aiRes.outputText.slice(0, 220),
+              description: aiRes.outputText.slice(0, 600),
+              body: aiRes.outputText,
+              targetRoute: 'workflows',
+            },
+          });
+          step.durationMs = Date.now() - stepStart;
+          step.completedAt = new Date().toISOString();
+          continue;
+        }
+
         execution.internalEffects.push({
           type: kind as InternalActionType,
           label: `${kind}: ${title}`,
@@ -1342,8 +1540,8 @@ async function runSequentialSteps(params: {
         step.outputSnapshot = `Created real in-app notification: "${title}".`;
       } else if (node.type === 'end') {
         step.status = 'Completed';
-        step.outputSnapshot = conditionHalted
-          ? 'Ended early after Condition evaluated FALSE.'
+        step.outputSnapshot = anyConditionFalse && skippedNodeIds.size > 0
+          ? 'Completed after conditional branch routing.'
           : 'All preceding steps finished successfully.';
       }
 
@@ -1391,6 +1589,7 @@ export async function executeWorkflowRun(input: {
   mode?: 'live' | 'demo_simulated';
   actorName: string;
   actorRole: string;
+  userId?: string;
   availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
 }): Promise<{ ok: boolean; error?: string; statusCode?: number; execution?: WorkflowExecutionRecord; steps?: ExecutionStepRecord[] }> {
   const store = ensureLoaded();
@@ -1463,6 +1662,7 @@ export async function executeWorkflowRun(input: {
     startIndex: 0,
     payload: input.payload || {},
     mode: execution.executionMode,
+    userId: input.userId,
     availableAgents: input.availableAgents,
   });
 
@@ -1479,6 +1679,7 @@ export async function executeWorkflowRun(input: {
 export async function retryFailedExecution(input: {
   executionId: string;
   workspaceId: string;
+  userId?: string;
   availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
 }): Promise<{ ok: boolean; error?: string; statusCode?: number; execution?: WorkflowExecutionRecord; steps?: ExecutionStepRecord[] }> {
   const store = ensureLoaded();
@@ -1524,6 +1725,7 @@ export async function retryFailedExecution(input: {
     startIndex,
     payload: exec.triggerPayload || {},
     mode: exec.executionMode,
+    userId: input.userId,
     availableAgents: input.availableAgents,
   });
 
@@ -1563,6 +1765,7 @@ export async function decideWorkflowApproval(input: {
   comment: string;
   actorName: string;
   actorRole: string;
+  userId?: string;
   availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
 }): Promise<{ ok: boolean; error?: string; statusCode?: number; approval?: WorkflowApprovalRecord; execution?: WorkflowExecutionRecord; steps?: ExecutionStepRecord[] }> {
   const store = ensureLoaded();
@@ -1649,6 +1852,7 @@ export async function decideWorkflowApproval(input: {
     startIndex: idx + 1,
     payload: exec.triggerPayload || {},
     mode: exec.executionMode,
+    userId: input.userId,
     availableAgents: input.availableAgents,
   });
 
@@ -1713,6 +1917,12 @@ export async function emitWorkspaceWorkflowEvent(input: {
       eventRec.triggeredExecutionIds.push(res.execution.id);
       effects.push(...res.execution.internalEffects);
     }
+  }
+
+  // Record base idempotency key even if 0 workflows match so duplicate events are always skipped
+  store.processedEventKeys.push(input.idempotencyKey);
+  if (store.processedEventKeys.length > 500) {
+    store.processedEventKeys.splice(0, store.processedEventKeys.length - 500);
   }
 
   store.workflow_events.unshift(eventRec);

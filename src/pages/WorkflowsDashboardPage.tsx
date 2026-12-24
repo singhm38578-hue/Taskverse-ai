@@ -621,7 +621,10 @@ export function WorkflowsDashboardPage({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onRunManual(s.workflowId, 'demo_simulated')}
+                      onClick={() => {
+                        const parent = workflows.find((w) => w.id === s.workflowId);
+                        void onRunManual(s.workflowId, parent?.executionMode || 'demo_simulated');
+                      }}
                       className={primaryButtonClass()}
                     >
                       Run Now
