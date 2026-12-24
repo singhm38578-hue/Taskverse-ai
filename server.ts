@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import express, { Request, Response, NextFunction } from 'express';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -59,8 +60,8 @@ import {
 import {
   MAX_MEETING_PARTICIPANTS,
   MAX_MEETING_TURNS,
-  VoiceTranscriptTurn,
-  VoiceWorkspaceContext,
+  type VoiceTranscriptTurn,
+  type VoiceWorkspaceContext,
   getVoiceStatus,
   processIndividualAgentTurn,
   processVoiceCommandOrManagerTurn,

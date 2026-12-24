@@ -2,11 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ExecutionStepRecord,
-  WorkflowApprovalRecord,
-  WorkflowExecutionRecord,
-  WorkflowNodeRecord,
-  WorkflowRecord,
+  type ExecutionStepRecord,
+  type WorkflowApprovalRecord,
+  type WorkflowExecutionRecord,
+  type WorkflowNodeRecord,
+  type WorkflowRecord,
   executeWorkflowRun,
   getWorkspaceWorkflowState,
   retryFailedExecution,
