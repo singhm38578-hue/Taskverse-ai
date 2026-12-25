@@ -828,7 +828,19 @@
       "decidedAt": "2026-12-23T11:46:47.217Z"
     }
   ],
-  "workflow_events": [],
+  "workflow_events": [
+    {
+      "id": "wev_8072b71c6b",
+      "workspaceId": "ws-northstar",
+      "eventType": "workspace_event",
+      "idempotencyKey": "wh-wh-1798215777968-99141b-1798215777975-e18a21",
+      "summary": "Inbound webhook \"QA Hook\" (workspace_event)",
+      "matchedWorkflowIds": [],
+      "triggeredExecutionIds": [],
+      "duplicateSkipped": false,
+      "timestamp": "2026-12-25T16:22:57.977Z"
+    }
+  ],
   "workflow_secrets_metadata": [
     {
       "id": "sec-gemini",
@@ -863,6 +875,7 @@
     "smoke-idem-1798026407194-low",
     "ext-1798026407233",
     "doc-fail-1798026972729",
-    "doctor-test-wrap-a7872900-1798026972775"
+    "doctor-test-wrap-a7872900-1798026972775",
+    "wh-wh-1798215777968-99141b-1798215777975-e18a21"
   ]
 }

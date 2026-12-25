@@ -30,6 +30,7 @@ import {
   Stethoscope,
   Mic,
   HelpCircle,
+  Plug,
 } from 'lucide-react';
 import { PageRoute, UserAccount, Workspace } from '../types';
 
@@ -70,6 +71,7 @@ const NAV_GROUPS: NavGroup[] = [
       { route: 'automation', label: 'Automation Studio', icon: GitBranch },
       { route: 'execution-logs', label: 'Execution History', icon: Activity },
       { route: 'history', label: 'Workflow History', icon: History },
+      { route: 'integrations', label: 'Integrations Center', icon: Plug },
       { route: 'marketplace', label: 'Marketplace', icon: Store },
     ],
   },
@@ -112,6 +114,7 @@ const ROUTE_TITLES: Record<PageRoute, string> = {
   marketplace: 'Agent Marketplace',
   usage: 'Usage and Cost',
   security: 'Security Center',
+  integrations: 'Integrations Center',
   settings: 'User Settings',
   pricing: 'Pricing',
   privacy: 'Privacy Policy',
@@ -173,9 +176,9 @@ export function AppShell({
           type="button"
           onClick={() => setMobileOpen(false)}
           aria-label="Close navigation"
-          className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-[#17223B] cursor-pointer"
+          className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-[#17223B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 cursor-pointer"
         >
-          <X className="h-4 w-4" />
+          <X className="h-5 w-5" />
         </button>
       </div>
 
@@ -225,7 +228,7 @@ export function AppShell({
                     key={item.route}
                     type="button"
                     onClick={() => handleNav(item.route)}
-                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 lg:py-2 min-h-[42px] lg:min-h-0 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 cursor-pointer ${
                       isActive
                         ? 'bg-violet-600/12 text-violet-700 dark:bg-violet-500/18 dark:text-violet-300'
                         : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#141E36] dark:hover:text-slate-100'
@@ -316,7 +319,7 @@ export function AppShell({
   );
 
   return (
-    <div className="min-h-screen flex bg-[#F8FAFC] text-slate-900 dark:bg-[#070B16] dark:text-slate-100">
+    <div className="min-h-screen overflow-x-hidden flex bg-[#F8FAFC] text-slate-900 dark:bg-[#070B16] dark:text-slate-100">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0B1120] z-30">
         {renderSidebarContent()}
@@ -344,7 +347,7 @@ export function AppShell({
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#17223B] cursor-pointer"
+              className="lg:hidden inline-flex h-10 w-10 items-center justify-center -ml-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#17223B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 cursor-pointer"
             >
               <Menu className="h-5 w-5" />
             </button>
@@ -359,12 +362,12 @@ export function AppShell({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onToggleTheme}
               aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 dark:border-[#2A3856] bg-white dark:bg-[#0F1629] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#17223B] transition-colors cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 dark:border-[#2A3856] bg-white dark:bg-[#0F1629] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#17223B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 transition-colors cursor-pointer"
             >
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -372,10 +375,11 @@ export function AppShell({
               <button
                 type="button"
                 onClick={() => onNavigate('team-builder')}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs sm:text-sm font-medium text-white hover:bg-violet-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3 sm:px-3.5 min-h-[40px] text-xs sm:text-sm font-medium text-white hover:bg-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                Build My AI Team
+                <span className="hidden sm:inline">Build My AI Team</span>
+                <span className="sm:hidden">AI Team</span>
               </button>
             )}
           </div>

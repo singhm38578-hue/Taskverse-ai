@@ -38,10 +38,12 @@ import {
   WorkspaceInvitation,
   WorkspaceNotification,
   WorkspaceRole,
+  type GlobalMarketplaceAgent,
 } from './types';
 import { STORAGE_KEY, createInitialState, migrateToPhase2 } from './data/seed';
 import { AppShell } from './components/AppShell';
 import { ToastBanner } from './components/ui';
+import { SmartOnboardingModal } from './components/SmartOnboardingModal';
 import { LandingPage } from './pages/LandingPage';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -72,6 +74,7 @@ import { TeamManagementPage } from './pages/TeamManagementPage';
 import { MarketplacePage } from './pages/MarketplacePage';
 import { UsageCostPage } from './pages/UsageCostPage';
 import { SecurityCenterPage } from './pages/SecurityCenterPage';
+import { IntegrationsCenterPage } from './pages/IntegrationsCenterPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PricingPage } from './pages/PricingPage';
 import { VoiceCommandPage } from './pages/VoiceCommandPage';
@@ -118,6 +121,7 @@ import {
 import { trackRouteView } from './lib/monitoring';
 
 const UI_PREFS_KEY = 'taskverse_ui_prefs_v1';
+const ONBOARDING_DONE_KEY = 'taskverse_onboarding_v1_done';
 
 const PUBLIC_ROUTES = new Set<PageRoute>(['landing', 'auth', 'pricing', 'help', 'privacy', 'terms']);
 
@@ -148,6 +152,7 @@ const VALID_ROUTES: PageRoute[] = [
   'marketplace',
   'usage',
   'security',
+  'integrations',
   'settings',
   'pricing',
   'privacy',
@@ -206,6 +211,7 @@ export default function App() {
   const [voiceAutoListen, setVoiceAutoListen] = useState(false);
   const [pendingTeamTemplateId, setPendingTeamTemplateId] = useState<string | null>(null);
   const [teamBuilderTab, setTeamBuilderTab] = useState<'builder' | 'templates' | 'teams' | undefined>(undefined);
+  const [showOnboarding, setShowOnboarding] = useState(false);
 
   // Bearer token stays strictly in React memory (never stored in localStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -1999,6 +2005,87 @@ export default function App() {
     notify('success', `"${tpl.name}" added to My AI Agents.`);
   };
 
+  const handleAddMarketplaceAgentToTeam = ({
+    marketplaceAgent,
+    assignedRole,
+    teamProjectId,
+  }: {
+    marketplaceAgent: GlobalMarketplaceAgent;
+    assignedRole: string;
+    teamProjectId?: string;
+  }) => {
+    const cleanRole = assignedRole.trim() || marketplaceAgent.role;
+    const newAgent: AIAgent = {
+      id: `ag-mkt-${Date.now()}`,
+      workspaceId: activeWorkspace.id,
+      name: marketplaceAgent.name,
+      role: cleanRole,
+      department: marketplaceAgent.category,
+      description: marketplaceAgent.description,
+      instructions: marketplaceAgent.instructions,
+      capabilities: marketplaceAgent.capabilities,
+      responsibilities: marketplaceAgent.supportedTasks,
+      tools: marketplaceAgent.skillIds.length > 0 ? marketplaceAgent.skillIds : marketplaceAgent.capabilities.slice(0, 4),
+      permissions: marketplaceAgent.permissions,
+      dailyTaskLimit: marketplaceAgent.dailyTaskLimit,
+      monthlyCreditCap: marketplaceAgent.monthlyCreditCap,
+      requiresApprovalForExternal: true,
+      status: 'Ready',
+      source: 'marketplace',
+      modelPreference: 'gemini-helium',
+      createdAt: new Date().toISOString(),
+    };
+
+    setState((prev) => ({
+      ...prev,
+      agents: [newAgent, ...prev.agents],
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole: actorRole || 'Owner',
+        action: `Added marketplace agent: ${marketplaceAgent.name}`,
+        category: 'Agent',
+        outcome: 'Allowed',
+        detail: teamProjectId
+          ? `Assigned as ${cleanRole} and attached to AI Team.`
+          : `Added to workspace as ${cleanRole}.`,
+      }),
+    }));
+
+    if (teamProjectId) {
+      const targetProject = wsProjects.find((p) => p.id === teamProjectId);
+      const decoded = targetProject
+        ? decodeTeamFromProject(targetProject, activeCloudReady ? 'firestore_cloud' : 'local_workspace')
+        : null;
+      if (targetProject && decoded) {
+        const nextMembers = [
+          ...decoded.members,
+          {
+            agentId: newAgent.id,
+            agentName: newAgent.name,
+            assignedRole: cleanRole,
+            isLeader: false,
+          },
+        ].slice(0, 12);
+        const updatedNotes = encodeTeamNotes({
+          category: decoded.category,
+          goal: decoded.goal,
+          templateId: decoded.templateId,
+          leaderAgentId: decoded.leaderAgentId,
+          leaderName: decoded.leaderName,
+          members: nextMembers,
+        });
+        handleUpdateProject(targetProject.id, {
+          sharedNotes: updatedNotes,
+          agentIds: [...new Set([...(targetProject.agentIds || []), newAgent.id])],
+        });
+        notify('success', `"${marketplaceAgent.name}" added as ${cleanRole} in team "${decoded.name}".`);
+        return;
+      }
+    }
+
+    notify('success', `"${marketplaceAgent.name}" added to My AI Agents as ${cleanRole}.`);
+  };
+
   // Tasks
   const handleCreateTask = (data: {
     title: string;
@@ -3783,6 +3870,43 @@ export default function App() {
     />
   );
 
+  const handleCompleteOnboarding = () => {
+    try {
+      window.localStorage.setItem(ONBOARDING_DONE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+    setShowOnboarding(false);
+  };
+
+  const wsAiTeamsCount = wsProjects.filter((p) =>
+    Boolean(decodeTeamFromProject(p, activeCloudReady ? 'firestore_cloud' : 'local_workspace'))
+  ).length;
+
+  useEffect(() => {
+    if (!authReady || !user || route !== 'dashboard' || wsAiTeamsCount > 0) return;
+    try {
+      if (window.localStorage.getItem(ONBOARDING_DONE_KEY) === '1') return;
+    } catch {
+      return;
+    }
+    setShowOnboarding(true);
+  }, [authReady, user, route, wsAiTeamsCount]);
+
+  const onboardingModalElement = (
+    <SmartOnboardingModal
+      open={showOnboarding}
+      onClose={() => setShowOnboarding(false)}
+      onComplete={handleCompleteOnboarding}
+      onLaunchTemplate={(templateId) => {
+        setPendingTeamTemplateId(templateId);
+        setTeamBuilderTab('builder');
+        navigate('team-builder');
+      }}
+      onNavigate={navigate}
+    />
+  );
+
   if (route === 'landing') {
     return (
       <>
@@ -3798,7 +3922,14 @@ export default function App() {
             setTeamBuilderTab('builder');
             navigate('team-builder');
           }}
+          onCreateAutomation={() => navigate('automation')}
+          onStartOnboarding={() => setShowOnboarding(true)}
+          agents={user || demoModeAccepted ? wsAgents : []}
+          projects={user || demoModeAccepted ? wsProjects : []}
+          workflowExecutions={user || demoModeAccepted ? wfEngine?.workflow_executions || [] : []}
+          isAuthenticated={Boolean(user)}
         />
+        {onboardingModalElement}
         {authModalElement}
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       </>
@@ -3907,6 +4038,9 @@ export default function App() {
             setTeamBuilderTab('builder');
             navigate('team-builder');
           }}
+          onCreateAutomation={() => navigate('automation')}
+          onStartOnboarding={() => setShowOnboarding(true)}
+          isAuthenticated={Boolean(user)}
         />
         <AuthModal
           open
@@ -3967,6 +4101,8 @@ export default function App() {
           usageRecords={wsUsage}
           providerStatus={providerStatus}
           unreadNotifications={unreadNotifications}
+          aiTeamsCount={wsAiTeamsCount}
+          workflowExecutions={wfEngine?.workflow_executions || []}
           onNavigate={navigate}
           onSelectAgent={(id) => setSelectedAgentId(id)}
           onSelectTask={(id) => setSelectedTaskId(id)}
@@ -3974,6 +4110,7 @@ export default function App() {
             setVoiceAutoListen(true);
             navigate('voice-command');
           }}
+          onStartOnboarding={() => setShowOnboarding(true)}
           workflowStats={{
             total: (wfEngine?.workflows || wsWorkflows).length,
             active: (wfEngine?.workflows || wsWorkflows).filter((w) => w.status === 'Active').length,
@@ -4010,6 +4147,8 @@ export default function App() {
 
       {route === 'ai-manager' && (
         <AIManagerPage
+          workspaceId={activeWorkspace.id}
+          getAuthHeaders={getAuthHeaders}
           agents={wsAgents}
           tasks={wsTasks}
           plans={wsPlans}
@@ -4314,7 +4453,16 @@ export default function App() {
         <MarketplacePage
           workspaceId={activeWorkspace.id}
           agents={wsAgents}
+          aiTeams={wsProjects
+            .map((p) => decodeTeamFromProject(p, activeCloudReady ? 'firestore_cloud' : 'local_workspace'))
+            .filter((t): t is AITeamRecord => Boolean(t))
+            .map((t) => ({ id: t.id, name: t.name }))}
+          providerStatus={providerStatus}
+          defaultExecutionMode={state.settings.defaultExecutionMode}
+          isAuthenticated={Boolean(user)}
+          getAuthHeaders={getAuthHeaders}
           onInstallTemplate={handleInstallTemplate}
+          onAddMarketplaceAgentToTeam={handleAddMarketplaceAgentToTeam}
           onUseWorkflowTemplate={handleUseWorkflowTemplate}
           onUpdateAgent={handleUpdateAgent}
           onNotify={notify}
@@ -4341,6 +4489,18 @@ export default function App() {
           auditLogs={wsAuditLogs}
           approvalRequests={wsApprovals}
           onDecideApproval={handleDecideApproval}
+        />
+      )}
+
+      {route === 'integrations' && (
+        <IntegrationsCenterPage
+          workspaceId={activeWorkspace.id}
+          actorName={actorName}
+          actorRole={actorRole}
+          isAuthenticated={Boolean(user)}
+          getAuthHeaders={getAuthHeaders}
+          onNotify={notify}
+          onNavigate={navigate}
         />
       )}
 
@@ -4385,6 +4545,7 @@ export default function App() {
       {route === 'terms' && <TermsPage onNavigate={navigate} embedded />}
       {route === 'help' && <HelpSupportPage onNavigate={navigate} embedded />}
 
+      {onboardingModalElement}
       {authModalElement}
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
     </AppShell>

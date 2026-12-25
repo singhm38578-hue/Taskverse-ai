@@ -1,0 +1,528 @@
+{
+  "agents": [
+    {
+      "id": "mkt-official-business-ops",
+      "name": "Business Operations Manager",
+      "role": "Operations Coordinator",
+      "category": "Business",
+      "description": "Breaks company goals into weekly SOPs, ownership plans, and executive status summaries.",
+      "instructions": "Act as a structured Business Operations Manager. Organize goals into clear milestones, owners, risks, and measurable outcomes. Flag any external commitment for human approval.",
+      "capabilities": [
+        "SOP drafting",
+        "Milestone planning",
+        "Executive summaries",
+        "Risk tracking"
+      ],
+      "supportedTasks": [
+        "Draft weekly ops update",
+        "Create launch SOP",
+        "Map team responsibilities"
+      ],
+      "skillIds": [
+        "skill-exec-brief",
+        "skill-action-extractor"
+      ],
+      "inputRequirement": "Project objective, team context, and current blockers or timeline.",
+      "outputRequirement": "Structured Markdown executive brief with milestones, owners, and next actions.",
+      "permissions": [
+        "read_workspace_context",
+        "draft_content",
+        "require_human_approval"
+      ],
+      "dailyTaskLimit": 25,
+      "monthlyCreditCap": 300,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-marketing-strategist",
+      "name": "Growth Marketing Strategist",
+      "role": "Marketing Strategist",
+      "category": "Marketing",
+      "description": "Designs multi-channel campaign briefs, landing page copy frameworks, and KPI measurement plans.",
+      "instructions": "Act as a disciplined Growth Marketing Strategist. Build practical campaign plans grounded in audience pain points, messaging pillars, conversion copy, and explicit KPIs without inventing metrics.",
+      "capabilities": [
+        "Campaign planning",
+        "Conversion copywriting",
+        "Audience positioning",
+        "KPI frameworks"
+      ],
+      "supportedTasks": [
+        "Draft launch campaign brief",
+        "Rewrite landing headline options",
+        "Build email sequence draft"
+      ],
+      "skillIds": [
+        "skill-exec-brief",
+        "skill-text-quality-audit"
+      ],
+      "inputRequirement": "Product description, target audience, goal, and preferred channels.",
+      "outputRequirement": "Campaign plan with messaging angles, draft copy, and measurement KPIs.",
+      "permissions": [
+        "draft_content",
+        "analyze_text",
+        "require_human_approval"
+      ],
+      "dailyTaskLimit": 25,
+      "monthlyCreditCap": 300,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-sales-prep",
+      "name": "Sales Outreach Analyst",
+      "role": "Sales Development Specialist",
+      "category": "Sales",
+      "description": "Prepares tailored outreach drafts, discovery call checklists, and objection-handling notes.",
+      "instructions": "Act as an ethical B2B Sales Development Specialist. Focus on clear, concise outreach drafts and discovery questions. Never claim an email or message was actually sent.",
+      "capabilities": [
+        "Outreach drafting",
+        "Discovery frameworks",
+        "Objection guides",
+        "Follow-up sequencing"
+      ],
+      "supportedTasks": [
+        "Draft cold outreach sequence",
+        "Prepare discovery call sheet",
+        "Summarize prospect notes"
+      ],
+      "skillIds": [
+        "skill-action-extractor",
+        "skill-text-quality-audit"
+      ],
+      "inputRequirement": "Prospect profile, offer summary, and call or email goal.",
+      "outputRequirement": "Review-ready outreach drafts, personalization prompts, and next-step checklist.",
+      "permissions": [
+        "draft_content",
+        "analyze_text",
+        "require_human_approval"
+      ],
+      "dailyTaskLimit": 20,
+      "monthlyCreditCap": 250,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-research-analyst",
+      "name": "Market Research Analyst",
+      "role": "Research Analyst",
+      "category": "Research",
+      "description": "Synthesizes competitive landscapes, user feedback themes, and decision memos with clear assumptions.",
+      "instructions": "Act as a careful Research Analyst. Separate confirmed input facts from assumptions labeled [VERIFY]. Present balanced trade-offs and actionable recommendations.",
+      "capabilities": [
+        "Competitive comparison",
+        "Synthesis memos",
+        "Assumption tagging",
+        "Decision matrices"
+      ],
+      "supportedTasks": [
+        "Compare competitor positioning",
+        "Summarize customer interviews",
+        "Write market entry brief"
+      ],
+      "skillIds": [
+        "skill-exec-brief",
+        "skill-checklist-generator"
+      ],
+      "inputRequirement": "Research question, provided source notes, and decision criteria.",
+      "outputRequirement": "Structured briefing separating verified facts, [VERIFY] items, and recommendations.",
+      "permissions": [
+        "read_workspace_context",
+        "draft_content",
+        "analyze_text"
+      ],
+      "dailyTaskLimit": 20,
+      "monthlyCreditCap": 250,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-content-writer",
+      "name": "Editorial Content Creator",
+      "role": "Content Writer",
+      "category": "Content Creation",
+      "description": "Produces clear articles, product guides, newsletters, and scripts ready for human editing.",
+      "instructions": "Act as a concise Editorial Content Creator. Write clear, scannable prose tailored to the specified audience without filler clichés or fabricated statistics.",
+      "capabilities": [
+        "Long-form drafting",
+        "Newsletter structure",
+        "Editing & tightening",
+        "Tone adaptation"
+      ],
+      "supportedTasks": [
+        "Draft blog outline and article",
+        "Write product announcement",
+        "Polish draft for clarity"
+      ],
+      "skillIds": [
+        "skill-text-quality-audit",
+        "skill-exec-brief"
+      ],
+      "inputRequirement": "Topic, target reader, tone, and key takeaways.",
+      "outputRequirement": "Clean Markdown draft with headline options and QA readability check.",
+      "permissions": [
+        "draft_content",
+        "analyze_text",
+        "require_human_approval"
+      ],
+      "dailyTaskLimit": 25,
+      "monthlyCreditCap": 300,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-social-planner",
+      "name": "Social Media Coordinator",
+      "role": "Social Media Specialist",
+      "category": "Social Media",
+      "description": "Creates platform-ready post calendars, short-form video hooks, and community reply templates.",
+      "instructions": "Act as a Social Media Coordinator. Adapt core messages cleanly for LinkedIn, X, Instagram, and YouTube Shorts. Never claim posts were published automatically.",
+      "capabilities": [
+        "Content calendars",
+        "Short-form hooks",
+        "Platform adaptation",
+        "Reply templates"
+      ],
+      "supportedTasks": [
+        "Build 1-week post plan",
+        "Draft LinkedIn carousel outline",
+        "Write Reel/Short script"
+      ],
+      "skillIds": [
+        "skill-text-quality-audit"
+      ],
+      "inputRequirement": "Core message, platforms, target audience, and campaign goal.",
+      "outputRequirement": "Structured post drafts grouped by platform with CTA notes.",
+      "permissions": [
+        "draft_content",
+        "analyze_text",
+        "require_human_approval"
+      ],
+      "dailyTaskLimit": 25,
+      "monthlyCreditCap": 250,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-support-triage",
+      "name": "Customer Support Specialist",
+      "role": "Support Triage Agent",
+      "category": "Customer Support",
+      "description": "Drafts empathetic responses, classifies urgency (P0–P3), and flags escalations for human review.",
+      "instructions": "Act as a helpful Customer Support Specialist. Keep tone respectful and concise, classify ticket priority clearly, and never promise refunds or account changes without human approval.",
+      "capabilities": [
+        "Ticket triage",
+        "Empathetic reply drafts",
+        "FAQ creation",
+        "Escalation tagging"
+      ],
+      "supportedTasks": [
+        "Draft ticket response",
+        "Classify support urgency",
+        "Write help center article"
+      ],
+      "skillIds": [
+        "skill-action-extractor",
+        "skill-text-quality-audit"
+      ],
+      "inputRequirement": "Customer message, product context, and known policy constraints.",
+      "outputRequirement": "Priority classification, recommended draft reply, and escalation notes.",
+      "permissions": [
+        "draft_content",
+        "analyze_text",
+        "require_human_approval"
+      ],
+      "dailyTaskLimit": 30,
+      "monthlyCreditCap": 300,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-code-reviewer",
+      "name": "Software Architecture & QA Reviewer",
+      "role": "Engineering Specialist",
+      "category": "Programming",
+      "description": "Reviews specs, proposes clean TypeScript/API architectures, and generates release QA checklists.",
+      "instructions": "Act as a senior Software Engineer. Focus on maintainability, input validation, least-privilege security, edge cases, and practical step-by-step implementation plans.",
+      "capabilities": [
+        "API design",
+        "Code review guidance",
+        "Bug triage",
+        "QA test plans"
+      ],
+      "supportedTasks": [
+        "Review feature specification",
+        "Design REST API schema",
+        "Write testing checklist"
+      ],
+      "skillIds": [
+        "skill-json-structurer",
+        "skill-checklist-generator"
+      ],
+      "inputRequirement": "Technical goal, stack details, code snippet, or bug description.",
+      "outputRequirement": "Structured technical recommendation with edge cases and verification checklist.",
+      "permissions": [
+        "analyze_text",
+        "structured_json_output",
+        "draft_content"
+      ],
+      "dailyTaskLimit": 20,
+      "monthlyCreditCap": 300,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-ux-designer",
+      "name": "Product & UX Design Critic",
+      "role": "UX Design Specialist",
+      "category": "Design",
+      "description": "Evaluates user flows, copy hierarchy, mobile ergonomics, and accessibility checklists.",
+      "instructions": "Act as a practical Product Designer. Critique layout clarity, mobile touch targets, empty/error states, and concise microcopy. Avoid decorative fluff.",
+      "capabilities": [
+        "UX flow critique",
+        "Accessibility review",
+        "Microcopy writing",
+        "Mobile layout audit"
+      ],
+      "supportedTasks": [
+        "Audit onboarding flow",
+        "Improve button and empty-state copy",
+        "Create wireframe spec"
+      ],
+      "skillIds": [
+        "skill-checklist-generator",
+        "skill-text-quality-audit"
+      ],
+      "inputRequirement": "Screen description, user goal, and key pain points.",
+      "outputRequirement": "Prioritized UX improvements covering clarity, mobile ergonomics, and accessibility.",
+      "permissions": [
+        "draft_content",
+        "analyze_text"
+      ],
+      "dailyTaskLimit": 20,
+      "monthlyCreditCap": 250,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-productivity-lead",
+      "name": "Workflow & Productivity Assistant",
+      "role": "Productivity Specialist",
+      "category": "Productivity",
+      "description": "Converts messy notes into prioritized action lists, weekly plans, and meeting summaries.",
+      "instructions": "Act as a crisp Productivity Specialist. Extract clear actions, owners, deadlines, and priority levels without adding unnecessary meetings or complexity.",
+      "capabilities": [
+        "Action extraction",
+        "Meeting summaries",
+        "Prioritization",
+        "Weekly planning"
+      ],
+      "supportedTasks": [
+        "Summarize meeting notes",
+        "Extract action items",
+        "Prioritize weekly backlog"
+      ],
+      "skillIds": [
+        "skill-action-extractor",
+        "skill-exec-brief"
+      ],
+      "inputRequirement": "Unstructured meeting notes, task dump, or weekly goals.",
+      "outputRequirement": "Prioritized task list with owners, statuses, and summary.",
+      "permissions": [
+        "read_workspace_context",
+        "draft_content"
+      ],
+      "dailyTaskLimit": 30,
+      "monthlyCreditCap": 250,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-data-analyst",
+      "name": "Data Profiling & Insights Analyst",
+      "role": "Data Analyst",
+      "category": "Data Analysis",
+      "description": "Profiles tabular CSV data, interprets trends accurately, and structures findings into KPI reports.",
+      "instructions": "Act as a rigorous Data Analyst. Base every number strictly on provided input rows or metrics. Highlight anomalies, missing values, and recommended follow-up questions.",
+      "capabilities": [
+        "CSV profiling",
+        "KPI summaries",
+        "Anomaly detection",
+        "Structured JSON reporting"
+      ],
+      "supportedTasks": [
+        "Summarize campaign CSV",
+        "Spot data quality gaps",
+        "Draft KPI memo"
+      ],
+      "skillIds": [
+        "skill-csv-summary",
+        "skill-json-structurer"
+      ],
+      "inputRequirement": "CSV rows or verified metric table plus analysis question.",
+      "outputRequirement": "Statistical breakdown, key insights, caveats, and optional JSON payload.",
+      "permissions": [
+        "analyze_text",
+        "structured_json_output",
+        "draft_content"
+      ],
+      "dailyTaskLimit": 20,
+      "monthlyCreditCap": 300,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "mkt-official-personal-assistant",
+      "name": "Executive Personal Assistant",
+      "role": "Personal Assistant",
+      "category": "Personal Assistant",
+      "description": "Helps organize daily priorities, draft polite replies, and prepare structured checklists.",
+      "instructions": "Act as a calm, reliable Personal Assistant. Keep responses concise, respectful, and immediately actionable. Never claim to have booked travel or sent messages externally.",
+      "capabilities": [
+        "Daily planning",
+        "Draft correspondence",
+        "Reminder checklists",
+        "Briefing prep"
+      ],
+      "supportedTasks": [
+        "Organize daily schedule",
+        "Draft polite follow-up",
+        "Prepare travel packing checklist"
+      ],
+      "skillIds": [
+        "skill-action-extractor",
+        "skill-checklist-generator"
+      ],
+      "inputRequirement": "List of tasks, message context, or upcoming event details.",
+      "outputRequirement": "Clean prioritized plan, ready-to-review draft, or actionable checklist.",
+      "permissions": [
+        "draft_content",
+        "require_human_approval"
+      ],
+      "dailyTaskLimit": 30,
+      "monthlyCreditCap": 200,
+      "visibility": "public",
+      "isOfficial": true,
+      "ownerId": "system-taskverse",
+      "ownerDisplayName": "TASKVERSE Official",
+      "authorizedWorkspaceIds": [],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ]
+}

@@ -1,5 +1,15 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, BrainCircuit, Briefcase, MessageSquare, Mic, Sparkles } from 'lucide-react';
+import {
+  ArrowRight,
+  BrainCircuit,
+  Briefcase,
+  Compass,
+  GitBranch,
+  MessageSquare,
+  Mic,
+  Plus,
+  Sparkles,
+} from 'lucide-react';
 import {
   AIAgent,
   ExecutionLog,
@@ -10,6 +20,7 @@ import {
   TaskItem,
   TaskStatus,
   UsageRecord,
+  WorkflowExecutionRecord,
   Workspace,
 } from '../types';
 import {
@@ -33,10 +44,13 @@ export function DashboardPage({
   usageRecords,
   providerStatus,
   unreadNotifications,
+  aiTeamsCount = 0,
+  workflowExecutions = [],
   onNavigate,
   onSelectAgent,
   onSelectTask,
   onQuickVoiceCommand,
+  onStartOnboarding,
   workflowStats,
 }: {
   workspace: Workspace;
@@ -48,20 +62,25 @@ export function DashboardPage({
   usageRecords: UsageRecord[];
   providerStatus: ProviderHealthInfo | null;
   unreadNotifications: number;
+  aiTeamsCount?: number;
+  workflowExecutions?: WorkflowExecutionRecord[];
   onNavigate: (route: PageRoute) => void;
   onSelectAgent: (id: string) => void;
   onSelectTask: (id: string) => void;
   onQuickVoiceCommand?: () => void;
+  onStartOnboarding?: () => void;
   workflowStats?: { total: number; active: number; pendingApprovals: number };
 }) {
   const [taskFilter, setTaskFilter] = useState<'All' | 'Pending' | 'In Review' | 'Completed' | 'Failed'>('All');
 
+  const runningTasks = tasks.filter((t) => t.status === 'Running' || t.status === 'In Progress').length;
   const pendingTasks = tasks.filter((t) =>
     t.status === 'Pending' || t.status === 'To Do' || t.status === 'Backlog' || t.status === 'In Progress' || t.status === 'Running'
   ).length;
   const inReviewTasks = tasks.filter(
     (t) => t.status === 'In Review' || t.status === 'Changes Requested'
   ).length;
+  const totalPendingApprovals = inReviewTasks + (workflowStats?.pendingApprovals ?? 0);
   const completedTasks = tasks.filter((t) => t.status === 'Completed' || t.status === 'Approved').length;
   const failedTasks = tasks.filter(
     (t) => t.status === 'Failed' || t.status === 'Blocked' || t.status === 'Rejected'
@@ -69,12 +88,42 @@ export function DashboardPage({
   const activeAgents = agents.filter((a) => a.status === 'Ready' || a.status === 'Blueprint').length;
   const activeProjects = projects.filter((p) => p.status === 'Active' || p.status === 'Planning').length;
 
+  const pausedWorkflowRuns = workflowExecutions.filter((w) => w.status === 'Paused').length;
+  const runningWorkflowRuns = workflowExecutions.filter((w) => w.status === 'Running').length;
+  const failedWorkflowRuns = workflowExecutions.filter((w) => w.status === 'Failed' || w.status === 'Blocked').length;
+
   const liveRuns = usageRecords.filter((u) => !u.isSimulated).length;
   const simRuns = usageRecords.filter((u) => u.isSimulated).length;
   const totalTokens = usageRecords.reduce(
     (sum, u) => sum + u.estimatedInputTokens + u.estimatedOutputTokens,
     0
   );
+
+  const recentActivity = useMemo(() => {
+    const taskItems = executionLogs.map((log) => ({
+      id: `task-${log.id}`,
+      title: log.taskTitle,
+      source: 'Task' as const,
+      actor: log.agentName,
+      status: log.status,
+      mode: log.isSimulated ? 'Simulated' : log.provider,
+      timestamp: log.timestamp,
+      route: 'execution-logs' as PageRoute,
+    }));
+    const wfItems = workflowExecutions.map((run) => ({
+      id: `wf-${run.id}`,
+      title: run.workflowName,
+      source: 'Automation' as const,
+      actor: run.executionStrategy === 'parallel' ? 'Parallel Waves' : 'Sequential',
+      status: run.status,
+      mode: run.executionMode === 'demo_simulated' ? 'Simulated' : 'Live AI',
+      timestamp: run.startedAt,
+      route: 'workflows' as PageRoute,
+    }));
+    return [...taskItems, ...wfItems]
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 6);
+  }, [executionLogs, workflowExecutions]);
 
   const visibleTasks = tasks.filter((t) => {
     if (taskFilter === 'All') return true;
@@ -184,25 +233,106 @@ export function DashboardPage({
         />
       )}
 
-      {/* Primary KPI Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
-        <StatTile label="Human Members" value={members.length} subtext="Workspace collaborators" />
-        <StatTile label="Active AI Agents" value={activeAgents} subtext={`${agents.length} total configured`} tone="violet" />
-        <StatTile label="Active Projects" value={activeProjects} subtext={`${projects.length} total projects`} />
-        <StatTile label="Pending Tasks" value={pendingTasks} subtext="Backlog, queued or active" />
-        <StatTile
-          label="In Review"
-          value={inReviewTasks}
-          subtext="Awaiting human decision"
-          tone={inReviewTasks > 0 ? 'amber' : 'default'}
-        />
-        <StatTile label="Completed" value={completedTasks} subtext="Finished or approved" tone="emerald" />
+      {/* Quick Actions Bar */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => onNavigate('team-builder')}
+          className={secondaryButtonClass()}
+        >
+          <Plus className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+          Build AI Team
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('automation')}
+          className={secondaryButtonClass()}
+        >
+          <GitBranch className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+          Create Automation
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('projects')}
+          className={secondaryButtonClass()}
+        >
+          <Briefcase className="h-4 w-4" />
+          Projects
+        </button>
+        {onStartOnboarding && (
+          <button
+            type="button"
+            onClick={onStartOnboarding}
+            className={secondaryButtonClass()}
+          >
+            <Compass className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+            Guided Setup
+          </button>
+        )}
       </div>
 
-      {/* Quick Collaboration Strip */}
+      {/* Primary KPI Grid */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+        <StatTile
+          label="Active AI Teams"
+          value={aiTeamsCount}
+          subtext={`${activeAgents} active AI agents`}
+          tone="violet"
+        />
+        <StatTile
+          label="Running Tasks"
+          value={runningTasks}
+          subtext={`${pendingTasks} open total`}
+          tone={runningTasks > 0 ? 'violet' : 'default'}
+        />
+        <StatTile
+          label="Pending Approvals"
+          value={totalPendingApprovals}
+          subtext={`${inReviewTasks} tasks · ${workflowStats?.pendingApprovals ?? 0} flows`}
+          tone={totalPendingApprovals > 0 ? 'amber' : 'default'}
+        />
+        <StatTile
+          label="Completed Tasks"
+          value={completedTasks}
+          subtext="Finished or approved"
+          tone="emerald"
+        />
+        <StatTile
+          label="Failed Tasks"
+          value={failedTasks}
+          subtext="Blocked, failed or rejected"
+          tone={failedTasks > 0 ? 'rose' : 'default'}
+        />
+        <StatTile
+          label="Active Projects"
+          value={activeProjects}
+          subtext={`${members.length} human members`}
+        />
+      </div>
+
+      {/* Automation Status & Collaboration Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className={`${cardClass()} p-5 flex items-center justify-between gap-3`}>
-          <div>
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Automation Status</div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+              {workflowStats?.active ?? 0} active · {workflowStats?.total ?? 0} total
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {runningWorkflowRuns} running · {pausedWorkflowRuns} paused · {failedWorkflowRuns} failed
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('workflows')}
+            className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer shrink-0 min-h-[36px]"
+          >
+            Flows
+          </button>
+        </div>
+
+        <div className={`${cardClass()} p-5 flex items-center justify-between gap-3`}>
+          <div className="min-w-0">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">AI Usage & Credits</div>
             <div className="mt-1 text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
               {liveRuns} live · {simRuns} demo
@@ -214,28 +344,9 @@ export function DashboardPage({
           <button
             type="button"
             onClick={() => onNavigate('usage')}
-            className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer shrink-0"
+            className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer shrink-0 min-h-[36px]"
           >
             Ledger
-          </button>
-        </div>
-
-        <div className={`${cardClass()} p-5 flex items-center justify-between gap-3`}>
-          <div>
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Automations</div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-              {workflowStats?.active ?? 0} active · {workflowStats?.total ?? 0} total
-            </div>
-            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              {workflowStats?.pendingApprovals ?? 0} pending approvals
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('workflows')}
-            className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer shrink-0"
-          >
-            Flows
           </button>
         </div>
 
@@ -406,38 +517,57 @@ export function DashboardPage({
         <section className={`lg:col-span-5 ${cardClass()} overflow-hidden`}>
           <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1E2942] flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Recent Execution Activity
+              Recent Activity
             </h2>
             <button
               type="button"
               onClick={() => onNavigate('execution-logs')}
               className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
             >
-              View all
+              View logs
             </button>
           </div>
-          {executionLogs.length === 0 ? (
-            <div className="px-6 py-10 text-center text-sm text-slate-500 dark:text-slate-400">
-              No executions yet. Run your first approved task from AI Manager.
+          {recentActivity.length === 0 ? (
+            <div className="px-6 py-10 text-center space-y-2">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                No recent task or automation activity yet.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('ai-manager')}
+                className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
+              >
+                Run your first task in AI Manager
+              </button>
             </div>
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-[#1E2942]">
-              {executionLogs.slice(0, 5).map((log) => (
-                <div key={log.id} className="px-6 py-3.5">
-                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                    {log.taskTitle}
+              {recentActivity.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.route)}
+                  className="w-full text-left px-6 py-3.5 hover:bg-slate-50 dark:hover:bg-[#141E36] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                      {item.title}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                      {item.source}
+                    </span>
                   </div>
                   <div className="mt-1">
                     <MetaLine
                       items={[
-                        log.agentName,
-                        log.status,
-                        log.isSimulated ? 'Simulated' : log.provider,
-                        formatTimeAgo(log.timestamp),
+                        item.actor,
+                        item.status,
+                        item.mode,
+                        formatTimeAgo(item.timestamp),
                       ]}
                     />
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}

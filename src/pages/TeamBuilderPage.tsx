@@ -4,6 +4,9 @@ import {
   ArrowRight,
   Bot,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Crown,
   Layers,
   Loader2,
@@ -152,6 +155,11 @@ export function TeamBuilderPage({
   // Add custom role inline
   const [customRoleName, setCustomRoleName] = useState('');
   const [customRoleTitle, setCustomRoleTitle] = useState('');
+  const [expandedInstructionIds, setExpandedInstructionIds] = useState<Record<string, boolean>>({});
+
+  const toggleRoleInstructions = (draftId: string) => {
+    setExpandedInstructionIds((prev) => ({ ...prev, [draftId]: !prev[draftId] }));
+  };
 
   const applyTemplate = (tpl: AITeamTemplate, jumpToReview = false) => {
     const roles = rolesFromTemplate(tpl);
@@ -586,6 +594,43 @@ export function TeamBuilderPage({
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       {role.description}
                     </p>
+                    <div className="pt-2 border-t border-slate-200/80 dark:border-[#1E2942]">
+                      <button
+                        type="button"
+                        onClick={() => toggleRoleInstructions(role.draftId)}
+                        className="w-full flex items-center justify-between gap-2 text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline min-h-[36px] cursor-pointer"
+                      >
+                        <span>Task Instructions</span>
+                        {expandedInstructionIds[role.draftId] ? (
+                          <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                      </button>
+                      {expandedInstructionIds[role.draftId] && (
+                        <div className="mt-2 space-y-1">
+                          <textarea
+                            rows={3}
+                            aria-label={`Task instructions for ${role.name}`}
+                            value={role.instructions}
+                            onChange={(e) =>
+                              setDraftRoles((prev) =>
+                                prev.map((r) =>
+                                  r.draftId === role.draftId
+                                    ? { ...r, instructions: e.target.value }
+                                    : r
+                                )
+                              )
+                            }
+                            placeholder="Define deliverables, tone, constraints, and formatting rules for this role..."
+                            className={inputClass()}
+                          />
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {role.instructions.trim().length} chars · Used when executing assigned tasks
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -726,36 +771,70 @@ export function TeamBuilderPage({
                 </p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#090E1C] p-5 space-y-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-semibold text-violet-700 dark:text-violet-400">{teamCategory}</span>
-                  <span className="text-slate-400">·</span>
-                  <span className="text-slate-500 dark:text-slate-400">{selectedRoles.length} AI Agents</span>
+              <div className="rounded-xl border border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#090E1C] p-5 space-y-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-semibold text-violet-700 dark:text-violet-400">{teamCategory}</span>
+                    <span className="text-slate-400">·</span>
+                    <span className="text-slate-500 dark:text-slate-400">{selectedRoles.length} AI Agents</span>
+                    <span className="text-slate-400">·</span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Leader: {selectedRoles.find((r) => r.draftId === effectiveLeaderId)?.name || 'Auto-selected'}
+                    </span>
+                  </div>
+                  <div className="text-xl font-semibold text-slate-900 dark:text-slate-100">{teamName}</div>
+                  <p className="text-sm text-slate-600 dark:text-slate-300">{teamGoal}</p>
                 </div>
-                <div className="text-xl font-semibold text-slate-900 dark:text-slate-100">{teamName}</div>
-                <p className="text-sm text-slate-600 dark:text-slate-300">{teamGoal}</p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-200 dark:border-[#1E2942] text-xs">
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">Combined Daily Limit</div>
+                    <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                      {selectedRoles.reduce((sum, r) => sum + (r.dailyTaskLimit || 0), 0)} tasks / day
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">Monthly Credit Cap</div>
+                    <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                      {selectedRoles.reduce((sum, r) => sum + (r.monthlyCreditCap || 0), 0).toLocaleString()} credits
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">Safety Guardrail</div>
+                    <div className="mt-0.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                      Human approval for external actions
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="divide-y divide-slate-200 dark:divide-[#1E2942] rounded-xl border border-slate-200 dark:border-[#1E2942] overflow-hidden">
                 {selectedRoles.map((r) => {
                   const isLead = r.draftId === effectiveLeaderId;
                   return (
-                    <div key={r.draftId} className="px-4 py-3 flex items-center justify-between gap-3 bg-white dark:bg-[#0F1629]">
-                      <div>
-                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                          <span>{r.name}</span>
-                          {isLead && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                              <Crown className="h-3 w-3" />
-                              AI Team Manager
-                            </span>
-                          )}
+                    <div key={r.draftId} className="px-4 py-3.5 flex flex-col gap-1.5 bg-white dark:bg-[#0F1629]">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
+                            <span className="truncate">{r.name}</span>
+                            {isLead && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                                <Crown className="h-3 w-3" />
+                                AI Team Manager
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">{r.assignedRole}</div>
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">{r.assignedRole}</div>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                          {r.existingAgentId ? 'Existing Agent' : 'New Agent'} · {r.dailyTaskLimit}/day
+                        </span>
                       </div>
-                      <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
-                        {r.existingAgentId ? 'Existing Agent' : 'New Agent'}
-                      </span>
+                      {r.instructions && (
+                        <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                          Instructions: {r.instructions}
+                        </p>
+                      )}
                     </div>
                   );
                 })}
@@ -819,26 +898,50 @@ export function TeamBuilderPage({
 
       {/* TAB 3: AI Team Dashboard */}
       {tab === 'teams' && (
-        <AITeamDashboard
-          teams={aiTeams}
-          agents={existingAgents}
-          tasks={tasks}
-          outputs={outputs}
-          providerStatus={providerStatus}
-          defaultMode={defaultMode}
-          selectedTeamId={selectedTeamId}
-          onSelectTeam={(id) => setSelectedTeamId(id)}
-          onStartNewTeam={() => {
-            setTab('builder');
-            setStep(1);
-          }}
-          onCreateTeamTask={onCreateTeamTask}
-          onRunTask={onRunTask}
-          onMarkTaskCompleted={onMarkTaskCompleted}
-          onSelectTask={onSelectTask}
-          onSelectAgent={onSelectAgent}
-          onNavigate={onNavigate}
-        />
+        <div className="space-y-4">
+          {aiTeams.length > 0 && tasks.filter((t) => aiTeams.some((tm) => tm.id === t.projectId)).length === 0 && (
+            <div className={`${cardClass()} p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+              <div className="flex items-start gap-3">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Ready for your first team task
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    1. Pick a team below · 2. Assign a concrete goal to an agent or whole team · 3. Run in Live Gemini or Simulated Demo mode and review the result.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('ai-manager')}
+                className={`${secondaryButtonClass()} text-xs`}
+              >
+                Open AI Manager
+              </button>
+            </div>
+          )}
+          <AITeamDashboard
+            teams={aiTeams}
+            agents={existingAgents}
+            tasks={tasks}
+            outputs={outputs}
+            providerStatus={providerStatus}
+            defaultMode={defaultMode}
+            selectedTeamId={selectedTeamId}
+            onSelectTeam={(id) => setSelectedTeamId(id)}
+            onStartNewTeam={() => {
+              setTab('builder');
+              setStep(1);
+            }}
+            onCreateTeamTask={onCreateTeamTask}
+            onRunTask={onRunTask}
+            onMarkTaskCompleted={onMarkTaskCompleted}
+            onSelectTask={onSelectTask}
+            onSelectAgent={onSelectAgent}
+            onNavigate={onNavigate}
+          />
+        </div>
       )}
     </div>
   );

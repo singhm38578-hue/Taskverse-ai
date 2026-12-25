@@ -1,7 +1,11 @@
 import {
+  Activity,
   ArrowRight,
+  Bot,
   Briefcase,
   Code2,
+  Compass,
+  FolderKanban,
   GitBranch,
   Headphones,
   Megaphone,
@@ -15,10 +19,10 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { PageRoute } from '../types';
+import { AIAgent, PageRoute, Project, WorkflowExecutionRecord } from '../types';
 import { AI_TEAM_TEMPLATES, AITeamTemplate } from '../data/aiTeamTemplates';
 import { HERO_IMAGE, COLLAB_IMAGE, FOUNDER_AVATAR } from '../data/seed';
-import { SafeImage, primaryButtonClass } from '../components/ui';
+import { MetaLine, SafeImage, formatTimeAgo, primaryButtonClass, secondaryButtonClass } from '../components/ui';
 
 const TEMPLATE_ICONS: Record<AITeamTemplate['iconKey'], React.ComponentType<{ className?: string }>> = {
   megaphone: Megaphone,
@@ -37,16 +41,36 @@ export function LandingPage({
   onNavigate,
   onUseTeamTemplate,
   onStartTeamBuilder,
+  onCreateAutomation,
+  onStartOnboarding,
+  agents = [],
+  projects = [],
+  workflowExecutions = [],
+  isAuthenticated = false,
 }: {
   onNavigate: (route: PageRoute) => void;
   onUseTeamTemplate?: (templateId: string) => void;
   onStartTeamBuilder?: () => void;
+  onCreateAutomation?: () => void;
+  onStartOnboarding?: () => void;
+  agents?: AIAgent[];
+  projects?: Project[];
+  workflowExecutions?: WorkflowExecutionRecord[];
+  isAuthenticated?: boolean;
 }) {
   const handleStartBuilder = () => {
     if (onStartTeamBuilder) {
       onStartTeamBuilder();
     } else {
       onNavigate('team-builder');
+    }
+  };
+
+  const handleCreateAutomation = () => {
+    if (onCreateAutomation) {
+      onCreateAutomation();
+    } else {
+      onNavigate('automation');
     }
   };
 
@@ -63,8 +87,33 @@ export function LandingPage({
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  // Show real workspace agents when available; otherwise show honest blueprint specialist roles from templates
+  const showcaseAgents =
+    agents.length > 0
+      ? agents.slice(0, 6).map((a) => ({
+          id: a.id,
+          name: a.name,
+          role: a.role,
+          department: a.department,
+          description: a.description,
+          source: 'workspace' as const,
+          templateId: undefined as string | undefined,
+        }))
+      : AI_TEAM_TEMPLATES.slice(0, 6).map((t) => ({
+          id: t.roles[0].id,
+          name: t.roles[0].name,
+          role: t.roles[0].role,
+          department: t.category,
+          description: t.roles[0].description,
+          source: 'template' as const,
+          templateId: t.id,
+        }));
+
+  const recentProjects = projects.slice(0, 3);
+  const recentAutomations = workflowExecutions.slice(0, 4);
+
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 dark:bg-[#070B16] dark:text-slate-100">
+    <div className="min-h-screen overflow-x-hidden bg-[#F8FAFC] text-slate-900 dark:bg-[#070B16] dark:text-slate-100">
       {/* 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-[#1E2942] bg-[#F8FAFC]/95 dark:bg-[#070B16]/95 backdrop-blur">
         <div className="max-w-[1280px] mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
@@ -131,28 +180,49 @@ export function LandingPage({
               <button
                 type="button"
                 onClick={handleStartBuilder}
-                className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-5 py-3 text-sm font-semibold text-white hover:bg-violet-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-violet-600 px-5 py-3 min-h-[44px] text-sm font-semibold text-white hover:bg-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
                 Build Your AI Team
               </button>
               <button
                 type="button"
-                onClick={scrollToTeams}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-[#2A3856] bg-white dark:bg-[#0F1629] px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-violet-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={handleCreateAutomation}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-[#2A3856] bg-white dark:bg-[#0F1629] px-5 py-3 min-h-[44px] text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Explore AI Teams
-                <ArrowRight className="h-4 w-4" />
+                <GitBranch className="h-4 w-4" />
+                Create Automation
               </button>
             </div>
-            <div className="mt-5 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
-              <span>10 Ready-Made Team Templates · Free workspace + optional live Gemini AI</span>
+            <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+              <button
+                type="button"
+                onClick={scrollToTeams}
+                className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300 hover:text-violet-700 dark:hover:text-violet-400 cursor-pointer"
+              >
+                Explore AI Teams
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              {onStartOnboarding && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onStartOnboarding}
+                    className="inline-flex items-center gap-1 font-medium text-violet-700 dark:text-violet-400 hover:underline underline-offset-4 cursor-pointer"
+                  >
+                    <Compass className="h-3.5 w-3.5" />
+                    Start Guided Setup
+                  </button>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('auth')}
-                className="font-medium text-violet-700 dark:text-violet-400 hover:underline underline-offset-4 cursor-pointer"
+                className="font-medium text-slate-600 dark:text-slate-300 hover:text-violet-700 dark:hover:text-violet-400 hover:underline underline-offset-4 cursor-pointer"
               >
-                Sign in or create account
+                {isAuthenticated ? 'Go to Workspace' : 'Sign in or create account'}
               </button>
             </div>
           </div>
@@ -272,6 +342,213 @@ export function LandingPage({
               </article>
             );
           })}
+        </div>
+      </section>
+
+      {/* Explore AI Agents */}
+      <section className="max-w-[1280px] mx-auto px-5 sm:px-8 py-16 border-t border-slate-200 dark:border-[#1E2942]">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold text-violet-700 dark:text-violet-400">
+              Explore AI Agents
+            </p>
+            <h2 className="mt-2 text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+              {agents.length > 0 ? 'Agents in your active workspace' : 'Specialist AI roles ready to launch'}
+            </h2>
+            <p className="mt-2.5 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+              {agents.length > 0
+                ? 'Inspect configured AI agents, customize their task instructions, or assign work directly.'
+                : 'Preview core specialist roles included in our ready-made templates. Customize instructions before launch.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('agents')}
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-violet-700 dark:text-violet-400 hover:underline shrink-0 cursor-pointer"
+          >
+            Open My AI Agents
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {showcaseAgents.map((ag) => (
+            <div
+              key={ag.id}
+              className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0F1629] p-5 flex flex-col justify-between gap-4"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="h-9 w-9 rounded-lg bg-violet-600/10 text-violet-700 dark:text-violet-400 flex items-center justify-center shrink-0">
+                    <Bot className="h-4 w-4" />
+                  </div>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                    {ag.department}
+                  </span>
+                </div>
+                <h3 className="mt-3.5 text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {ag.name}
+                </h3>
+                <div className="mt-0.5 text-xs font-medium text-violet-700 dark:text-violet-400 truncate">
+                  {ag.role}
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400 line-clamp-2">
+                  {ag.description}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  ag.source === 'template' && ag.templateId
+                    ? handleUseTemplate(ag.templateId)
+                    : onNavigate('agents')
+                }
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline w-fit min-h-[36px] cursor-pointer"
+              >
+                {ag.source === 'template' ? 'Launch role via template' : 'Inspect agent'}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Live Workspace Pulse: Recent Projects & Automation Activity */}
+      <section className="max-w-[1280px] mx-auto px-5 sm:px-8 py-16 border-t border-slate-200 dark:border-[#1E2942]">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Recent Projects */}
+          <div className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0F1629] p-6 flex flex-col justify-between gap-5">
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <FolderKanban className="h-4.5 w-4.5 text-violet-600 dark:text-violet-400" />
+                  <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                    Recent Projects
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('projects')}
+                  className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  All projects
+                </button>
+              </div>
+              {recentProjects.length === 0 ? (
+                <div className="mt-5 rounded-xl border border-dashed border-slate-300 dark:border-[#2A3856] p-6 text-center space-y-2">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    {isAuthenticated ? 'No projects created yet' : 'Sign in to view your workspace projects'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Launch an AI team or create a project to organize deliverables and review queues.
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-4 divide-y divide-slate-200 dark:divide-[#1E2942]">
+                  {recentProjects.map((proj) => (
+                    <div key={proj.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {proj.name}
+                        </div>
+                        <div className="mt-0.5">
+                          <MetaLine items={[proj.status, formatTimeAgo(proj.createdAt)]} />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('projects')}
+                        className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        Open
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('projects')}
+              className={`${secondaryButtonClass()} w-full sm:w-auto self-start`}
+            >
+              <Plus className="h-4 w-4" />
+              {recentProjects.length === 0 ? 'Create Your First Project' : 'Manage Projects'}
+            </button>
+          </div>
+
+          {/* Recent Automation Activity */}
+          <div className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0F1629] p-6 flex flex-col justify-between gap-5">
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Activity className="h-4.5 w-4.5 text-violet-600 dark:text-violet-400" />
+                  <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                    Recent Automation Activity
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('workflows')}
+                  className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Workflows
+                </button>
+              </div>
+              {recentAutomations.length === 0 ? (
+                <div className="mt-5 rounded-xl border border-dashed border-slate-300 dark:border-[#2A3856] p-6 text-center space-y-2">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    {isAuthenticated ? 'No automation runs recorded yet' : 'Automation logs appear once you run a workflow'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Build sequential or parallel workflows with retries, conditions, and human approvals.
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-4 divide-y divide-slate-200 dark:divide-[#1E2942]">
+                  {recentAutomations.map((run) => (
+                    <div key={run.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {run.workflowName}
+                        </div>
+                        <div className="mt-0.5">
+                          <MetaLine
+                            items={[
+                              run.executionStrategy === 'parallel' ? 'Parallel Waves' : 'Sequential',
+                              run.executionMode === 'demo_simulated' ? 'Simulated' : 'Live AI',
+                              formatTimeAgo(run.startedAt),
+                            ]}
+                          />
+                        </div>
+                      </div>
+                      <span
+                        className={`text-xs font-semibold shrink-0 ${
+                          run.status === 'Completed'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : run.status === 'Failed' || run.status === 'Blocked'
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : run.status === 'Waiting Approval' || run.status === 'Paused'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-violet-700 dark:text-violet-400'
+                        }`}
+                      >
+                        {run.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleCreateAutomation}
+              className={`${secondaryButtonClass()} w-full sm:w-auto self-start`}
+            >
+              <GitBranch className="h-4 w-4" />
+              Create Automation
+            </button>
+          </div>
         </div>
       </section>
 

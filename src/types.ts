@@ -24,6 +24,7 @@ export type PageRoute =
   | 'marketplace'
   | 'usage'
   | 'security'
+  | 'integrations'
   | 'settings'
   | 'pricing'
   | 'voice-command'
@@ -1240,4 +1241,161 @@ export interface VoiceProviderStatus {
   maxMeetingTurns: number;
   supportedLanguages: { code: VoiceLanguageCode; label: string; nativeLabel: string }[];
 }
+
+export type GlobalMarketplaceCategory =
+  | 'Business'
+  | 'Marketing'
+  | 'Sales'
+  | 'Research'
+  | 'Content Creation'
+  | 'Social Media'
+  | 'Customer Support'
+  | 'Programming'
+  | 'Design'
+  | 'Productivity'
+  | 'Data Analysis'
+  | 'Personal Assistant';
+
+export interface MarketplacePermissionOption {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface AgentSkillFieldSchema {
+  name: string;
+  type: 'string' | 'number' | 'boolean' | 'string[]';
+  required: boolean;
+  description: string;
+  example?: string;
+}
+
+export interface AgentSkillDef {
+  id: string;
+  name: string;
+  category: 'Formatting' | 'Quality' | 'Data' | 'Productivity' | 'Research';
+  description: string;
+  requiredPermissions: string[];
+  inputSchema: AgentSkillFieldSchema[];
+  outputSchema: AgentSkillFieldSchema[];
+  instructionSnippet: string;
+  sampleInput: Record<string, unknown>;
+}
+
+export interface MarketplaceAgentRatingView {
+  userId: string;
+  userName: string;
+  score: number;
+  comment: string;
+  createdAt: string;
+}
+
+export interface GlobalMarketplaceAgent {
+  id: string;
+  name: string;
+  role: string;
+  category: GlobalMarketplaceCategory;
+  description: string;
+  instructions: string;
+  capabilities: string[];
+  supportedTasks: string[];
+  skillIds: string[];
+  inputRequirement: string;
+  outputRequirement: string;
+  permissions: string[];
+  dailyTaskLimit: number;
+  monthlyCreditCap: number;
+  visibility: 'public' | 'private';
+  isOfficial: boolean;
+  ownerId: string;
+  ownerDisplayName: string;
+  authorizedWorkspaceIds: string[];
+  verifiedExecutionStatus: 'unverified' | 'verified';
+  lastExecutedAt?: string;
+  lastExecutionMode?: 'live' | 'demo_simulated';
+  executionCount: number;
+  installCount: number;
+  ratings: MarketplaceAgentRatingView[];
+  averageRating: number | null;
+  ratingCount: number;
+  reportCount: number;
+  userRating?: number;
+  isOwner: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type IntegrationCenterCategory =
+  | 'Email'
+  | 'Calendar'
+  | 'Cloud Storage'
+  | 'Project Management'
+  | 'Communication'
+  | 'Documents'
+  | 'CRM'
+  | 'Social Media'
+  | 'Developer Tools'
+  | 'Webhooks'
+  | 'Custom APIs';
+
+export type CatalogConnectionStatus =
+  | 'connected'
+  | 'partial'
+  | 'disconnected'
+  | 'requires_credentials';
+
+export interface CatalogIntegrationItem {
+  id: string;
+  name: string;
+  category: IntegrationCenterCategory;
+  status: CatalogConnectionStatus;
+  authKind: 'oauth' | 'api_key' | 'webhook' | 'built_in' | 'custom_api';
+  summary: string;
+  capabilities: string[];
+  permissions: string[];
+  externalAccountRequired: boolean;
+  paidPlanNote?: string;
+  setupNote?: string;
+  aiToolEnabled: boolean;
+  requiresApprovalForWrite: boolean;
+}
+
+export interface CustomApiConnectionView {
+  id: string;
+  workspaceId: string;
+  name: string;
+  category: IntegrationCenterCategory;
+  description: string;
+  baseUrl: string;
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  authType: 'none' | 'bearer' | 'api_key' | 'basic';
+  authHeaderName: string;
+  defaultParams: Record<string, string>;
+  hasSecret: boolean;
+  secretHint: string | null;
+  permissions: string[];
+  requiresApproval: boolean;
+  status: 'connected' | 'disconnected' | 'error' | 'expired';
+  persistenceMode: 'persistent_encrypted' | 'memory_encrypted';
+  lastVerifiedAt?: string;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntegrationLogEntryView {
+  id: string;
+  workspaceId: string;
+  integrationId: string;
+  integrationName: string;
+  action: 'connect' | 'verify' | 'execute' | 'webhook_trigger' | 'disconnect' | 'reconnect' | 'delete' | 'blocked';
+  status: 'success' | 'error' | 'blocked';
+  httpStatus?: number;
+  durationMs?: number;
+  summary: string;
+  actorName: string;
+  createdAt: string;
+}
+
+
 

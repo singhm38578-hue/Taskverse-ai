@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, AlertTriangle, Info, X, Layers } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Info, X, Layers, Loader2, RefreshCw } from 'lucide-react';
 
 export function PageHeader({
   title,
@@ -98,9 +98,61 @@ export function EmptyState({
         <button
           type="button"
           onClick={onAction}
-          className="mt-5 inline-flex items-center justify-center rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="mt-5 inline-flex items-center justify-center rounded-lg bg-violet-600 px-4 py-2.5 min-h-[42px] text-sm font-medium text-white hover:bg-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           {actionLabel}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function LoadingState({
+  label = 'Loading workspace data…',
+}: {
+  label?: string;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0F1629] px-6 py-12 flex flex-col items-center justify-center gap-3 text-center"
+    >
+      <Loader2 className="h-5 w-5 animate-spin text-violet-600 dark:text-violet-400" />
+      <p className="text-sm font-medium text-slate-600 dark:text-slate-300">{label}</p>
+    </div>
+  );
+}
+
+export function ErrorState({
+  title = 'Something went wrong',
+  message,
+  onRetry,
+  retryLabel = 'Try again',
+}: {
+  title?: string;
+  message: string;
+  onRetry?: () => void;
+  retryLabel?: string;
+}) {
+  return (
+    <div
+      role="alert"
+      className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/30 px-6 py-8 text-center"
+    >
+      <AlertTriangle className="h-6 w-6 text-rose-600 dark:text-rose-400 mx-auto" />
+      <h3 className="mt-2.5 text-base font-semibold text-rose-950 dark:text-rose-100">{title}</h3>
+      <p className="mt-1 text-sm text-rose-800 dark:text-rose-200/90 max-w-md mx-auto leading-relaxed">
+        {message}
+      </p>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="mt-4 inline-flex items-center justify-center gap-2 rounded-lg border border-rose-300 dark:border-rose-800 bg-white dark:bg-[#0F1629] px-4 py-2 min-h-[42px] text-sm font-medium text-rose-800 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-rose-950/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40 transition-colors cursor-pointer"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          {retryLabel}
         </button>
       )}
     </div>
@@ -208,11 +260,11 @@ export function SafeImage({
 }
 
 export function primaryButtonClass() {
-  return 'inline-flex items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
+  return 'inline-flex items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 min-h-[40px] text-sm font-medium text-white hover:bg-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 }
 
 export function secondaryButtonClass() {
-  return 'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-[#2A3856] bg-white dark:bg-[#0F1629] px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#17223B] transition-colors whitespace-nowrap shrink-0 cursor-pointer';
+  return 'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-[#2A3856] bg-white dark:bg-[#0F1629] px-4 py-2 min-h-[40px] text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#17223B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer';
 }
 
 export function inputClass() {

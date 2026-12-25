@@ -85,6 +85,40 @@ import {
   processVoiceCommandOrManagerTurn,
   runTeamMeetingTurn,
 } from './server/voiceEngine.ts';
+import {
+  executeAgentSkill,
+  getAgentSkillById,
+  listAgentSkills,
+} from './server/agentSkills.ts';
+import {
+  MARKETPLACE_CATEGORIES,
+  SAFE_AGENT_PERMISSIONS,
+  canViewerAccessAgent,
+  createCustomMarketplaceAgent,
+  deleteCustomMarketplaceAgent,
+  duplicateMarketplaceAgent,
+  getMarketplaceAgentRecord,
+  listMarketplaceAgents,
+  rateMarketplaceAgent,
+  recordAgentInstall,
+  recordAgentVerifiedExecution,
+  reportMarketplaceAgent,
+  toPublicView,
+  updateCustomMarketplaceAgent,
+} from './server/marketplaceStore.ts';
+import {
+  INTEGRATION_CENTER_CATEGORIES,
+  createCustomConnection,
+  deleteCustomConnection,
+  disconnectCustomConnection,
+  getAIToolsSummary,
+  getFullIntegrationCatalog,
+  listCustomConnections,
+  listIntegrationLogs,
+  reconnectCustomConnection,
+  recordIntegrationLog,
+  runCustomConnectionRequest,
+} from './server/integrationsCenter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1468,6 +1502,341 @@ app.delete('/api/agents/:agentId/memory/:memoryId', (req: Request, res: Response
 });
 
 // ---------------------------------------------------------------------------
+// Global AI Agent Marketplace & Reusable Skills Routes
+// ---------------------------------------------------------------------------
+async function resolveOptionalCaller(req: Request): Promise<{
+  uid: string;
+  email: string;
+  name: string;
+  role: string;
+  authSource: 'local_session' | 'firebase_auth';
+  rawToken: string;
+} | null> {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const local = resolveLocalSession(token);
+  if (local) {
+    return {
+      uid: local.id,
+      email: local.email,
+      name: local.name,
+      role: local.role,
+      authSource: 'local_session',
+      rawToken: token,
+    };
+  }
+  try {
+    const fb = await verifyFirebaseIdToken(token);
+    if (fb) {
+      return {
+        uid: fb.uid,
+        email: fb.email || '',
+        name: fb.name,
+        role: 'Member',
+        authSource: 'firebase_auth',
+        rawToken: token,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+app.get('/api/marketplace/skills', (_req: Request, res: Response) => {
+  res.json({
+    skills: listAgentSkills(),
+    categories: MARKETPLACE_CATEGORIES,
+    permissions: SAFE_AGENT_PERMISSIONS,
+  });
+});
+
+app.post('/api/marketplace/skills/:skillId/execute', async (req: Request, res: Response) => {
+  const skillId = safeText(req.params.skillId, 80);
+  const input = req.body?.input && typeof req.body.input === 'object' && !Array.isArray(req.body.input)
+    ? (req.body.input as Record<string, unknown>)
+    : {};
+  const rawPerms = Array.isArray(req.body?.grantedPermissions)
+    ? req.body.grantedPermissions.filter((p: unknown): p is string => typeof p === 'string')
+    : SAFE_AGENT_PERMISSIONS.map((p) => p.id);
+
+  // If testing against a specific marketplace agent, enforce access control on private agents
+  const agentId = safeText(req.body?.agentId, 100);
+  let effectivePermissions = rawPerms;
+  if (agentId) {
+    const agent = getMarketplaceAgentRecord(agentId);
+    if (!agent) {
+      res.status(404).json({ error: 'Marketplace agent not found.' });
+      return;
+    }
+    const optionalCaller = await resolveOptionalCaller(req);
+    if (!canViewerAccessAgent(agent, optionalCaller?.uid)) {
+      res.status(403).json({ code: 'PRIVATE_AGENT_FORBIDDEN', error: 'You do not have access to execute this private agent.' });
+      return;
+    }
+    effectivePermissions = agent.permissions;
+  }
+
+  const result = executeAgentSkill(skillId, input, effectivePermissions);
+  if (!result.ok) {
+    const status =
+      result.code === 'SKILL_NOT_FOUND'
+        ? 404
+        : result.code === 'PERMISSION_DENIED'
+        ? 403
+        : 400;
+    res.status(status).json(result);
+    return;
+  }
+  res.json(result);
+});
+
+app.get('/api/marketplace/agents', async (req: Request, res: Response) => {
+  const caller = await resolveOptionalCaller(req);
+  const search = safeText(String(req.query.search || ''), 120);
+  const category = safeText(String(req.query.category || ''), 60);
+  const rawVis = String(req.query.visibility || 'all');
+  const visibility: 'all' | 'public' | 'mine' =
+    rawVis === 'public' || rawVis === 'mine' ? rawVis : 'all';
+  const verifiedOnly = String(req.query.verifiedOnly || '') === 'true';
+
+  if (visibility === 'mine' && !caller) {
+    res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Sign in to view your private custom agents.' });
+    return;
+  }
+
+  const agents = listMarketplaceAgents({
+    viewerUid: caller?.uid || null,
+    search,
+    category,
+    visibility,
+    verifiedOnly,
+  });
+
+  res.json({
+    agents,
+    categories: MARKETPLACE_CATEGORIES,
+    permissions: SAFE_AGENT_PERMISSIONS,
+  });
+});
+
+app.get('/api/marketplace/agents/:id', async (req: Request, res: Response) => {
+  const id = safeText(req.params.id, 100);
+  const record = getMarketplaceAgentRecord(id);
+  if (!record) {
+    res.status(404).json({ error: 'Agent not found.' });
+    return;
+  }
+  const caller = await resolveOptionalCaller(req);
+  if (!canViewerAccessAgent(record, caller?.uid || null)) {
+    res.status(403).json({ code: 'PRIVATE_AGENT_FORBIDDEN', error: 'This agent is private and accessible only to its owner.' });
+    return;
+  }
+  res.json({ agent: toPublicView(record, caller?.uid || null) });
+});
+
+app.post('/api/marketplace/agents', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const result = createCustomMarketplaceAgent({
+    ownerId: caller.uid,
+    ownerDisplayName: caller.name,
+    workspaceId: safeText(req.body?.workspaceId, 80) || 'ws-default',
+    name: safeText(req.body?.name, 80),
+    role: safeText(req.body?.role, 80),
+    category: safeText(req.body?.category, 60),
+    description: safeText(req.body?.description, 500),
+    instructions: typeof req.body?.instructions === 'string' ? req.body.instructions : '',
+    capabilities: req.body?.capabilities,
+    supportedTasks: req.body?.supportedTasks,
+    skillIds: req.body?.skillIds,
+    inputRequirement: safeText(req.body?.inputRequirement, 300),
+    outputRequirement: safeText(req.body?.outputRequirement, 300),
+    permissions: req.body?.permissions,
+    dailyTaskLimit: req.body?.dailyTaskLimit,
+    monthlyCreditCap: req.body?.monthlyCreditCap,
+    visibility: req.body?.visibility === 'public' ? 'public' : 'private',
+    confirmPublicPermission: Boolean(req.body?.confirmPublicPermission),
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.status(201).json({ agent: result.agent });
+});
+
+app.patch('/api/marketplace/agents/:id', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const id = safeText(req.params.id, 100);
+  const result = updateCustomMarketplaceAgent(id, caller.uid, {
+    name: req.body?.name !== undefined ? safeText(req.body.name, 80) : undefined,
+    role: req.body?.role !== undefined ? safeText(req.body.role, 80) : undefined,
+    category: req.body?.category !== undefined ? safeText(req.body.category, 60) : undefined,
+    description: req.body?.description !== undefined ? safeText(req.body.description, 500) : undefined,
+    instructions: typeof req.body?.instructions === 'string' ? req.body.instructions : undefined,
+    capabilities: req.body?.capabilities,
+    supportedTasks: req.body?.supportedTasks,
+    skillIds: req.body?.skillIds,
+    inputRequirement: req.body?.inputRequirement !== undefined ? safeText(req.body.inputRequirement, 300) : undefined,
+    outputRequirement: req.body?.outputRequirement !== undefined ? safeText(req.body.outputRequirement, 300) : undefined,
+    permissions: req.body?.permissions,
+    dailyTaskLimit: req.body?.dailyTaskLimit,
+    monthlyCreditCap: req.body?.monthlyCreditCap,
+    visibility: req.body?.visibility === 'public' ? 'public' : req.body?.visibility === 'private' ? 'private' : undefined,
+    confirmPublicPermission: Boolean(req.body?.confirmPublicPermission),
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ agent: result.agent });
+});
+
+app.post('/api/marketplace/agents/:id/duplicate', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const id = safeText(req.params.id, 100);
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const result = duplicateMarketplaceAgent(id, caller.uid, caller.name, workspaceId);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.status(201).json({ agent: result.agent });
+});
+
+app.delete('/api/marketplace/agents/:id', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const id = safeText(req.params.id, 100);
+  const result = deleteCustomMarketplaceAgent(id, caller.uid);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/marketplace/agents/:id/test', async (req: Request, res: Response) => {
+  const id = safeText(req.params.id, 100);
+  const agent = getMarketplaceAgentRecord(id);
+  if (!agent) {
+    res.status(404).json({ error: 'Agent not found.' });
+    return;
+  }
+
+  const mode = req.body?.mode === 'live' ? 'live' : 'demo_simulated';
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const taskInput = safeText(req.body?.taskInput, 1800);
+  if (taskInput.length < 5) {
+    res.status(400).json({ error: 'Provide a test prompt of at least 5 characters.' });
+    return;
+  }
+
+  let callerUid = 'demo-simulated';
+  if (mode === 'live' || agent.visibility === 'private') {
+    await new Promise<void>((resolve) => {
+      requireVerifiedAuth(req, res, () => resolve());
+    });
+    if (res.headersSent) return;
+    const caller = getRequestCaller(req)!;
+    if (!canViewerAccessAgent(agent, caller.uid)) {
+      res.status(403).json({ code: 'PRIVATE_AGENT_FORBIDDEN', error: 'Only the owner can test this private agent.' });
+      return;
+    }
+    if (mode === 'live') {
+      const membership = await verifyWorkspaceMembership(workspaceId, caller);
+      if (!membership.allowed) {
+        res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+        return;
+      }
+    }
+    callerUid = caller.uid;
+  }
+
+  const skillSnippets = agent.skillIds
+    .map((sid) => getAgentSkillById(sid))
+    .filter((s): s is NonNullable<typeof s> => Boolean(s))
+    .map((s) => `[Skill: ${s.name}] ${s.instructionSnippet}`)
+    .join('\n');
+  const combinedInstructions = skillSnippets
+    ? `${agent.instructions}\n\n${skillSnippets}`.slice(0, 2600)
+    : agent.instructions;
+
+  try {
+    const result = await executeAgentTask({
+      taskId: `mkt-test-${agent.id}-${Date.now()}`,
+      requestId: `mkt-test-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      userId: callerUid,
+      workspaceId,
+      taskTitle: `Marketplace Test: ${agent.name}`,
+      taskDescription: taskInput,
+      agentName: agent.name,
+      agentRole: agent.role,
+      agentInstructions: combinedInstructions,
+      agentCapabilities: agent.capabilities,
+      dependencyOutputs: [],
+      mode,
+    });
+    const updated = recordAgentVerifiedExecution(agent.id, mode);
+    res.json({
+      result,
+      agent: updated ? toPublicView(updated, callerUid === 'demo-simulated' ? null : callerUid) : null,
+    });
+  } catch (err) {
+    const mapped = mapUpstreamError(err);
+    if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
+    res.status(mapped.status).json({
+      code: mapped.code,
+      error: mapped.message,
+      retryAfterSeconds: mapped.retryAfterSeconds,
+    });
+  }
+});
+
+app.post('/api/marketplace/agents/:id/install', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const id = safeText(req.params.id, 100);
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const result = recordAgentInstall(id, caller.uid, workspaceId);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ agent: result.agent });
+});
+
+app.post('/api/marketplace/agents/:id/rate', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const id = safeText(req.params.id, 100);
+  const score = Number(req.body?.score);
+  const comment = safeText(req.body?.comment, 400);
+  const result = rateMarketplaceAgent(id, caller.uid, caller.name, score, comment);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ agent: result.agent });
+});
+
+app.post('/api/marketplace/agents/:id/report', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const id = safeText(req.params.id, 100);
+  const allowedReasons = new Set(['unsafe_instructions', 'spam', 'misleading', 'inappropriate', 'other']);
+  const rawReason = String(req.body?.reason || 'other');
+  const reason = (allowedReasons.has(rawReason) ? rawReason : 'other') as
+    | 'unsafe_instructions'
+    | 'spam'
+    | 'misleading'
+    | 'inappropriate'
+    | 'other';
+  const details = safeText(req.body?.details, 500);
+  const result = reportMarketplaceAgent(id, caller.uid, reason, details);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true, reportCount: result.reportCount });
+});
+
+// ---------------------------------------------------------------------------
 // Integrations Status & Signed Inbound Webhook Routes
 // ---------------------------------------------------------------------------
 app.get('/api/integrations/status', (req: Request, res: Response) => {
@@ -1567,6 +1936,16 @@ app.post('/api/webhooks/inbound/:hookId', async (req: Request, res: Response) =>
     availableAgents: [],
   });
   markWebhookTriggered(hook.id);
+  recordIntegrationLog({
+    workspaceId: hook.workspaceId,
+    integrationId: hook.id,
+    integrationName: hook.name,
+    action: 'webhook_trigger',
+    status: 'success',
+    httpStatus: 200,
+    summary: `Dispatched "${hook.eventType}" to ${result.event.triggeredExecutionIds.length} workflow(s)${result.event.duplicateSkipped ? ' (duplicate skipped)' : ''}.`,
+    actorName: `Webhook:${hook.name}`,
+  });
 
   res.status(200).json({
     ok: true,
@@ -1577,6 +1956,195 @@ app.post('/api/webhooks/inbound/:hookId', async (req: Request, res: Response) =>
     triggeredExecutions: result.event.triggeredExecutionIds.length,
     duplicateSkipped: result.event.duplicateSkipped,
   });
+});
+
+// ---------------------------------------------------------------------------
+// Global Integrations Center Routes (Catalog, Custom HTTPS APIs, Logs, AI Tools)
+// ---------------------------------------------------------------------------
+app.get('/api/integrations/catalog', async (req: Request, res: Response) => {
+  const caller = await resolveOptionalCaller(req);
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const catalog = getFullIntegrationCatalog(workspaceId, caller?.uid);
+  let customConnections: ReturnType<typeof listCustomConnections> = [];
+  if (caller) {
+    const membership = await verifyWorkspaceMembership(workspaceId, caller);
+    if (membership.allowed) {
+      customConnections = listCustomConnections(workspaceId);
+    }
+  }
+  res.json({
+    categories: INTEGRATION_CENTER_CATEGORIES,
+    catalog,
+    customConnections,
+  });
+});
+
+app.get('/api/integrations/ai-tools', async (req: Request, res: Response) => {
+  const caller = await resolveOptionalCaller(req);
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const summary = getAIToolsSummary(workspaceId, caller?.uid);
+  if (!caller) {
+    res.json({
+      ...summary,
+      availableTools: summary.availableTools.filter((t) => !t.id.startsWith('capi-')),
+    });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  res.json(
+    membership.allowed
+      ? summary
+      : { ...summary, availableTools: summary.availableTools.filter((t) => !t.id.startsWith('capi-')) }
+  );
+});
+
+app.get('/api/integrations/logs', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  res.json({ logs: listIntegrationLogs(workspaceId) });
+});
+
+app.post('/api/integrations/custom', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+
+  const out = await createCustomConnection({
+    workspaceId,
+    ownerId: caller.uid,
+    actorName: caller.name,
+    name: safeText(req.body?.name, 80),
+    category: safeText(req.body?.category, 60) || 'Custom APIs',
+    description: safeText(req.body?.description, 300),
+    baseUrl: safeText(req.body?.baseUrl, 500),
+    method: safeText(req.body?.method, 10) || 'GET',
+    authType: safeText(req.body?.authType, 20) || 'none',
+    authHeaderName: safeText(req.body?.authHeaderName, 60),
+    secretValue: typeof req.body?.secretValue === 'string' ? req.body.secretValue.slice(0, 1000) : '',
+    defaultParams: req.body?.defaultParams && typeof req.body.defaultParams === 'object' ? req.body.defaultParams : undefined,
+    permissions: req.body?.permissions,
+    requiresApproval: typeof req.body?.requiresApproval === 'boolean' ? req.body.requiresApproval : undefined,
+  });
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  res.status(201).json({ connection: out.connection });
+});
+
+app.post('/api/integrations/custom/:id/verify', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+
+  const out = await runCustomConnectionRequest({
+    workspaceId,
+    connectionId: safeText(req.params.id, 100),
+    action: 'verify',
+    actorName: caller.name,
+    approvalGranted: true,
+    queryParams: req.body?.queryParams,
+    bodyPayload: req.body?.bodyPayload,
+  });
+  if (!out.ok) {
+    res.status(out.status).json({ code: out.code, error: out.error, connection: out.connection });
+    return;
+  }
+  res.json(out);
+});
+
+app.post('/api/integrations/custom/:id/execute', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+
+  const out = await runCustomConnectionRequest({
+    workspaceId,
+    connectionId: safeText(req.params.id, 100),
+    action: 'execute',
+    actorName: caller.name,
+    approvalGranted: Boolean(req.body?.approvalGranted),
+    queryParams: req.body?.queryParams,
+    bodyPayload: req.body?.bodyPayload,
+  });
+  if (!out.ok) {
+    res.status(out.status).json({ code: out.code, error: out.error, connection: out.connection });
+    return;
+  }
+  res.json(out);
+});
+
+app.post('/api/integrations/custom/:id/disconnect', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+
+  const out = disconnectCustomConnection(workspaceId, safeText(req.params.id, 100), caller.name);
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  res.json(out);
+});
+
+app.post('/api/integrations/custom/:id/reconnect', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+
+  const out = reconnectCustomConnection(
+    workspaceId,
+    safeText(req.params.id, 100),
+    typeof req.body?.secretValue === 'string' ? req.body.secretValue.slice(0, 1000) : '',
+    caller.name
+  );
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  res.json(out);
+});
+
+app.delete('/api/integrations/custom/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+
+  const deleted = deleteCustomConnection(workspaceId, safeText(req.params.id, 100), caller.name);
+  if (!deleted) {
+    res.status(404).json({ error: 'Integration connection not found.' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BrainCircuit,
   Check,
@@ -9,6 +9,7 @@ import {
   Loader2,
   AlertTriangle,
   ShieldCheck,
+  Plug,
 } from 'lucide-react';
 import {
   AIAgent,
@@ -40,6 +41,8 @@ const EXAMPLES = [
 ];
 
 export function AIManagerPage({
+  workspaceId,
+  getAuthHeaders,
   agents,
   tasks,
   plans,
@@ -55,6 +58,8 @@ export function AIManagerPage({
   onSelectTask,
   onNavigate,
 }: {
+  workspaceId?: string;
+  getAuthHeaders?: () => Promise<Record<string, string>> | Record<string, string>;
   agents: AIAgent[];
   tasks: TaskItem[];
   plans: WorkPlan[];
@@ -80,6 +85,37 @@ export function AIManagerPage({
   const [planError, setPlanError] = useState('');
   const [validatingTaskId, setValidatingTaskId] = useState<string | null>(null);
   const [validationReports, setValidationReports] = useState<Record<string, OutputValidationReport>>({});
+  const [aiTools, setAiTools] = useState<{
+    connectedCount: number;
+    unavailableCount: number;
+    availableTools: { id: string; name: string; category: string; requiresApproval: boolean }[];
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadTools = async () => {
+      try {
+        const headers = getAuthHeaders ? await getAuthHeaders() : {};
+        const q = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+        const res = await fetch(`/api/integrations/ai-tools${q}`, { headers });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && typeof data?.connectedCount === 'number') {
+          setAiTools({
+            connectedCount: data.connectedCount,
+            unavailableCount: data.unavailableCount ?? 0,
+            availableTools: Array.isArray(data.availableTools) ? data.availableTools : [],
+          });
+        }
+      } catch {
+        // Non-blocking informational strip
+      }
+    };
+    void loadTools();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, getAuthHeaders]);
 
   const handleValidateOutput = async (planObjective: string, task: TaskItem, out: AgentOutput) => {
     setValidatingTaskId(task.id);
@@ -189,6 +225,37 @@ export function AIManagerPage({
             'No live AI key detected. Select Simulated Demo Mode to preview plans and agent handoffs honestly, or attach GEMINI_API_KEY in Settings > Secrets for live execution.'
           }
         />
+      )}
+
+      {/* Connected Integrations & Permitted AI Tools Strip */}
+      {aiTools && (
+        <div className={`${cardClass()} px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3`}>
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+              <Plug className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+              <span>Connected Integrations & Permitted Tools</span>
+            </div>
+            <MetaLine
+              items={[
+                `${aiTools.availableTools.length} permitted AI tools`,
+                `${aiTools.availableTools.filter((t) => t.requiresApproval).length} require human approval`,
+                `${aiTools.unavailableCount} external apps need credentials`,
+              ]}
+            />
+            {aiTools.availableTools.length > 0 && (
+              <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                Ready: {aiTools.availableTools.map((t) => t.name).join(' · ')}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('integrations')}
+            className={secondaryButtonClass()}
+          >
+            Manage Integrations
+          </button>
+        </div>
       )}
 
       {/* Objective Input Form */}
