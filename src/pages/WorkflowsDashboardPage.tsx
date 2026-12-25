@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Play,
+  Pause,
   Power,
   Copy,
   Trash2,
@@ -47,6 +48,8 @@ export function WorkflowsDashboardPage({
   onDelete,
   onRunManual,
   onRetryExecution,
+  onPauseExecution,
+  onResumeExecution,
   onCancelExecution,
   onDecideApproval,
   onSaveSchedule,
@@ -63,6 +66,8 @@ export function WorkflowsDashboardPage({
   onDelete: (id: string) => Promise<string | null>;
   onRunManual: (id: string, mode: ExecutionMode) => Promise<void>;
   onRetryExecution: (execId: string) => Promise<void>;
+  onPauseExecution?: (execId: string) => Promise<void>;
+  onResumeExecution?: (execId: string) => Promise<void>;
   onCancelExecution: (execId: string) => Promise<void>;
   onDecideApproval: (
     approvalId: string,
@@ -250,6 +255,7 @@ export function WorkflowsDashboardPage({
                         <MetaLine
                           items={[
                             `Trigger: ${wf.triggerType || 'manual'}`,
+                            wf.executionStrategy === 'parallel' ? 'Parallel Waves' : 'Sequential',
                             `${wf.nodes.length} nodes`,
                             `v${wf.version || 1}`,
                             wf.lastRunAt ? `Last run ${formatTimeAgo(wf.lastRunAt)}` : 'Never run',
@@ -345,7 +351,7 @@ export function WorkflowsDashboardPage({
                           className={`font-semibold shrink-0 ${
                             exec.status === 'Completed'
                               ? 'text-emerald-700 dark:text-emerald-400'
-                              : exec.status === 'Waiting Approval'
+                              : exec.status === 'Waiting Approval' || exec.status === 'Paused'
                               ? 'text-amber-700 dark:text-amber-400'
                               : exec.status === 'Failed' || exec.status === 'Blocked' || exec.status === 'Rejected'
                               ? 'text-rose-700 dark:text-rose-400'
@@ -388,7 +394,27 @@ export function WorkflowsDashboardPage({
                         Safe Retry
                       </button>
                     )}
-                    {(activeExec.status === 'Waiting Approval' || activeExec.status === 'Running') && (
+                    {activeExec.status === 'Running' && onPauseExecution && (
+                      <button
+                        type="button"
+                        onClick={() => onPauseExecution(activeExec.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 dark:border-amber-800 px-3 py-1.5 text-xs font-medium text-amber-700 dark:text-amber-300 cursor-pointer"
+                      >
+                        <Pause className="h-3.5 w-3.5" />
+                        Pause
+                      </button>
+                    )}
+                    {activeExec.status === 'Paused' && onResumeExecution && (
+                      <button
+                        type="button"
+                        onClick={() => onResumeExecution(activeExec.id)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 cursor-pointer"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Resume
+                      </button>
+                    )}
+                    {(activeExec.status === 'Waiting Approval' || activeExec.status === 'Running' || activeExec.status === 'Paused') && (
                       <button
                         type="button"
                         onClick={() => onCancelExecution(activeExec.id)}

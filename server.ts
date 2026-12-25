@@ -10,6 +10,7 @@ import {
   getAIMetrics,
   getProviderStatus,
   mapUpstreamError,
+  validateAgentOutput,
   validateGeminiApiKey,
 } from './server/aiEngine.ts';
 import {
@@ -36,14 +37,31 @@ import {
   duplicateWorkflowRecord,
   emitWorkspaceWorkflowEvent,
   executeWorkflowRun,
+  generateWorkflowFromPrompt,
   getWorkspaceWorkflowState,
+  pauseWorkflowExecution,
   registerSecretMetadata,
+  resumeWorkflowExecution,
   retryFailedExecution,
   saveWorkflowRecord,
   setWorkflowActiveState,
   upsertScheduleRecord,
   validateWorkflowGraph,
 } from './server/workflowEngine.ts';
+import {
+  addAgentMemory,
+  deleteAgentMemory,
+  formatAgentMemoryContext,
+  listAgentMemory,
+} from './server/agentMemoryStore.ts';
+import {
+  createWebhook,
+  deleteWebhook,
+  getIntegrationsStatus,
+  listWebhooks,
+  markWebhookTriggered,
+  verifyWebhookSecret,
+} from './server/integrationsStore.ts';
 import {
   cancelRecoveryAttempt,
   createIncident,
@@ -685,7 +703,12 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
   const rawAgent = req.body?.agent && typeof req.body.agent === 'object' ? req.body.agent : {};
 
   if (!taskId || taskTitle.length < 2) {
-    res.status(400).json({ error: 'Valid taskId and taskTitle are required.' });
+    res.status(400).json({ error: 'Valid taskId and taskTitle (at least 2 characters) are required.' });
+    return;
+  }
+
+  if (taskDescription.length < 3) {
+    res.status(400).json({ error: 'Provide clear task instructions (taskDescription must be at least 3 characters).' });
     return;
   }
 
@@ -727,6 +750,7 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
       output: d.output.slice(0, 3500),
     }));
 
+  const agentId = safeText((rawAgent as Record<string, unknown>).id, 80);
   const agentName = safeText((rawAgent as Record<string, unknown>).name, 80) || 'Specialist Agent';
   const agentRole = safeText((rawAgent as Record<string, unknown>).role, 80) || 'Research Agent';
   const agentInstructions =
@@ -736,6 +760,7 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
   const agentCapabilities = Array.isArray(rawCaps)
     ? rawCaps.filter((c): c is string => typeof c === 'string').slice(0, 12).map((c) => safeText(c, 80))
     : ['Structured analysis', 'Draft deliverable generation'];
+  const agentMemoryContext = agentId ? formatAgentMemoryContext(workspaceId, agentId) : '';
 
   try {
     const result = await executeAgentTask({
@@ -749,6 +774,7 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
       agentRole,
       agentInstructions,
       agentCapabilities,
+      agentMemoryContext: agentMemoryContext || undefined,
       dependencyOutputs,
       revisionInstructions: safeText(req.body?.revisionInstructions, 1200) || undefined,
       mode,
@@ -766,6 +792,38 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
       queueWaitMs: meta?.queueWaitMs ?? 0,
     });
   }
+});
+
+// Deterministic Output Validation & Quality Gate (optional batch support for AI Manager)
+app.post('/api/execution/validate-output', (req: Request, res: Response) => {
+  const taskTitle = safeText(req.body?.taskTitle, 200);
+  const outputText = typeof req.body?.outputText === 'string' ? req.body.outputText.slice(0, 30000) : '';
+  const objective = safeText(req.body?.objective, 1000);
+  const taskDescription = safeText(req.body?.taskDescription, 2000);
+  const expectedFormat =
+    req.body?.expectedFormat === 'json' || req.body?.expectedFormat === 'bullet_summary'
+      ? req.body.expectedFormat
+      : 'markdown';
+  const isSimulated = Boolean(req.body?.isSimulated);
+
+  if (!taskTitle || taskTitle.length < 2) {
+    res.status(400).json({ error: 'taskTitle (at least 2 characters) is required for validation.' });
+    return;
+  }
+  if (!outputText.trim()) {
+    res.status(400).json({ error: 'outputText is required for validation.' });
+    return;
+  }
+
+  const report = validateAgentOutput({
+    objective,
+    taskTitle,
+    taskDescription,
+    outputText,
+    expectedFormat,
+    isSimulated,
+  });
+  res.json(report);
 });
 
 // Phase 3: Server-Side RBAC & Collaboration Endpoints
@@ -920,6 +978,7 @@ app.post('/api/workflows/save', (req: Request, res: Response) => {
     maxRetries: Number(req.body?.maxRetries ?? 2),
     timeoutSeconds: Number(req.body?.timeoutSeconds ?? 30),
     executionMode: req.body?.executionMode === 'live' ? 'live' : 'demo_simulated',
+    executionStrategy: req.body?.executionStrategy === 'parallel' ? 'parallel' : 'sequential',
     nodes,
     edges,
     actorName: safeText(req.body?.actorName, 80) || 'Owner',
@@ -1138,6 +1197,67 @@ app.post('/api/workflows/executions/:execId/cancel', (req: Request, res: Respons
   res.json({ execution: out.execution, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
+app.post('/api/workflows/executions/:execId/pause', (req: Request, res: Response) => {
+  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const out = pauseWorkflowExecution(req.params.execId, workspaceId);
+  if (!out.ok) {
+    res.status(out.statusCode || 400).json({ error: out.error });
+    return;
+  }
+  res.json({ execution: out.execution, state: getWorkspaceWorkflowState(workspaceId) });
+});
+
+app.post('/api/workflows/executions/:execId/resume', async (req: Request, res: Response) => {
+  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const wsStateForResume = getWorkspaceWorkflowState(workspaceId);
+  const execForResume = wsStateForResume.workflow_executions.find((e) => e.id === req.params.execId);
+  let resumeUserId: string | undefined;
+  if (execForResume?.executionMode === 'live') {
+    await new Promise<void>((resolve) => {
+      requireVerifiedAuth(req, res, () => resolve());
+    });
+    if (res.headersSent) return;
+    const caller = getRequestCaller(req)!;
+    const membership = await verifyWorkspaceMembership(workspaceId, caller);
+    if (!membership.allowed) {
+      res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+      return;
+    }
+    resumeUserId = caller.uid;
+  }
+  const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
+  const availableAgents = rawAgents.map(
+    (a: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }) => ({
+      id: safeText(a.id, 80),
+      name: safeText(a.name, 80),
+      role: safeText(a.role, 80),
+      instructions: safeText(a.instructions, 1200),
+      capabilities: Array.isArray(a.capabilities) ? a.capabilities.slice(0, 10) : [],
+    })
+  );
+  const out = await resumeWorkflowExecution({
+    executionId: req.params.execId,
+    workspaceId,
+    userId: resumeUserId,
+    availableAgents,
+  });
+  if (!out.ok) {
+    res.status(out.statusCode || 400).json({ error: out.error });
+    return;
+  }
+  res.json({ execution: out.execution, steps: out.steps, state: getWorkspaceWorkflowState(workspaceId) });
+});
+
 app.post('/api/workflows/approvals/:approvalId/decide', async (req: Request, res: Response) => {
   const authz = authorizeWorkspaceAction(req.body?.actorRole, 'approve_workflow');
   if (!authz.allowed) {
@@ -1249,6 +1369,214 @@ app.post('/api/workflows/secrets-metadata', (req: Request, res: Response) => {
     scope: safeText(req.body?.scope, 140),
   });
   res.status(201).json({ metadata, state: getWorkspaceWorkflowState(workspaceId) });
+});
+
+// Prompt-to-Workflow Generation (real Gemini in live mode; labeled deterministic blueprint in demo_simulated)
+app.post('/api/workflows/generate-from-prompt', async (req: Request, res: Response) => {
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const prompt = safeText(req.body?.prompt, 1200);
+  const mode = req.body?.mode === 'live' ? 'live' : 'demo_simulated';
+  if (prompt.length < 6) {
+    res.status(400).json({ error: 'Please describe your automation in at least 6 characters.' });
+    return;
+  }
+
+  let userId: string | undefined;
+  if (mode === 'live') {
+    await new Promise<void>((resolve) => {
+      requireVerifiedAuth(req, res, () => resolve());
+    });
+    if (res.headersSent) return;
+    const caller = getRequestCaller(req)!;
+    const membership = await verifyWorkspaceMembership(workspaceId, caller);
+    if (!membership.allowed) {
+      res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+      return;
+    }
+    userId = caller.uid;
+  }
+
+  const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
+  const availableAgents = rawAgents
+    .slice(0, 12)
+    .filter((a: unknown): a is { id: string; name: string; role: string } => Boolean(a && typeof a === 'object'))
+    .map((a: { id: string; name: string; role: string }) => ({
+      id: safeText(a.id, 80),
+      name: safeText(a.name, 80),
+      role: safeText(a.role, 80),
+    }));
+
+  try {
+    const result = await generateWorkflowFromPrompt({
+      workspaceId,
+      userId,
+      prompt,
+      mode,
+      availableAgents,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    const mapped = mapUpstreamError(err);
+    const explicitStatus = (err as { status?: number })?.status;
+    if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
+    res.status(explicitStatus || mapped.status || 400).json({
+      code: mapped.code,
+      error: mapped.message || (err instanceof Error ? err.message : 'Workflow generation failed.'),
+      retryAfterSeconds: mapped.retryAfterSeconds,
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Agent Memory & Context Management Routes
+// ---------------------------------------------------------------------------
+app.get('/api/agents/:agentId/memory', (req: Request, res: Response) => {
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const agentId = safeText(req.params.agentId, 80);
+  if (!agentId) {
+    res.status(400).json({ error: 'agentId is required.' });
+    return;
+  }
+  res.json({ entries: listAgentMemory(workspaceId, agentId) });
+});
+
+app.post('/api/agents/:agentId/memory', (req: Request, res: Response) => {
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const agentId = safeText(req.params.agentId, 80);
+  const category = safeText(req.body?.category, 24) || 'fact';
+  const content = safeText(req.body?.content, 600);
+  const createdBy = safeText(req.body?.createdBy, 80) || 'Workspace Member';
+
+  const result = addAgentMemory({ workspaceId, agentId, category, content, createdBy });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.status(201).json({ entry: result.entry, entries: listAgentMemory(workspaceId, agentId) });
+});
+
+app.delete('/api/agents/:agentId/memory/:memoryId', (req: Request, res: Response) => {
+  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80);
+  const agentId = safeText(req.params.agentId, 80);
+  const memoryId = safeText(req.params.memoryId, 80);
+  const deleted = deleteAgentMemory(workspaceId, agentId, memoryId);
+  if (!deleted) {
+    res.status(404).json({ error: 'Memory entry not found.' });
+    return;
+  }
+  res.json({ ok: true, entries: listAgentMemory(workspaceId, agentId) });
+});
+
+// ---------------------------------------------------------------------------
+// Integrations Status & Signed Inbound Webhook Routes
+// ---------------------------------------------------------------------------
+app.get('/api/integrations/status', (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  res.json({ integrations: getIntegrationsStatus(caller?.uid) });
+});
+
+app.get('/api/integrations/webhooks', (req: Request, res: Response) => {
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  res.json({ webhooks: listWebhooks(workspaceId) });
+});
+
+app.post('/api/integrations/webhooks', (req: Request, res: Response) => {
+  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_workflows');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const name = safeText(req.body?.name, 100);
+  const eventType = safeText(req.body?.eventType, 40) || 'workspace_event';
+  const allowedEvents = new Set([
+    'task_created',
+    'task_status_changed',
+    'project_created',
+    'agent_task_completed',
+    'human_approval_received',
+    'workspace_event',
+  ]);
+  const safeEvent = (allowedEvents.has(eventType) ? eventType : 'workspace_event') as
+    | 'task_created'
+    | 'task_status_changed'
+    | 'project_created'
+    | 'agent_task_completed'
+    | 'human_approval_received'
+    | 'workspace_event';
+
+  const out = createWebhook({
+    workspaceId,
+    name,
+    eventType: safeEvent,
+    createdBy: safeText(req.body?.createdBy, 80) || 'Owner',
+  });
+  if (!out.ok) {
+    res.status(400).json({ error: out.error });
+    return;
+  }
+  res.status(201).json({
+    webhook: out.webhook,
+    secret: out.secret,
+    webhooks: listWebhooks(workspaceId),
+    note: 'Save this secret now — it is hashed server-side and will not be displayed again.',
+  });
+});
+
+app.delete('/api/integrations/webhooks/:hookId', (req: Request, res: Response) => {
+  const authz = authorizeWorkspaceAction(req.body?.actorRole || req.query.actorRole, 'manage_workflows');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80);
+  const deleted = deleteWebhook(workspaceId, safeText(req.params.hookId, 80));
+  if (!deleted) {
+    res.status(404).json({ error: 'Webhook not found.' });
+    return;
+  }
+  res.json({ ok: true, webhooks: listWebhooks(workspaceId) });
+});
+
+app.post('/api/webhooks/inbound/:hookId', async (req: Request, res: Response) => {
+  const hookId = safeText(req.params.hookId, 80);
+  const headerSecret = String(req.headers['x-taskverse-webhook-token'] || '').trim();
+  const bearerSecret = extractBearerToken(req) || '';
+  const presented = headerSecret || bearerSecret;
+
+  const verification = verifyWebhookSecret(hookId, presented);
+  if (!verification.ok) {
+    res.status(verification.status).json({ error: verification.error });
+    return;
+  }
+
+  const hook = verification.webhook;
+  const payload = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const idempotencyKey =
+    safeText(String(req.headers['x-idempotency-key'] || payload.idempotencyKey || ''), 140) ||
+    `wh-${hook.id}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+
+  const result = await emitWorkspaceWorkflowEvent({
+    workspaceId: hook.workspaceId,
+    eventType: hook.eventType,
+    idempotencyKey,
+    summary: `Inbound webhook "${hook.name}" (${hook.eventType})`,
+    payload,
+    actorName: `Webhook:${hook.name}`,
+    actorRole: 'Owner',
+    availableAgents: [],
+  });
+  markWebhookTriggered(hook.id);
+
+  res.status(200).json({
+    ok: true,
+    webhookId: hook.id,
+    workspaceId: hook.workspaceId,
+    eventType: hook.eventType,
+    matchedWorkflows: result.event.matchedWorkflowIds.length,
+    triggeredExecutions: result.event.triggeredExecutionIds.length,
+    duplicateSkipped: result.event.duplicateSkipped,
+  });
 });
 
 // ---------------------------------------------------------------------------

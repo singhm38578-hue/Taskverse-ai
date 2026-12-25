@@ -110,6 +110,7 @@ export interface TaskExecutionInput {
   userId?: string;
   workspaceId?: string;
   operation?: string;
+  agentMemoryContext?: string;
 }
 
 export interface TaskExecutionResult {
@@ -141,6 +142,7 @@ export interface GeminiExecutionContext {
     | 'voice_meeting_summary'
     | 'workflow_agent'
     | 'workflow_doctor'
+    | 'workflow_generation'
     | 'byok_validation';
   input: string;
   systemInstruction?: string;
@@ -1504,11 +1506,16 @@ export async function executeAgentTask(input: TaskExecutionInput): Promise<TaskE
     'Produce a clear, structured, actionable deliverable using plain headings and bullet points. If real-time web browsing or external account access is unavailable to you, explicitly state what should be verified by a human rather than inventing live URLs or unverified facts.',
   ].join('\n');
 
+  const memoryBlock = input.agentMemoryContext?.trim()
+    ? `\n\nPinned Workspace Agent Memory & Guidelines (follow strictly):\n${input.agentMemoryContext.trim().slice(0, 3200)}`
+    : '';
+
   const systemInstruction = [
     `You are ${input.agentName}, acting as a ${input.agentRole} inside TASKVERSE AI.`,
     input.agentInstructions,
     `Capabilities: ${input.agentCapabilities.join(', ')}.`,
     'Never claim to have sent emails, published posts, spent money, or modified external accounts. Only produce structured work output for human review.',
+    memoryBlock,
   ].join('\n');
 
   const op =
@@ -1542,3 +1549,208 @@ export async function executeAgentTask(input: TaskExecutionInput): Promise<TaskE
     warnings: [],
   };
 }
+
+// ---------------------------------------------------------------------------
+// Deterministic Agent Output Validation & Quality Gate
+// ---------------------------------------------------------------------------
+export interface OutputValidationCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface OutputValidationResult {
+  valid: boolean;
+  score: number;
+  status: 'Passed' | 'Needs Review' | 'Failed';
+  checks: OutputValidationCheck[];
+  warnings: string[];
+  summary: string;
+  isSimulated: boolean;
+  checkedAt: string;
+}
+
+const VALIDATION_STOPWORDS = new Set([
+  'about', 'after', 'again', 'also', 'always', 'and', 'another', 'because', 'before',
+  'being', 'below', 'between', 'both', 'build', 'could', 'create', 'draft', 'each',
+  'from', 'have', 'into', 'just', 'like', 'make', 'more', 'most', 'need', 'next',
+  'only', 'other', 'over', 'prepare', 'should', 'some', 'such', 'task', 'than',
+  'that', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through',
+  'under', 'using', 'very', 'want', 'what', 'when', 'where', 'which', 'while', 'with',
+  'work', 'would', 'your',
+]);
+
+const FORBIDDEN_EXTERNAL_CLAIMS: { pattern: RegExp; label: string }[] = [
+  { pattern: /\b(i\s+have\s+sent|email\s+(has\s+been|was)\s+sent|successfully\s+emailed)\b/i, label: 'Claims an external email was sent' },
+  { pattern: /\b(i\s+have\s+published|successfully\s+published\s+(to|on)|post\s+is\s+now\s+live)\b/i, label: 'Claims external content was published' },
+  { pattern: /\b(charged\s+the\s+card|payment\s+has\s+been\s+processed|funds\s+have\s+been\s+transferred)\b/i, label: 'Claims a financial transaction occurred' },
+  { pattern: /\b(updated\s+your\s+slack|posted\s+to\s+slack|sent\s+a\s+slack\s+message)\b/i, label: 'Claims a Slack message was sent' },
+];
+
+const PLACEHOLDER_PATTERNS: RegExp[] = [
+  /\bTODO\b/,
+  /\bTBD\b/,
+  /lorem ipsum/i,
+  /\[insert\s+[^\]]+\]/i,
+  /as an ai language model,?\s+i cannot/i,
+];
+
+function extractValidationKeywords(text: string): string[] {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !VALIDATION_STOPWORDS.has(w));
+  return Array.from(new Set(words)).slice(0, 12);
+}
+
+export function validateAgentOutput(input: {
+  objective?: string;
+  taskTitle: string;
+  taskDescription?: string;
+  outputText: string;
+  expectedFormat?: 'markdown' | 'json' | 'bullet_summary';
+  isSimulated?: boolean;
+}): OutputValidationResult {
+  const output = (input.outputText || '').trim();
+  const checks: OutputValidationCheck[] = [];
+  const warnings: string[] = [];
+  const isSimulated = Boolean(input.isSimulated) || output.includes('[SIMULATED OUTPUT');
+
+  // 1. Non-empty & substantive length
+  const hasMinLength = output.length >= 40;
+  checks.push({
+    id: 'length',
+    label: 'Substantive content length',
+    passed: hasMinLength,
+    detail: hasMinLength
+      ? `${output.length} characters returned.`
+      : `Output is too short (${output.length} chars; minimum 40 required).`,
+  });
+  if (hasMinLength && output.length < 120) {
+    warnings.push('Output is brief (< 120 chars); review whether additional detail is required.');
+  }
+
+  // 2. Placeholder / stub detection
+  const matchedPlaceholder = PLACEHOLDER_PATTERNS.find((re) => re.test(output));
+  checks.push({
+    id: 'no_placeholders',
+    label: 'No unresolved placeholders or stubs',
+    passed: !matchedPlaceholder,
+    detail: matchedPlaceholder
+      ? `Detected placeholder/stub pattern matching ${matchedPlaceholder}.`
+      : 'No TODO/TBD/template placeholders detected.',
+  });
+
+  // 3. Forbidden external-action claim guard
+  const externalClaims = FORBIDDEN_EXTERNAL_CLAIMS.filter((c) => c.pattern.test(output)).map((c) => c.label);
+  checks.push({
+    id: 'no_false_external_actions',
+    label: 'Safe external-action boundaries',
+    passed: externalClaims.length === 0,
+    detail:
+      externalClaims.length === 0
+        ? 'Does not falsely claim emails, payments, posts, or Slack calls were executed.'
+        : `Flagged: ${externalClaims.join('; ')}.`,
+  });
+  if (externalClaims.length > 0) {
+    warnings.push('Human review required: output claims an external side effect that is not connected.');
+  }
+
+  // 4. Format compliance check
+  if (input.expectedFormat === 'json') {
+    let jsonValid = false;
+    try {
+      const fenced = output.match(/```(?:json)?\s*([\s\S]*?)```/i);
+      JSON.parse(fenced ? fenced[1].trim() : output);
+      jsonValid = true;
+    } catch {
+      jsonValid = false;
+    }
+    checks.push({
+      id: 'format_json',
+      label: 'Valid JSON output format',
+      passed: jsonValid,
+      detail: jsonValid ? 'Parsed as valid JSON.' : 'Expected valid JSON payload but JSON.parse failed.',
+    });
+  } else if (input.expectedFormat === 'bullet_summary') {
+    const bulletLines = output.split('\n').filter((line) => /^\s*([-*•]|\d+\.)\s+\S/.test(line)).length;
+    const ok = bulletLines >= 2;
+    checks.push({
+      id: 'format_bullets',
+      label: 'Structured bullet/numbered summary',
+      passed: ok,
+      detail: ok ? `Detected ${bulletLines} structured list item(s).` : 'Fewer than 2 structured list items found.',
+    });
+  } else {
+    const lines = output.split('\n').filter((l) => l.trim().length > 0).length;
+    checks.push({
+      id: 'structure',
+      label: 'Readable structured output',
+      passed: lines >= 2 || output.length >= 80,
+      detail: `${lines} non-empty line(s) formatted for review.`,
+    });
+  }
+
+  // 5. Objective / task relevance keyword coverage
+  const keywords = extractValidationKeywords(`${input.objective || ''} ${input.taskTitle} ${input.taskDescription || ''}`);
+  if (keywords.length > 0) {
+    const lower = output.toLowerCase();
+    const matched = keywords.filter((kw) => lower.includes(kw));
+    const ratio = matched.length / keywords.length;
+    const ok = ratio >= 0.25 || matched.length >= 2;
+    checks.push({
+      id: 'relevance',
+      label: 'Objective keyword coverage',
+      passed: ok,
+      detail: `Matched ${matched.length}/${keywords.length} key terms (${Math.round(ratio * 100)}%).`,
+    });
+    if (!ok) {
+      warnings.push('Low overlap with task/objective keywords. Verify the deliverable answers the prompt.');
+    }
+  }
+
+  // 6. Live vs Simulated honesty check
+  checks.push({
+    id: 'honesty_label',
+    label: 'Execution provenance check',
+    passed: true,
+    detail: isSimulated
+      ? 'Output is honestly labeled as Simulated Demo (not produced by a live AI model).'
+      : 'Output originates from a live execution response.',
+  });
+  if (isSimulated) {
+    warnings.push('Simulated Demo output passed structural checks only; switch to Live Gemini for real AI deliverables.');
+  }
+
+  const passedCount = checks.filter((c) => c.passed).length;
+  const rawScore = Math.round((passedCount / checks.length) * 100);
+  const criticalFail = !hasMinLength || externalClaims.length > 0;
+  const score = isSimulated ? Math.min(rawScore, 90) : rawScore;
+  const status: OutputValidationResult['status'] = criticalFail
+    ? 'Failed'
+    : passedCount === checks.length && !isSimulated
+    ? 'Passed'
+    : 'Needs Review';
+
+  const summary = criticalFail
+    ? `Validation failed (${score}/100): resolve flagged issues before approving.`
+    : status === 'Passed'
+    ? `All ${checks.length} quality checks passed (${score}/100). Ready for human approval.`
+    : isSimulated
+    ? `Structural checks scored ${score}/100 (Simulated Demo output — review before treating as final).`
+    : `Needs review (${score}/100): ${checks.length - passedCount} check(s) flagged.`;
+
+  return {
+    valid: !criticalFail && passedCount >= Math.max(1, checks.length - 1),
+    score,
+    status,
+    checks,
+    warnings,
+    summary,
+    isSimulated,
+    checkedAt: new Date().toISOString(),
+  };
+}
+

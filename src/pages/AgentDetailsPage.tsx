@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ArrowLeft, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, Brain, Loader2, Plus, Trash2 } from 'lucide-react';
 import { AIAgent, AgentOutput, AgentStatus, PageRoute, TaskItem } from '../types';
 import {
   EmptyState,
@@ -14,6 +14,8 @@ import {
 
 export function AgentDetailsPage({
   agent,
+  workspaceId,
+  actorName,
   tasks,
   outputs,
   onUpdateAgent,
@@ -22,6 +24,8 @@ export function AgentDetailsPage({
   onNavigate,
 }: {
   agent: AIAgent | undefined;
+  workspaceId: string;
+  actorName?: string;
   tasks: TaskItem[];
   outputs: AgentOutput[];
   onUpdateAgent: (id: string, patch: Partial<AIAgent>) => void;
@@ -40,6 +44,92 @@ export function AgentDetailsPage({
     agent?.requiresApprovalForExternal ?? true
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const [memoryEntries, setMemoryEntries] = useState<
+    { id: string; category: 'fact' | 'brand' | 'rule' | 'preference'; content: string; createdBy: string; createdAt: string }[]
+  >([]);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memorySaving, setMemorySaving] = useState(false);
+  const [memoryCategory, setMemoryCategory] = useState<'fact' | 'brand' | 'rule' | 'preference'>('rule');
+  const [memoryInput, setMemoryInput] = useState('');
+  const [memoryError, setMemoryError] = useState('');
+
+  const agentId = agent?.id;
+  const loadMemory = useCallback(async () => {
+    if (!agentId) return;
+    setMemoryLoading(true);
+    setMemoryError('');
+    try {
+      const res = await fetch(
+        `/api/agents/${encodeURIComponent(agentId)}/memory?workspaceId=${encodeURIComponent(workspaceId)}`
+      );
+      if (!res.ok) throw new Error('Failed to load memory.');
+      const data = await res.json();
+      setMemoryEntries(Array.isArray(data.entries) ? data.entries : []);
+    } catch {
+      setMemoryError('Could not load agent memory from server.');
+    } finally {
+      setMemoryLoading(false);
+    }
+  }, [agentId, workspaceId]);
+
+  useEffect(() => {
+    void loadMemory();
+  }, [loadMemory]);
+
+  const handleAddMemory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!agentId) return;
+    const trimmed = memoryInput.trim();
+    if (trimmed.length < 3) {
+      setMemoryError('Enter at least 3 characters.');
+      return;
+    }
+    setMemorySaving(true);
+    setMemoryError('');
+    try {
+      const res = await fetch(`/api/agents/${encodeURIComponent(agentId)}/memory`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId,
+          category: memoryCategory,
+          content: trimmed,
+          createdBy: actorName || 'Workspace Member',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMemoryError(data?.error || 'Could not save memory note.');
+        return;
+      }
+      setMemoryEntries(Array.isArray(data.entries) ? data.entries : []);
+      setMemoryInput('');
+    } catch {
+      setMemoryError('Server unreachable while saving memory.');
+    } finally {
+      setMemorySaving(false);
+    }
+  };
+
+  const handleDeleteMemory = async (memoryId: string) => {
+    if (!agentId) return;
+    setMemoryError('');
+    try {
+      const res = await fetch(
+        `/api/agents/${encodeURIComponent(agentId)}/memory/${encodeURIComponent(memoryId)}?workspaceId=${encodeURIComponent(workspaceId)}`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setMemoryError(data?.error || 'Could not delete memory entry.');
+        return;
+      }
+      setMemoryEntries(Array.isArray(data.entries) ? data.entries : []);
+    } catch {
+      setMemoryError('Server unreachable while removing memory.');
+    }
+  };
 
   if (!agent) {
     return (
@@ -183,6 +273,90 @@ export function AgentDetailsPage({
               </ul>
             </section>
           </div>
+
+          <section className={`${cardClass()} p-6 space-y-4`}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
+                  <Brain className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+                  Agent Memory & Context ({memoryEntries.length}/30)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Pinned workspace facts, brand voice, and rules automatically injected into this agent&apos;s live task & workflow runs.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddMemory} className="space-y-2.5">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <select
+                  value={memoryCategory}
+                  onChange={(e) => setMemoryCategory(e.target.value as 'fact' | 'brand' | 'rule' | 'preference')}
+                  className={`${inputClass()} sm:w-36 shrink-0`}
+                  aria-label="Memory category"
+                >
+                  <option value="rule">Rule</option>
+                  <option value="brand">Brand</option>
+                  <option value="fact">Fact</option>
+                  <option value="preference">Preference</option>
+                </select>
+                <input
+                  type="text"
+                  maxLength={600}
+                  value={memoryInput}
+                  onChange={(e) => setMemoryInput(e.target.value)}
+                  placeholder="e.g. Always cite internal SLA deadlines and keep tone concise."
+                  className={`${inputClass()} flex-1`}
+                />
+                <button
+                  type="submit"
+                  disabled={memorySaving || memoryInput.trim().length < 3}
+                  className={`${primaryButtonClass()} shrink-0`}
+                >
+                  {memorySaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                  Pin
+                </button>
+              </div>
+              {memoryError && (
+                <p className="text-xs text-rose-600 dark:text-rose-400">{memoryError}</p>
+              )}
+            </form>
+
+            {memoryLoading ? (
+              <div className="text-xs text-slate-500 dark:text-slate-400 py-2">Loading memory…</div>
+            ) : memoryEntries.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-200 dark:border-[#23314F] px-4 py-4 text-xs text-slate-500 dark:text-slate-400">
+                No memory notes pinned yet. Add rules or brand facts so this agent stays consistent across runs.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-[#1E2942] rounded-lg border border-slate-200 dark:border-[#1E2942] overflow-hidden">
+                {memoryEntries.map((entry) => (
+                  <div key={entry.id} className="px-4 py-3 flex items-start justify-between gap-3 bg-slate-50/60 dark:bg-[#090E1C]">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold uppercase text-violet-700 dark:text-violet-400">
+                          {entry.category}
+                        </span>
+                        <span>· {entry.createdBy}</span>
+                        <span>· {formatShortDate(entry.createdAt)}</span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
+                        {entry.content}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteMemory(entry.id)}
+                      aria-label="Delete memory note"
+                      className="text-slate-400 hover:text-rose-600 shrink-0 cursor-pointer pt-0.5"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
 
           <section className={`${cardClass()} overflow-hidden`}>
             <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1E2942] flex items-center justify-between">

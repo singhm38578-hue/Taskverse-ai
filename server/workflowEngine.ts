@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { executeAgentTask, getProviderStatus } from './aiEngine.ts';
+import { executeAgentTask, executeGeminiInteraction, getProviderStatus } from './aiEngine.ts';
+import { formatAgentMemoryContext } from './agentMemoryStore.ts';
 
 export type EngineNodeType =
   | 'trigger'
@@ -136,6 +137,7 @@ export interface WorkflowRecord {
   maxRetries: number;
   timeoutSeconds: number;
   executionMode: 'live' | 'demo_simulated';
+  executionStrategy?: 'sequential' | 'parallel';
   nodes: WorkflowNodeRecord[];
   edges: WorkflowEdgeRecord[];
   ownerName: string;
@@ -167,7 +169,7 @@ export interface ExecutionStepRecord {
   nodeLabel: string;
   nodeType: EngineNodeType;
   orderIndex: number;
-  status: 'Pending' | 'Running' | 'Completed' | 'Waiting Approval' | 'Skipped' | 'Failed' | 'Blocked' | 'Cancelled';
+  status: 'Pending' | 'Running' | 'Paused' | 'Completed' | 'Waiting Approval' | 'Skipped' | 'Failed' | 'Blocked' | 'Cancelled';
   costClass: 'internal_free' | 'live_ai_metered' | 'demo_simulated';
   inputSnapshot?: string;
   outputSnapshot?: string;
@@ -194,8 +196,10 @@ export interface WorkflowExecutionRecord {
   triggerPayload?: Record<string, unknown>;
   idempotencyKey: string;
   executionMode: 'live' | 'demo_simulated';
-  status: 'Running' | 'Completed' | 'Waiting Approval' | 'Failed' | 'Blocked' | 'Rejected' | 'Cancelled';
+  executionStrategy?: 'sequential' | 'parallel';
+  status: 'Running' | 'Paused' | 'Completed' | 'Waiting Approval' | 'Failed' | 'Blocked' | 'Rejected' | 'Cancelled';
   currentNodeId?: string;
+  pausedAtNodeIndex?: number;
   failedNodeId?: string;
   errorMessage?: string;
   retryCount: number;
@@ -816,6 +820,7 @@ export function saveWorkflowRecord(input: {
   maxRetries?: number;
   timeoutSeconds?: number;
   executionMode?: 'live' | 'demo_simulated';
+  executionStrategy?: 'sequential' | 'parallel';
   nodes: WorkflowNodeRecord[];
   edges: WorkflowEdgeRecord[];
   actorName: string;
@@ -861,6 +866,7 @@ export function saveWorkflowRecord(input: {
     maxRetries: Math.max(0, Math.min(3, Number(input.maxRetries ?? existing?.maxRetries ?? 2))),
     timeoutSeconds: Math.max(5, Math.min(35, Number(input.timeoutSeconds ?? existing?.timeoutSeconds ?? 30))),
     executionMode: input.executionMode || existing?.executionMode || 'demo_simulated',
+    executionStrategy: input.executionStrategy === 'parallel' ? 'parallel' : input.executionStrategy === 'sequential' ? 'sequential' : (existing?.executionStrategy || 'sequential'),
     nodes: normalizedNodes,
     edges: normalizedEdges,
     ownerName: existing?.ownerName || input.actorName,
@@ -946,6 +952,7 @@ export function duplicateWorkflowRecord(workflowId: string, workspaceId: string,
     maxRetries: src.maxRetries,
     timeoutSeconds: src.timeoutSeconds,
     executionMode: src.executionMode,
+    executionStrategy: src.executionStrategy || 'sequential',
     nodes,
     edges,
     actorName,
@@ -1187,6 +1194,370 @@ async function runSequentialSteps(params: {
     }
   }
 
+function computeTopologicalWaves(
+  orderedNodes: WorkflowNodeRecord[],
+  edges: WorkflowEdgeRecord[]
+): WorkflowNodeRecord[][] {
+  const indexById = new Map(orderedNodes.map((n, i) => [n.id, i]));
+  const depth = new Map<string, number>();
+  for (const n of orderedNodes) depth.set(n.id, 0);
+
+  for (const n of orderedNodes) {
+    const incoming = edges.filter((e) => e.to === n.id && indexById.has(e.from));
+    let maxParentDepth = -1;
+    for (const e of incoming) {
+      const pd = depth.get(e.from) ?? 0;
+      if (pd > maxParentDepth) maxParentDepth = pd;
+    }
+    depth.set(n.id, maxParentDepth + 1);
+  }
+
+  const waves = new Map<number, WorkflowNodeRecord[]>();
+  for (const n of orderedNodes) {
+    const d = depth.get(n.id) ?? 0;
+    const list = waves.get(d) || [];
+    list.push(n);
+    waves.set(d, list);
+  }
+  return Array.from(waves.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, list]) => list);
+}
+
+  const runParallelWaves = workflow.executionStrategy === 'parallel' && startIndex === 0;
+  if (runParallelWaves) {
+    const waves = computeTopologicalWaves(orderedNodes, workflow.edges || []);
+    let orderCursor = 0;
+
+    for (const wave of waves) {
+      // Honor pause or cancellation cleanly between parallel waves
+      if (execution.status === 'Cancelled' || execution.status === 'Paused') {
+        if (execution.status === 'Paused') {
+          execution.pausedAtNodeIndex = orderCursor;
+          execution.currentNodeId = wave[0]?.id;
+          execution.durationMs += Date.now() - execStarted;
+        }
+        persistStore();
+        return {
+          execution,
+          steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+        };
+      }
+
+      const waveOutputChunks: string[] = [];
+      let waveStoppedForApprovalOrFailure = false;
+
+      const waveResults = await Promise.all(
+        wave.map(async (node) => {
+          const myOrder = ++orderCursor;
+          const stepStart = Date.now();
+          let step = store.workflow_execution_steps.find(
+            (s) => s.executionId === execution.id && s.nodeId === node.id
+          );
+          if (!step) {
+            step = {
+              id: makeId('wxs'),
+              executionId: execution.id,
+              workflowId: workflow.id,
+              workspaceId: workflow.workspaceId,
+              nodeId: node.id,
+              nodeLabel: node.label,
+              nodeType: node.type,
+              orderIndex: myOrder,
+              status: 'Pending',
+              costClass:
+                node.type === 'agent'
+                  ? mode === 'live'
+                    ? 'live_ai_metered'
+                    : 'demo_simulated'
+                  : 'internal_free',
+              attempts: 0,
+              durationMs: 0,
+            };
+            store.workflow_execution_steps.push(step);
+          }
+
+          if (skippedNodeIds.has(node.id) && node.type !== 'end') {
+            step.status = 'Skipped';
+            step.outputSnapshot = 'Skipped because an upstream Condition branch was not selected.';
+            step.completedAt = new Date().toISOString();
+            return { node, step, failed: false, pausedApproval: false, blocked: false, output: '' };
+          }
+
+          step.status = 'Running';
+          step.attempts += 1;
+          step.startedAt = new Date().toISOString();
+          step.inputSnapshot = JSON.stringify({
+            payload,
+            previousOutputPreview: lastOutputText.slice(0, 240),
+            waveSize: wave.length,
+          });
+
+          try {
+            if (node.type === 'trigger' || node.type === 'schedule') {
+              const out = `Triggered via "${execution.triggerEvent}" (parallel mode). Payload keys: ${Object.keys(payload).join(', ') || 'none'}.`;
+              step.status = 'Completed';
+              step.outputSnapshot = out;
+              step.durationMs = Date.now() - stepStart;
+              step.completedAt = new Date().toISOString();
+              return { node, step, failed: false, pausedApproval: false, blocked: false, output: out };
+            }
+            if (node.type === 'condition') {
+              const rules = Array.isArray(node.conditions) ? node.conditions : [];
+              const combinator = node.conditionCombinator === 'OR' ? 'OR' : 'AND';
+              const evalRes = evaluateConditionGroup(rules, combinator, payload);
+              step.status = 'Completed';
+              step.outputSnapshot = `${combinator} result: ${evalRes.passed ? 'TRUE' : 'FALSE'}\n${evalRes.details.join('\n')}`;
+              const edgesFromCond = outgoingEdges.get(node.id) || [];
+              const hasFalseBranch = edgesFromCond.some((e) => e.branch === 'false');
+              if (evalRes.passed && hasFalseBranch) {
+                const taken = new Set<string>();
+                for (const e of edgesFromCond) {
+                  if (e.branch !== 'false') for (const id of collectReachable(e.to, outgoingEdges)) taken.add(id);
+                }
+                for (const e of edgesFromCond) {
+                  if (e.branch === 'false') {
+                    for (const id of collectReachable(e.to, outgoingEdges)) {
+                      if (!taken.has(id)) skippedNodeIds.add(id);
+                    }
+                  }
+                }
+              } else if (!evalRes.passed) {
+                anyConditionFalse = true;
+                if (hasFalseBranch) {
+                  const taken = new Set<string>();
+                  for (const e of edgesFromCond) {
+                    if (e.branch === 'false') for (const id of collectReachable(e.to, outgoingEdges)) taken.add(id);
+                  }
+                  for (const e of edgesFromCond) {
+                    if (e.branch !== 'false') {
+                      for (const id of collectReachable(e.to, outgoingEdges)) {
+                        if (!taken.has(id)) skippedNodeIds.add(id);
+                      }
+                    }
+                  }
+                }
+              }
+              step.durationMs = Date.now() - stepStart;
+              step.completedAt = new Date().toISOString();
+              return { node, step, failed: false, pausedApproval: false, blocked: false, output: step.outputSnapshot };
+            }
+            if (node.type === 'delay') {
+              const secs = Math.max(0, Math.min(2, Number(node.delaySeconds) || 0));
+              if (secs > 0) await new Promise((r) => setTimeout(r, secs * 1000));
+              step.status = 'Completed';
+              step.outputSnapshot = `Completed safe inline delay (${node.delaySeconds || 0}s configured; capped at 2s).`;
+              step.durationMs = Date.now() - stepStart;
+              step.completedAt = new Date().toISOString();
+              return { node, step, failed: false, pausedApproval: false, blocked: false, output: step.outputSnapshot };
+            }
+            if (node.type === 'agent') {
+              if (mode === 'live' && !getProviderStatus().configured) {
+                step.status = 'Blocked';
+                step.errorMessage = 'GEMINI_API_KEY is not configured. Live AI Agent node blocked honestly.';
+                step.durationMs = Date.now() - stepStart;
+                step.completedAt = new Date().toISOString();
+                return { node, step, failed: false, pausedApproval: false, blocked: true, output: '' };
+              }
+              const matchedAgent =
+                availableAgents.find((a) => a.id === node.agentId) ||
+                availableAgents.find((a) => a.role === node.agentRole) ||
+                availableAgents[0];
+              const instructions = interpolateTemplate(
+                node.taskInstructions || node.description || 'Provide a concise structured deliverable.',
+                payload,
+                lastOutputText
+              );
+              const aiRes = await runWithTimeout(
+                executeAgentTask({
+                  taskId: `${execution.id}-${node.id}`,
+                  requestId: `${execution.id}-${node.id}`,
+                  workspaceId: execution.workspaceId,
+                  userId: userId || execution.actorName || 'workflow-engine',
+                  operation: 'workflow_agent',
+                  taskTitle: `${workflow.name}: ${node.label}`,
+                  taskDescription: instructions,
+                  agentName: matchedAgent?.name || node.agentName || 'Workflow AI Agent',
+                  agentRole: matchedAgent?.role || node.agentRole || 'Specialist Agent',
+                  agentInstructions: matchedAgent?.instructions || 'Provide accurate, structured outputs for human review.',
+                  agentCapabilities: matchedAgent?.capabilities || ['Structured analysis'],
+                  agentMemoryContext: matchedAgent?.id
+                    ? formatAgentMemoryContext(execution.workspaceId, matchedAgent.id)
+                    : undefined,
+                  dependencyOutputs: lastOutputText
+                    ? [{ taskTitle: 'Previous workflow wave', agentName: 'Workflow Engine', output: lastOutputText }]
+                    : [],
+                  mode,
+                }),
+                Math.max(5, Math.min(90, Number(node.timeoutSeconds || workflow.timeoutSeconds || 55))) * 1000,
+                node.label
+              );
+              step.status = 'Completed';
+              step.costClass = aiRes.isSimulated ? 'demo_simulated' : 'live_ai_metered';
+              step.outputSnapshot = aiRes.outputText;
+              step.durationMs = Date.now() - stepStart;
+              step.completedAt = new Date().toISOString();
+              return { node, step, failed: false, pausedApproval: false, blocked: false, output: aiRes.outputText };
+            }
+            if (node.type === 'approval') {
+              const deadlineHours = Math.max(1, Math.min(168, Number(node.approvalDeadlineHours) || 24));
+              const approval: WorkflowApprovalRecord = {
+                id: makeId('wap'),
+                workspaceId: workflow.workspaceId,
+                workflowId: workflow.id,
+                workflowName: workflow.name,
+                executionId: execution.id,
+                nodeId: node.id,
+                nodeLabel: node.label,
+                reviewerRole: node.reviewerRole || 'Manager',
+                reviewerName: node.reviewerName,
+                status: 'Pending',
+                deadlineAt: new Date(Date.now() + deadlineHours * 3600000).toISOString(),
+                comments: '',
+                history: [
+                  {
+                    actor: 'Workflow Engine',
+                    role: 'System',
+                    decision: 'Requested',
+                    comment: `Paused at "${node.label}" awaiting ${node.reviewerRole || 'Manager'} approval.`,
+                    timestamp: new Date().toISOString(),
+                  },
+                ],
+                requestedAt: new Date().toISOString(),
+              };
+              store.workflow_approvals.unshift(approval);
+              step.status = 'Waiting Approval';
+              step.outputSnapshot = `Approval requested (${approval.id}) for role ${approval.reviewerRole}.`;
+              step.durationMs = Date.now() - stepStart;
+              execution.internalEffects.push({
+                type: 'request_human_approval',
+                label: `Approval requested: ${node.label}`,
+                data: {
+                  title: `Workflow approval needed: ${workflow.name}`,
+                  detail: `Step "${node.label}" awaiting ${approval.reviewerRole} sign-off.`,
+                  targetRoute: 'workflows',
+                  targetId: approval.id,
+                },
+              });
+              return { node, step, failed: false, pausedApproval: true, blocked: false, output: '' };
+            }
+            if (node.type === 'action') {
+              const kind = node.actionKind || 'create_notification';
+              if (EXTERNAL_ACTION_KEYS.has(kind) || node.externalAction) {
+                throw new Error(`External connector "${kind}" is not configured. External actions are blocked honestly.`);
+              }
+              const p = node.actionPayload || {};
+              const title = interpolateTemplate(p.title || node.label, payload, lastOutputText);
+              const body = interpolateTemplate(p.description || p.commentBody || p.messageBody || lastOutputText || node.description, payload, lastOutputText);
+              execution.internalEffects.push({
+                type: kind as InternalActionType,
+                label: `${kind}: ${title}`,
+                data: {
+                  title,
+                  description: body,
+                  body,
+                  assigneeType: p.assigneeType || 'human',
+                  assigneeId: p.assigneeId || '',
+                  assigneeName: p.assigneeName || '',
+                  priority: p.priority || 'Medium',
+                  status: p.status || 'To Do',
+                  projectName: p.projectName || title,
+                  channel: p.channel || 'workspace',
+                },
+              });
+              step.status = 'Completed';
+              step.outputSnapshot = `Executed internal action "${kind}" -> "${title}" (parallel wave).`;
+              step.durationMs = Date.now() - stepStart;
+              step.completedAt = new Date().toISOString();
+              return { node, step, failed: false, pausedApproval: false, blocked: false, output: step.outputSnapshot };
+            }
+            if (node.type === 'notification') {
+              const title = interpolateTemplate(node.notificationTitle || node.label, payload, lastOutputText);
+              const detail = interpolateTemplate(node.notificationBody || lastOutputText || `Notification from ${workflow.name}.`, payload, lastOutputText);
+              execution.internalEffects.push({
+                type: 'create_notification',
+                label: title,
+                data: { title, detail: detail.slice(0, 220), targetRoute: 'workflows' },
+              });
+              step.status = 'Completed';
+              step.outputSnapshot = `Created in-app notification: "${title}".`;
+              step.durationMs = Date.now() - stepStart;
+              step.completedAt = new Date().toISOString();
+              return { node, step, failed: false, pausedApproval: false, blocked: false, output: step.outputSnapshot };
+            }
+            step.status = 'Completed';
+            step.outputSnapshot = anyConditionFalse && skippedNodeIds.size > 0
+              ? 'Completed after parallel conditional wave routing.'
+              : 'Completed all parallel waves successfully.';
+            step.durationMs = Date.now() - stepStart;
+            step.completedAt = new Date().toISOString();
+            return { node, step, failed: false, pausedApproval: false, blocked: false, output: step.outputSnapshot };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Node execution failed.';
+            step.status = 'Failed';
+            step.errorMessage = msg;
+            step.durationMs = Date.now() - stepStart;
+            step.completedAt = new Date().toISOString();
+            return { node, step, failed: true, pausedApproval: false, blocked: false, output: '' };
+          }
+        })
+      );
+
+      for (const r of waveResults) {
+        if (r.output) waveOutputChunks.push(`[${r.node.label}] ${r.output}`);
+        if (r.blocked) {
+          execution.status = 'Blocked';
+          execution.failedNodeId = r.node.id;
+          execution.errorMessage = r.step.errorMessage;
+          execution.durationMs += Date.now() - execStarted;
+          execution.completedAt = new Date().toISOString();
+          waveStoppedForApprovalOrFailure = true;
+          break;
+        }
+        if (r.failed) {
+          execution.status = 'Failed';
+          execution.failedNodeId = r.node.id;
+          execution.errorMessage = r.step.errorMessage;
+          execution.durationMs += Date.now() - execStarted;
+          execution.nextRetryBackoffMs = Math.min(30_000, 1000 * Math.pow(2, execution.retryCount));
+          execution.completedAt = new Date().toISOString();
+          waveStoppedForApprovalOrFailure = true;
+          break;
+        }
+        if (r.pausedApproval) {
+          execution.status = 'Waiting Approval';
+          execution.currentNodeId = r.node.id;
+          execution.durationMs += Date.now() - execStarted;
+          waveStoppedForApprovalOrFailure = true;
+          break;
+        }
+      }
+
+      if (waveOutputChunks.length > 0) {
+        lastOutputText = waveOutputChunks.join('\n\n');
+      }
+
+      if (waveStoppedForApprovalOrFailure) {
+        persistStore();
+        return {
+          execution,
+          steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+        };
+      }
+    }
+
+    execution.status = 'Completed';
+    execution.durationMs += Date.now() - execStarted;
+    execution.completedAt = new Date().toISOString();
+    execution.currentNodeId = undefined;
+    workflow.lastRunAt = execution.completedAt;
+    persistStore();
+    return {
+      execution,
+      steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+    };
+  }
+
   for (let idx = startIndex; idx < orderedNodes.length; idx++) {
     const node = orderedNodes[idx];
     const stepStart = Date.now();
@@ -1212,11 +1583,24 @@ async function runSequentialSteps(params: {
       step = created;
     }
 
-    // Honor in-flight cancellation before advancing to the next node
+    // Honor in-flight cancellation or pause before advancing to the next node
     if (execution.status === 'Cancelled') {
       step.status = 'Cancelled';
       step.outputSnapshot = 'Cancelled before step started.';
       step.completedAt = new Date().toISOString();
+      persistStore();
+      return {
+        execution,
+        steps: store.workflow_execution_steps.filter((s) => s.executionId === execution.id),
+      };
+    }
+
+    if (execution.status === 'Paused') {
+      step.status = 'Paused';
+      step.outputSnapshot = 'Paused before this step started. Click Resume to continue execution.';
+      execution.pausedAtNodeIndex = idx;
+      execution.currentNodeId = node.id;
+      execution.durationMs += Date.now() - execStarted;
       persistStore();
       return {
         execution,
@@ -1345,6 +1729,9 @@ async function runSequentialSteps(params: {
             agentInstructions:
               matchedAgent?.instructions || 'Provide accurate, structured outputs for human review.',
             agentCapabilities: matchedAgent?.capabilities || ['Structured analysis'],
+            agentMemoryContext: matchedAgent?.id
+              ? formatAgentMemoryContext(execution.workspaceId, matchedAgent.id)
+              : undefined,
             dependencyOutputs: lastOutputText
               ? [{ taskTitle: 'Previous workflow step', agentName: 'Workflow Engine', output: lastOutputText }]
               : [],
@@ -1475,6 +1862,9 @@ async function runSequentialSteps(params: {
               agentRole: matchedAgent?.role || 'Content Writer Agent',
               agentInstructions: matchedAgent?.instructions || 'Produce concise, accurate, ready-to-review output.',
               agentCapabilities: matchedAgent?.capabilities || ['Content generation'],
+              agentMemoryContext: matchedAgent?.id
+                ? formatAgentMemoryContext(execution.workspaceId, matchedAgent.id)
+                : undefined,
               dependencyOutputs: lastOutputText
                 ? [{ taskTitle: 'Previous workflow step', agentName: 'Workflow Engine', output: lastOutputText }]
                 : [],
@@ -1638,6 +2028,7 @@ export async function executeWorkflowRun(input: {
     triggerPayload: input.payload || {},
     idempotencyKey: idemKey,
     executionMode: input.mode || wf.executionMode || 'demo_simulated',
+    executionStrategy: wf.executionStrategy || 'sequential',
     status: 'Running',
     retryCount: 0,
     maxRetries: wf.maxRetries ?? 2,
@@ -1756,6 +2147,86 @@ export function cancelWorkflowExecution(executionId: string, workspaceId: string
   });
   persistStore();
   return { ok: true, execution: exec };
+}
+
+export function pauseWorkflowExecution(
+  executionId: string,
+  workspaceId: string
+): { ok: boolean; error?: string; statusCode?: number; execution?: WorkflowExecutionRecord } {
+  const store = ensureLoaded();
+  const exec = store.workflow_executions.find((e) => e.id === executionId && e.workspaceId === workspaceId);
+  if (!exec) return { ok: false, statusCode: 404, error: 'Execution record not found.' };
+  if (exec.status !== 'Running') {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Only Running executions can be paused (current: ${exec.status}).`,
+    };
+  }
+  exec.status = 'Paused';
+  persistStore();
+  return { ok: true, execution: exec };
+}
+
+export async function resumeWorkflowExecution(input: {
+  executionId: string;
+  workspaceId: string;
+  userId?: string;
+  availableAgents: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }[];
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  statusCode?: number;
+  execution?: WorkflowExecutionRecord;
+  steps?: ExecutionStepRecord[];
+}> {
+  const store = ensureLoaded();
+  const exec = store.workflow_executions.find(
+    (e) => e.id === input.executionId && e.workspaceId === input.workspaceId
+  );
+  if (!exec) return { ok: false, statusCode: 404, error: 'Execution record not found.' };
+  if (exec.status !== 'Paused') {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Only Paused executions can be resumed (current: ${exec.status}).`,
+    };
+  }
+  const wf = store.workflows.find((w) => w.id === exec.workflowId && w.workspaceId === input.workspaceId);
+  if (!wf) return { ok: false, statusCode: 404, error: 'Parent workflow no longer exists.' };
+
+  const validation = validateWorkflowGraph(wf);
+  const orderedNodes = validation.orderedNodeIds
+    .map((id) => wf.nodes.find((n) => n.id === id))
+    .filter((n): n is WorkflowNodeRecord => Boolean(n));
+
+  const startIndex = Math.max(
+    0,
+    Math.min(
+      orderedNodes.length,
+      typeof exec.pausedAtNodeIndex === 'number'
+        ? exec.pausedAtNodeIndex
+        : orderedNodes.findIndex((n) => n.id === exec.currentNodeId)
+    )
+  );
+
+  exec.status = 'Running';
+  exec.pausedAtNodeIndex = undefined;
+  exec.errorMessage = undefined;
+  persistStore();
+
+  const res = await runSequentialSteps({
+    workflow: wf,
+    execution: exec,
+    orderedNodes,
+    startIndex,
+    payload: exec.triggerPayload || {},
+    mode: exec.executionMode,
+    userId: input.userId,
+    availableAgents: input.availableAgents,
+  });
+
+  return { ok: true, execution: res.execution, steps: res.steps };
 }
 
 export async function decideWorkflowApproval(input: {
@@ -1931,4 +2402,500 @@ export async function emitWorkspaceWorkflowEvent(input: {
   }
   persistStore();
   return { event: eventRec, executions, effects };
+}
+
+const VALID_TRIGGER_TYPES = new Set<TriggerEventType>([
+  'manual',
+  'scheduled',
+  'task_created',
+  'task_status_changed',
+  'project_created',
+  'agent_task_completed',
+  'human_approval_received',
+  'workspace_event',
+]);
+
+const VALID_NODE_TYPES = new Set<EngineNodeType>([
+  'trigger',
+  'schedule',
+  'action',
+  'agent',
+  'condition',
+  'approval',
+  'delay',
+  'notification',
+  'end',
+]);
+
+function buildDeterministicWorkflowDraft(
+  prompt: string,
+  workspaceId: string,
+  availableAgents: { id: string; name: string; role: string }[]
+): {
+  name: string;
+  description: string;
+  triggerType: TriggerEventType;
+  nodes: WorkflowNodeRecord[];
+  edges: WorkflowEdgeRecord[];
+} {
+  const lower = prompt.toLowerCase();
+  const triggerType: TriggerEventType = lower.includes('schedule') || lower.includes('weekly') || lower.includes('daily')
+    ? 'scheduled'
+    : lower.includes('project')
+    ? 'project_created'
+    : lower.includes('approv')
+    ? 'human_approval_received'
+    : lower.includes('agent') && lower.includes('complet')
+    ? 'agent_task_completed'
+    : lower.includes('task') || lower.includes('support') || lower.includes('ticket') || lower.includes('customer')
+    ? 'task_created'
+    : 'manual';
+
+  const needsCondition = lower.includes('if ') || lower.includes('urgent') || lower.includes('priority') || lower.includes('when ') || lower.includes('filter');
+  const needsApproval = lower.includes('approv') || lower.includes('review') || lower.includes('manager') || lower.includes('sign-off');
+  const needsTask = lower.includes('create task') || lower.includes('assign') || lower.includes('checklist') || lower.includes('follow-up');
+  const needsChat = lower.includes('chat') || lower.includes('post') || lower.includes('channel');
+
+  const agent = availableAgents[0];
+  const nodes: WorkflowNodeRecord[] = [];
+  const edges: WorkflowEdgeRecord[] = [];
+
+  const triggerId = 'n-1';
+  if (triggerType === 'scheduled') {
+    nodes.push({
+      id: triggerId,
+      type: 'schedule',
+      label: lower.includes('weekly') ? 'Weekly Schedule' : 'Daily Schedule',
+      description: 'Calculated schedule (manual-run fallback without always-on cron).',
+      configSummary: lower.includes('weekly') ? 'Weekly · Mon 09:00 UTC' : 'Daily · 09:00 UTC',
+      scheduleFrequency: lower.includes('weekly') ? 'weekly' : 'daily',
+      scheduleTime: '09:00',
+      scheduleDayOfWeek: lower.includes('weekly') ? 1 : undefined,
+      scheduleTimezone: 'UTC',
+    });
+  } else {
+    nodes.push({
+      id: triggerId,
+      type: 'trigger',
+      label: `Trigger: ${triggerType.replace(/_/g, ' ')}`,
+      description: `Starts when "${triggerType}" occurs.`,
+      configSummary: `Trigger: ${triggerType}`,
+      triggerType,
+    });
+  }
+
+  let prevId = triggerId;
+  let seq = 2;
+
+  const endId = 'n-end';
+
+  if (needsCondition) {
+    const condId = `n-${seq++}`;
+    nodes.push({
+      id: condId,
+      type: 'condition',
+      label: 'Priority / Keyword Filter',
+      description: 'Branches workflow based on event priority.',
+      configSummary: 'priority equals High',
+      conditionCombinator: 'OR',
+      conditions: [
+        { id: `c-${Date.now()}-1`, field: 'priority', operator: 'equals', value: 'High' },
+        { id: `c-${Date.now()}-2`, field: 'priority', operator: 'equals', value: 'Urgent' },
+      ],
+    });
+    edges.push({ id: `e-${prevId}-${condId}`, from: prevId, to: condId });
+    prevId = condId;
+  }
+
+  const aiId = `n-${seq++}`;
+  nodes.push({
+    id: aiId,
+    type: 'agent',
+    label: agent ? `${agent.name} Step` : 'AI Drafting & Analysis',
+    description: `Drafts structured output for: ${prompt.slice(0, 120)}`,
+    configSummary: agent ? `${agent.role}` : 'Output: execution_log',
+    agentId: agent?.id,
+    agentName: agent?.name,
+    agentRole: agent?.role || 'Specialist Agent',
+    taskInstructions: `${prompt.slice(0, 320)}\n\nInput context: {{payload.title}}`,
+    outputFormat: lower.includes('json') ? 'json' : 'bullet_summary',
+    outputDestination: 'execution_log',
+    timeoutSeconds: 30,
+  });
+  edges.push({
+    id: `e-${prevId}-${aiId}`,
+    from: prevId,
+    to: aiId,
+    branch: needsCondition ? 'true' : undefined,
+    label: needsCondition ? 'True' : undefined,
+  });
+  const condNodeId = needsCondition ? prevId : null;
+  prevId = aiId;
+
+  if (needsApproval) {
+    const apId = `n-${seq++}`;
+    nodes.push({
+      id: apId,
+      type: 'approval',
+      label: 'Human Review Gate',
+      description: 'Pauses workflow until a workspace reviewer approves or rejects.',
+      configSummary: 'Reviewer: Manager · 24h',
+      requiresApproval: true,
+      reviewerRole: 'Manager',
+      approvalDeadlineHours: 24,
+    });
+    edges.push({ id: `e-${prevId}-${apId}`, from: prevId, to: apId });
+    prevId = apId;
+  }
+
+  if (needsTask) {
+    const actId = `n-${seq++}`;
+    nodes.push({
+      id: actId,
+      type: 'action',
+      label: 'Create Follow-up Task',
+      description: 'Creates a real internal workspace task.',
+      configSummary: 'Internal: create_task',
+      actionKind: 'create_task',
+      actionPayload: {
+        title: `Follow-up: {{payload.title}}`,
+        description: '{{lastOutput}}',
+        priority: 'High',
+        assigneeType: 'human',
+      },
+    });
+    edges.push({ id: `e-${prevId}-${actId}`, from: prevId, to: actId });
+    prevId = actId;
+  } else if (needsChat) {
+    const chatId = `n-${seq++}`;
+    nodes.push({
+      id: chatId,
+      type: 'action',
+      label: 'Post Team Update',
+      description: 'Sends summary message to Team Chat.',
+      configSummary: 'Internal: send_internal_message',
+      actionKind: 'send_internal_message',
+      actionPayload: {
+        title: 'Workflow update',
+        description: '{{lastOutput}}',
+        channel: 'workspace',
+      },
+    });
+    edges.push({ id: `e-${prevId}-${chatId}`, from: prevId, to: chatId });
+    prevId = chatId;
+  }
+
+  const notifId = `n-${seq++}`;
+  nodes.push({
+    id: notifId,
+    type: 'notification',
+    label: 'Notify Workspace',
+    description: 'Creates an in-app notification with run status.',
+    configSummary: 'In-app notification',
+    notificationTitle: 'Automation step completed',
+    notificationBody: '{{payload.title}} processed.',
+  });
+  edges.push({ id: `e-${prevId}-${notifId}`, from: prevId, to: notifId });
+  edges.push({ id: `e-${notifId}-${endId}`, from: notifId, to: endId });
+
+  if (condNodeId) {
+    const falseNotifId = `n-${seq++}`;
+    nodes.push({
+      id: falseNotifId,
+      type: 'notification',
+      label: 'Log Standard Priority Event',
+      description: 'Runs on the FALSE branch when condition does not match.',
+      configSummary: 'In-app notification (false branch)',
+      notificationTitle: 'Routine event recorded',
+      notificationBody: 'Event did not require escalation: {{payload.title}}',
+    });
+    edges.push({
+      id: `e-${condNodeId}-${falseNotifId}`,
+      from: condNodeId,
+      to: falseNotifId,
+      branch: 'false',
+      label: 'False',
+    });
+    edges.push({ id: `e-${falseNotifId}-${endId}`, from: falseNotifId, to: endId });
+  }
+
+  nodes.push({
+    id: endId,
+    type: 'end',
+    label: 'Complete',
+    description: 'Ends execution and saves audit log.',
+    configSummary: 'Logged',
+  });
+
+  const cleanTitle = prompt
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 56);
+
+  return {
+    name: cleanTitle.length >= 4 ? `${cleanTitle} Workflow` : `Generated Workflow (${workspaceId})`,
+    description: `Draft blueprint generated in Simulated Demo Mode from prompt: "${prompt.trim().slice(0, 140)}"`,
+    triggerType,
+    nodes,
+    edges,
+  };
+}
+
+export async function generateWorkflowFromPrompt(input: {
+  workspaceId: string;
+  userId?: string;
+  prompt: string;
+  mode: 'live' | 'demo_simulated';
+  availableAgents: { id: string; name: string; role: string }[];
+}): Promise<{
+  draft: {
+    id: string;
+    workspaceId: string;
+    name: string;
+    description: string;
+    status: 'Draft';
+    triggerType: TriggerEventType;
+    maxRetries: number;
+    timeoutSeconds: number;
+    executionMode: 'live' | 'demo_simulated';
+    nodes: WorkflowNodeRecord[];
+    edges: WorkflowEdgeRecord[];
+    updatedAt: string;
+  };
+  validation: ReturnType<typeof validateWorkflowGraph>;
+  isSimulated: boolean;
+  provider: 'gemini' | 'demo_simulated';
+  model: string;
+}> {
+  const prompt = input.prompt.trim().slice(0, 1200);
+  if (prompt.length < 6) {
+    throw new Error('Describe the automation you want to build (at least 6 characters).');
+  }
+
+  if (input.mode === 'demo_simulated') {
+    const built = buildDeterministicWorkflowDraft(prompt, input.workspaceId, input.availableAgents);
+    const validation = validateWorkflowGraph(built);
+    return {
+      draft: {
+        id: `new-gen-${Date.now()}`,
+        workspaceId: input.workspaceId,
+        name: built.name,
+        description: built.description,
+        status: 'Draft',
+        triggerType: built.triggerType,
+        maxRetries: 2,
+        timeoutSeconds: 30,
+        executionMode: 'demo_simulated',
+        nodes: built.nodes,
+        edges: built.edges,
+        updatedAt: new Date().toISOString(),
+      },
+      validation,
+      isSimulated: true,
+      provider: 'demo_simulated',
+      model: 'deterministic-blueprint-v1',
+    };
+  }
+
+  const status = getProviderStatus(input.userId);
+  if (!status.configured) {
+    const err = new Error('Live Gemini AI is not configured on this server. Add GEMINI_API_KEY or switch to Simulated Demo Mode for a rule-based draft.') as Error & { status?: number };
+    err.status = 503;
+    throw err;
+  }
+
+  const agentList = input.availableAgents
+    .slice(0, 10)
+    .map((a) => `- id: "${a.id}", name: "${a.name}", role: "${a.role}"`)
+    .join('\n') || '- none';
+
+  const schema: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+      name: { type: 'string' },
+      description: { type: 'string' },
+      triggerType: { type: 'string' },
+      nodes: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            type: { type: 'string' },
+            label: { type: 'string' },
+            description: { type: 'string' },
+            triggerType: { type: 'string' },
+            actionKind: { type: 'string' },
+            agentId: { type: 'string' },
+            agentRole: { type: 'string' },
+            taskInstructions: { type: 'string' },
+            notificationTitle: { type: 'string' },
+            notificationBody: { type: 'string' },
+            reviewerRole: { type: 'string' },
+          },
+          required: ['id', 'type', 'label', 'description'],
+        },
+      },
+      edges: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            from: { type: 'string' },
+            to: { type: 'string' },
+            branch: { type: 'string' },
+            label: { type: 'string' },
+          },
+          required: ['from', 'to'],
+        },
+      },
+    },
+    required: ['name', 'description', 'triggerType', 'nodes', 'edges'],
+  };
+
+  const response = await executeGeminiInteraction({
+    userId: input.userId || 'workflow-builder',
+    workspaceId: input.workspaceId,
+    agentName: 'Automation Architect',
+    operation: 'workflow_generation',
+    responseFormat: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema,
+    },
+    systemInstruction:
+      'You are the TASKVERSE AI Workflow Architect. Return strictly valid JSON matching the schema. Allowed node types: trigger, schedule, condition, agent, approval, action, notification, delay, end. Allowed triggerType: manual, scheduled, task_created, task_status_changed, project_created, agent_task_completed, human_approval_received, workspace_event. Allowed internal actionKind: create_task, update_task, assign_task, assign_ai_agent, add_task_comment, create_project, update_project, generate_ai_content, request_human_approval, create_notification, send_internal_message. NEVER use external_email/external_slack/external_webhook/external_payment unless explicitly asked. Always start with a trigger or schedule node and end with an end node. No cycles. For condition nodes, emit edges with branch "true" and optionally "false".',
+    input: `Design a safe, practical automation workflow for this request:\n"${prompt}"\n\nAvailable workspace AI agents:\n${agentList}`,
+    label: 'Prompt-to-workflow generation',
+  });
+
+  let parsed: {
+    name?: string;
+    description?: string;
+    triggerType?: string;
+    nodes?: Array<Record<string, unknown>>;
+    edges?: Array<Record<string, unknown>>;
+  };
+  try {
+    parsed = JSON.parse(response.outputText);
+  } catch {
+    throw new Error('AI returned malformed workflow JSON. Try refining your prompt or switching to Simulated Demo draft.');
+  }
+
+  const rawTrigger = String(parsed.triggerType || 'manual') as TriggerEventType;
+  const triggerType: TriggerEventType = VALID_TRIGGER_TYPES.has(rawTrigger) ? rawTrigger : 'manual';
+
+  const nodes: WorkflowNodeRecord[] = (Array.isArray(parsed.nodes) ? parsed.nodes : [])
+    .slice(0, 14)
+    .map((n, idx) => {
+      const rawType = String(n.type || 'notification') as EngineNodeType;
+      const type: EngineNodeType = VALID_NODE_TYPES.has(rawType) ? rawType : 'notification';
+      const nodeId = String(n.id || `n-${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || `n-${idx + 1}`;
+      const actKind = typeof n.actionKind === 'string' ? n.actionKind : undefined;
+      const isExternal = Boolean(actKind && actKind.startsWith('external_'));
+      const matchedAgent =
+        typeof n.agentId === 'string'
+          ? input.availableAgents.find((a) => a.id === n.agentId)
+          : input.availableAgents[0];
+
+      return {
+        id: nodeId,
+        type,
+        label: String(n.label || `${type} step`).slice(0, 100),
+        description: String(n.description || '').slice(0, 260),
+        configSummary:
+          type === 'trigger'
+            ? `Trigger: ${VALID_TRIGGER_TYPES.has(String(n.triggerType) as TriggerEventType) ? n.triggerType : triggerType}`
+            : type === 'action' && actKind
+            ? `${isExternal ? 'External (locked)' : 'Internal'}: ${actKind}`
+            : type === 'agent'
+            ? matchedAgent?.role || String(n.agentRole || 'AI Agent')
+            : type === 'approval'
+            ? `Reviewer: ${String(n.reviewerRole || 'Manager')}`
+            : type === 'schedule'
+            ? 'Schedule (manual fallback)'
+            : type === 'condition'
+            ? 'priority equals High'
+            : type === 'notification'
+            ? 'In-app notification'
+            : 'Logged',
+        triggerType:
+          type === 'trigger'
+            ? VALID_TRIGGER_TYPES.has(String(n.triggerType) as TriggerEventType)
+              ? (String(n.triggerType) as TriggerEventType)
+              : triggerType
+            : undefined,
+        scheduleFrequency: type === 'schedule' ? 'daily' : undefined,
+        scheduleTime: type === 'schedule' ? '09:00' : undefined,
+        scheduleTimezone: type === 'schedule' ? 'UTC' : undefined,
+        actionKind: type === 'action' && actKind ? (actKind as InternalActionType | ExternalActionType) : undefined,
+        externalAction: isExternal,
+        agentId: type === 'agent' ? matchedAgent?.id : undefined,
+        agentName: type === 'agent' ? matchedAgent?.name : undefined,
+        agentRole: type === 'agent' ? matchedAgent?.role || String(n.agentRole || 'Specialist Agent') : undefined,
+        taskInstructions: type === 'agent' ? String(n.taskInstructions || prompt).slice(0, 800) : undefined,
+        outputFormat: type === 'agent' ? 'bullet_summary' : undefined,
+        outputDestination: type === 'agent' ? 'execution_log' : undefined,
+        timeoutSeconds: type === 'agent' ? 35 : undefined,
+        conditionCombinator: type === 'condition' ? 'AND' : undefined,
+        conditions:
+          type === 'condition'
+            ? [{ id: `c-${Date.now()}-${idx}`, field: 'priority', operator: 'equals', value: 'High' }]
+            : undefined,
+        requiresApproval: type === 'approval',
+        reviewerRole:
+          type === 'approval' && ['Owner', 'Admin', 'Manager', 'Reviewer'].includes(String(n.reviewerRole))
+            ? (String(n.reviewerRole) as 'Owner' | 'Admin' | 'Manager' | 'Reviewer')
+            : type === 'approval'
+            ? 'Manager'
+            : undefined,
+        approvalDeadlineHours: type === 'approval' ? 24 : undefined,
+        notificationTitle: type === 'notification' ? String(n.notificationTitle || 'Workflow notification').slice(0, 120) : undefined,
+        notificationBody: type === 'notification' ? String(n.notificationBody || '{{payload.title}}').slice(0, 300) : undefined,
+      };
+    });
+
+  const validIds = new Set(nodes.map((n) => n.id));
+  const edges: WorkflowEdgeRecord[] = (Array.isArray(parsed.edges) ? parsed.edges : [])
+    .filter((e) => validIds.has(String(e.from)) && validIds.has(String(e.to)) && e.from !== e.to)
+    .map((e, idx) => {
+      const br = e.branch === 'true' || e.branch === 'false' || e.branch === 'default' ? e.branch : undefined;
+      return {
+        id: `e-gen-${idx + 1}`,
+        from: String(e.from),
+        to: String(e.to),
+        branch: br,
+        label: typeof e.label === 'string' ? e.label.slice(0, 40) : br === 'true' ? 'True' : br === 'false' ? 'False' : undefined,
+      };
+    });
+
+  const built = {
+    name: String(parsed.name || prompt.slice(0, 56)).slice(0, 100),
+    description: String(parsed.description || `AI-generated workflow draft from: "${prompt.slice(0, 120)}"`).slice(0, 320),
+    triggerType,
+    nodes,
+    edges,
+  };
+  const validation = validateWorkflowGraph(built);
+
+  return {
+    draft: {
+      id: `new-gen-${Date.now()}`,
+      workspaceId: input.workspaceId,
+      name: built.name,
+      description: built.description,
+      status: 'Draft',
+      triggerType,
+      maxRetries: 2,
+      timeoutSeconds: 30,
+      executionMode: 'live',
+      nodes,
+      edges,
+      updatedAt: new Date().toISOString(),
+    },
+    validation,
+    isSimulated: false,
+    provider: 'gemini',
+    model: response.model,
+  };
 }

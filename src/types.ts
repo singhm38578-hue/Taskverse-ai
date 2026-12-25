@@ -481,6 +481,7 @@ export interface WorkflowDraft {
   maxRetries?: number;
   timeoutSeconds?: number;
   executionMode?: ExecutionMode;
+  executionStrategy?: 'sequential' | 'parallel';
   ownerName?: string;
   lastRunAt?: string;
   nodes: WorkflowNode[];
@@ -488,6 +489,24 @@ export interface WorkflowDraft {
   updatedAt: string;
   createdAt?: string;
   lastValidationMessage?: string;
+}
+
+export interface OutputValidationCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface OutputValidationReport {
+  valid: boolean;
+  score: number;
+  status: 'Passed' | 'Needs Review' | 'Failed';
+  checks: OutputValidationCheck[];
+  warnings: string[];
+  summary: string;
+  isSimulated: boolean;
+  checkedAt: string;
 }
 
 export interface WorkflowVersionRecord {
@@ -518,7 +537,7 @@ export interface WorkflowExecutionStepRecord {
   nodeLabel: string;
   nodeType: WorkflowNodeType;
   orderIndex: number;
-  status: 'Pending' | 'Running' | 'Completed' | 'Waiting Approval' | 'Skipped' | 'Failed' | 'Blocked' | 'Cancelled';
+  status: 'Pending' | 'Running' | 'Paused' | 'Completed' | 'Waiting Approval' | 'Skipped' | 'Failed' | 'Blocked' | 'Cancelled';
   costClass: 'internal_free' | 'live_ai_metered' | 'demo_simulated';
   inputSnapshot?: string;
   outputSnapshot?: string;
@@ -539,8 +558,10 @@ export interface WorkflowExecutionRecord {
   triggerPayload?: Record<string, unknown>;
   idempotencyKey: string;
   executionMode: ExecutionMode;
-  status: 'Running' | 'Completed' | 'Waiting Approval' | 'Failed' | 'Blocked' | 'Rejected' | 'Cancelled';
+  executionStrategy?: 'sequential' | 'parallel';
+  status: 'Running' | 'Paused' | 'Completed' | 'Waiting Approval' | 'Failed' | 'Blocked' | 'Rejected' | 'Cancelled';
   currentNodeId?: string;
+  pausedAtNodeIndex?: number;
   failedNodeId?: string;
   errorMessage?: string;
   retryCount: number;

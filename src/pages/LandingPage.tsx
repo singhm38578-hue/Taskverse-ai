@@ -1,13 +1,68 @@
-import { ArrowRight, ShieldCheck, Users, GitBranch, Sparkles } from 'lucide-react';
+import {
+  ArrowRight,
+  Briefcase,
+  Code2,
+  GitBranch,
+  Headphones,
+  Megaphone,
+  PenTool,
+  Plus,
+  Search,
+  Share2,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Users,
+  Zap,
+} from 'lucide-react';
 import { PageRoute } from '../types';
+import { AI_TEAM_TEMPLATES, AITeamTemplate } from '../data/aiTeamTemplates';
 import { HERO_IMAGE, COLLAB_IMAGE, FOUNDER_AVATAR } from '../data/seed';
 import { SafeImage, primaryButtonClass } from '../components/ui';
 
+const TEMPLATE_ICONS: Record<AITeamTemplate['iconKey'], React.ComponentType<{ className?: string }>> = {
+  megaphone: Megaphone,
+  trending: TrendingUp,
+  share: Share2,
+  pen: PenTool,
+  search: Search,
+  headphones: Headphones,
+  briefcase: Briefcase,
+  code: Code2,
+  zap: Zap,
+  sparkles: Sparkles,
+};
+
 export function LandingPage({
   onNavigate,
+  onUseTeamTemplate,
+  onStartTeamBuilder,
 }: {
   onNavigate: (route: PageRoute) => void;
+  onUseTeamTemplate?: (templateId: string) => void;
+  onStartTeamBuilder?: () => void;
 }) {
+  const handleStartBuilder = () => {
+    if (onStartTeamBuilder) {
+      onStartTeamBuilder();
+    } else {
+      onNavigate('team-builder');
+    }
+  };
+
+  const handleUseTemplate = (templateId: string) => {
+    if (onUseTeamTemplate) {
+      onUseTeamTemplate(templateId);
+    } else {
+      onNavigate('team-builder');
+    }
+  };
+
+  const scrollToTeams = () => {
+    const el = document.getElementById('ai-team-templates');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 dark:bg-[#070B16] dark:text-slate-100">
       {/* 3-Zone Top Bar Contract */}
@@ -22,6 +77,9 @@ export function LandingPage({
           </button>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+            <a href="#ai-team-templates" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              AI Teams
+            </a>
             <a href="#platform" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
               Platform
             </a>
@@ -37,13 +95,6 @@ export function LandingPage({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('security')}
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Security
-            </button>
-            <button
-              type="button"
               onClick={() => onNavigate('pricing')}
               className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -51,7 +102,7 @@ export function LandingPage({
             </button>
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('dashboard')}
@@ -63,41 +114,47 @@ export function LandingPage({
         </div>
       </header>
 
-      {/* Hero Split */}
+      {/* Hero Split — Build Your AI Team in Minutes */}
       <section className="max-w-[1280px] mx-auto px-5 sm:px-8 pt-12 pb-10 lg:pt-16 lg:pb-14">
         <div className="grid lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-center py-2">
-            <p className="text-xs font-medium text-violet-700 dark:text-violet-400">
+            <p className="text-xs font-semibold tracking-wide text-violet-700 dark:text-violet-400">
               Global AI Workforce Operating System
             </p>
-            <h1 className="mt-3 text-[clamp(2.25rem,4.2vw,3.65rem)] font-semibold leading-[1.08] tracking-tight text-slate-900 dark:text-slate-100">
-              Build Your Team. Automate Your Work. Grow Together.
+            <h1 className="mt-3 text-[clamp(2.25rem,4.4vw,3.75rem)] font-semibold leading-[1.06] tracking-tight text-slate-900 dark:text-slate-100">
+              Build Your AI Team in Minutes
             </h1>
-            <p className="mt-5 text-base leading-relaxed text-slate-600 dark:text-slate-300 max-w-xl">
-              Design structured digital workforces pairing specialist AI agents with human
-              reviewers. Draft visual automations, enforce approval gates before external
-              actions, and keep credit spend transparent across every workspace.
+            <p className="mt-5 text-base sm:text-lg leading-relaxed text-slate-600 dark:text-slate-300 max-w-xl">
+              Create intelligent AI teams, assign roles, automate tasks, and get work done together.
             </p>
-            <div className="mt-8 flex flex-wrap items-center gap-4">
+            <div className="mt-8 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={() => onNavigate('team-builder')}
-                className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-5 py-3 text-sm font-medium text-white hover:bg-violet-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={handleStartBuilder}
+                className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-5 py-3 text-sm font-semibold text-white hover:bg-violet-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Build My AI Team
-                <ArrowRight className="h-4 w-4" />
+                <Plus className="h-4 w-4" />
+                Build Your AI Team
               </button>
               <button
                 type="button"
+                onClick={scrollToTeams}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-[#2A3856] bg-white dark:bg-[#0F1629] px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-violet-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Explore AI Teams
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-5 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
+              <span>10 Ready-Made Team Templates · Free workspace + optional live Gemini AI</span>
+              <button
+                type="button"
                 onClick={() => onNavigate('auth')}
-                className="text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400 underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+                className="font-medium text-violet-700 dark:text-violet-400 hover:underline underline-offset-4 cursor-pointer"
               >
                 Sign in or create account
               </button>
             </div>
-            <p className="mt-5 text-xs text-slate-500 dark:text-slate-400">
-              Free workspace tier · Local Demo Mode plus optional live Gemini AI &amp; BYOK support
-            </p>
           </div>
 
           <div className="lg:col-span-6">
@@ -122,10 +179,10 @@ export function LandingPage({
         {/* Full-Width 4-Column Foundation Strip */}
         <div className="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-4 pt-8 border-t border-slate-200 dark:border-[#1E2942]">
           {[
-            { label: 'Starter Plan', value: '$0', note: 'Free workspace + local demo mode' },
+            { label: 'Ready-Made AI Teams', value: '10', note: 'One-click templates with specialist roles' },
             { label: 'Workspace Isolation', value: 'Role-Based', note: 'Owner, Admin, Manager & Member' },
-            { label: 'Demo Task Credits', value: '100', note: 'Separated from live Gemini quota' },
-            { label: 'AI Quota Guard', value: 'Queued', note: 'Sequential retries + encrypted BYOK' },
+            { label: 'Starter Plan', value: '$0', note: 'Free workspace + local demo mode' },
+            { label: 'AI Execution Engine', value: 'Real', note: 'Queued Gemini AI + honest dry-runs' },
           ].map((stat) => (
             <div key={stat.label} className="space-y-1">
               <div className="text-xs text-slate-500 dark:text-slate-400">{stat.label}</div>
@@ -135,6 +192,86 @@ export function LandingPage({
               <div className="text-xs text-slate-500 dark:text-slate-400">{stat.note}</div>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Ready-Made AI Team Templates (10 Teams) */}
+      <section
+        id="ai-team-templates"
+        className="max-w-[1280px] mx-auto px-5 sm:px-8 py-16 border-t border-slate-200 dark:border-[#1E2942] scroll-mt-16"
+      >
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold text-violet-700 dark:text-violet-400">
+              Ready-Made AI Team Templates
+            </p>
+            <h2 className="mt-2 text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+              Launch a specialized AI team in seconds
+            </h2>
+            <p className="mt-2.5 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+              Every template comes with an AI Team Manager, pre-scoped specialist roles, clear instructions, and human approval guardrails. Customize any role before launch.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleStartBuilder}
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-violet-700 dark:text-violet-400 hover:underline shrink-0 cursor-pointer"
+          >
+            Build a custom team
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+          {AI_TEAM_TEMPLATES.map((tpl) => {
+            const Icon = TEMPLATE_ICONS[tpl.iconKey] || Sparkles;
+            return (
+              <article
+                key={tpl.id}
+                className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0F1629] p-5 flex flex-col justify-between hover:border-violet-500/70 transition-colors"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="h-9 w-9 rounded-lg bg-violet-600/10 text-violet-700 dark:text-violet-400 flex items-center justify-center shrink-0">
+                      <Icon className="h-4.5 w-4.5" />
+                    </div>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {tpl.roles.length} roles
+                    </span>
+                  </div>
+
+                  <h3 className="mt-4 text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                    {tpl.name}
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                    {tpl.purpose}
+                  </p>
+
+                  <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#1E2942] space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      Included roles
+                    </div>
+                    <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                      {tpl.roles.map((r) => (
+                        <li key={r.id} className="truncate">
+                          • {r.name}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleUseTemplate(tpl.id)}
+                  className={`${primaryButtonClass()} w-full mt-5 text-xs`}
+                >
+                  Use Template
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </article>
+            );
+          })}
         </div>
       </section>
 
@@ -155,19 +292,18 @@ export function LandingPage({
             <div>
               <Sparkles className="h-5 w-5 text-violet-600 dark:text-violet-400" />
               <h3 className="mt-4 text-xl font-semibold text-slate-900 dark:text-slate-100">
-                01. Natural-Language AI Team Builder
+                01. Guided AI Team Builder & Dashboard
               </h3>
               <p className="mt-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300 max-w-xl">
-                Describe the business or department you want to run. The demo planner drafts an AI
-                Manager alongside Research, Marketing, Design, Customer Support, and Business
-                Analyst roles—complete with tool lists, permissions, and task limits for your
-                explicit approval.
+                Name your team, pick a category and goal, customize AI roles, designate a Team
+                Leader, and launch into a live Team Dashboard to assign individual or whole-team
+                tasks with real execution progress.
               </p>
             </div>
             <div className="mt-6">
               <button
                 type="button"
-                onClick={() => onNavigate('team-builder')}
+                onClick={handleStartBuilder}
                 className="inline-flex items-center gap-1.5 text-sm font-medium text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
               >
                 Open AI Team Builder
@@ -183,8 +319,8 @@ export function LandingPage({
                 02. Automation Studio
               </h3>
               <p className="mt-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                Assemble Trigger, AI Agent, Condition, Approval, Action, and End nodes. Validate
-                draft graphs structurally without faking live execution.
+                Assemble Trigger, AI Agent, Condition, Approval, Action, and End nodes with
+                conditional branching and prompt-to-workflow generation.
               </p>
             </div>
             <div className="mt-6">
@@ -280,7 +416,7 @@ export function LandingPage({
                   Built for accountable founders & operators
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Role-based reviews · Explicit spend caps · Local demo persistence active
+                  Role-based reviews · Explicit spend caps · Cloud Firestore & Local Demo sync
                 </div>
               </div>
             </div>
@@ -301,7 +437,7 @@ export function LandingPage({
           </div>
           <div className="flex flex-wrap items-center gap-5 text-xs text-slate-600 dark:text-slate-400">
             <button type="button" onClick={() => onNavigate('dashboard')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Dashboard</button>
-            <button type="button" onClick={() => onNavigate('team-builder')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">AI Team Builder</button>
+            <button type="button" onClick={handleStartBuilder} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">AI Team Builder</button>
             <button type="button" onClick={() => onNavigate('marketplace')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Marketplace</button>
             <button type="button" onClick={() => onNavigate('security')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Security</button>
             <button type="button" onClick={() => onNavigate('pricing')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Pricing</button>

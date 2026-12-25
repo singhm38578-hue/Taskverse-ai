@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { AIAgent, AIMetricsSnapshot, PageRoute, ProviderHealthInfo, UsageRecord, UserAccount, Workspace } from '../types';
+import {
+  AIAgent,
+  AIMetricsSnapshot,
+  ExecutionLog,
+  PageRoute,
+  ProviderHealthInfo,
+  TaskItem,
+  UsageRecord,
+  UserAccount,
+  WorkflowExecutionRecord,
+  Workspace,
+} from '../types';
 import {
   NoticeStrip,
   PageHeader,
@@ -13,6 +24,9 @@ import {
 export function UsageCostPage({
   workspace,
   agents,
+  tasks = [],
+  executionLogs = [],
+  workflowExecutions = [],
   usageRecords,
   providerStatus,
   user,
@@ -21,6 +35,9 @@ export function UsageCostPage({
 }: {
   workspace: Workspace;
   agents: AIAgent[];
+  tasks?: TaskItem[];
+  executionLogs?: ExecutionLog[];
+  workflowExecutions?: WorkflowExecutionRecord[];
   usageRecords: UsageRecord[];
   providerStatus: ProviderHealthInfo | null;
   user?: UserAccount | null;
@@ -87,6 +104,58 @@ export function UsageCostPage({
     metrics?.estimatedInputTokens ?? liveRecords.reduce((s, r) => s + r.estimatedInputTokens, 0);
   const totalOutputTokens =
     metrics?.estimatedOutputTokens ?? liveRecords.reduce((s, r) => s + r.estimatedOutputTokens, 0);
+
+  // Workforce task & automation analytics derived from real workspace state
+  const completedTasks = tasks.filter((t) => t.status === 'Completed' || t.status === 'Approved').length;
+  const failedTasks = tasks.filter((t) => t.status === 'Failed' || t.status === 'Rejected').length;
+  const inReviewTasks = tasks.filter((t) => t.status === 'In Review').length;
+  const pendingTasks = tasks.filter((t) => t.status === 'Pending' || t.status === 'To Do' || t.status === 'Backlog' || t.status === 'Blocked').length;
+  const terminalTasks = completedTasks + failedTasks;
+  const taskSuccessRate = terminalTasks > 0 ? Math.round((completedTasks / terminalTasks) * 100) : null;
+
+  const timedLogs = executionLogs.filter((l) => typeof l.latencyMs === 'number' && l.latencyMs > 0);
+  const avgTaskLatencyMs =
+    timedLogs.length > 0
+      ? Math.round(timedLogs.reduce((sum, l) => sum + (l.latencyMs || 0), 0) / timedLogs.length)
+      : null;
+
+  const wfCompleted = workflowExecutions.filter((e) => e.status === 'Completed').length;
+  const wfFailed = workflowExecutions.filter((e) => e.status === 'Failed' || e.status === 'Blocked').length;
+  const wfPaused = workflowExecutions.filter((e) => e.status === 'Paused').length;
+  const wfWaiting = workflowExecutions.filter((e) => e.status === 'Waiting Approval').length;
+  const wfCancelled = workflowExecutions.filter((e) => e.status === 'Cancelled' || e.status === 'Rejected').length;
+
+  const agentPerf = agents.map((agent) => {
+    const aTasks = tasks.filter((t) => t.assigneeId === agent.id);
+    const done = aTasks.filter((t) => t.status === 'Completed' || t.status === 'Approved' || t.status === 'In Review').length;
+    const failed = aTasks.filter((t) => t.status === 'Failed').length;
+    const aLogs = executionLogs.filter((l) => l.agentId === agent.id && typeof l.latencyMs === 'number' && l.latencyMs > 0);
+    const avgMs = aLogs.length > 0 ? Math.round(aLogs.reduce((s, l) => s + (l.latencyMs || 0), 0) / aLogs.length) : null;
+    return { id: agent.id, name: agent.name, role: agent.role, assigned: aTasks.length, done, failed, avgMs };
+  }).filter((row) => row.assigned > 0 || row.avgMs !== null);
+
+  const errorFeed = [
+    ...tasks
+      .filter((t) => t.status === 'Failed' && t.errorMessage)
+      .map((t) => ({
+        id: `task-${t.id}`,
+        source: `Task: ${t.title}`,
+        actor: t.assigneeName,
+        message: t.errorMessage || 'Task execution failed.',
+        timestamp: t.reassignedAt || t.createdAt,
+        route: 'tasks' as PageRoute,
+      })),
+    ...workflowExecutions
+      .filter((e) => (e.status === 'Failed' || e.status === 'Blocked') && e.errorMessage)
+      .map((e) => ({
+        id: `wf-${e.id}`,
+        source: `Workflow: ${e.workflowName}`,
+        actor: e.executionMode === 'live' ? 'Live Run' : 'Simulated',
+        message: e.errorMessage || 'Workflow step failed.',
+        timestamp: e.completedAt || e.startedAt,
+        route: 'workflows' as PageRoute,
+      })),
+  ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()).slice(0, 12);
 
   return (
     <div className="space-y-6">
@@ -191,6 +260,116 @@ export function UsageCostPage({
           subtext="Local preview only (no live API call)"
         />
       </div>
+
+      {/* Workforce Performance & Reliability */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatTile
+          label="Completed Tasks"
+          value={completedTasks}
+          subtext={`${inReviewTasks} in review · ${pendingTasks} pending`}
+          tone="emerald"
+        />
+        <StatTile
+          label="Failed Tasks"
+          value={failedTasks}
+          subtext={taskSuccessRate !== null ? `${taskSuccessRate}% success rate` : 'No finalized runs yet'}
+          tone={failedTasks > 0 ? 'rose' : 'default'}
+        />
+        <StatTile
+          label="Avg Execution Time"
+          value={avgTaskLatencyMs !== null ? `${avgTaskLatencyMs}ms` : '—'}
+          subtext={timedLogs.length > 0 ? `Across ${timedLogs.length} timed run(s)` : 'Run a task to measure latency'}
+        />
+        <StatTile
+          label="Workflow Runs"
+          value={workflowExecutions.length}
+          subtext={`${wfCompleted} ok · ${wfFailed} failed · ${wfPaused} paused · ${wfWaiting} awaiting · ${wfCancelled} stopped`}
+        />
+      </div>
+
+      {/* Agent Performance Table */}
+      <section className={`${cardClass()} overflow-hidden`}>
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1E2942] flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Agent Performance ({agentPerf.length})
+          </h2>
+          <button type="button" onClick={() => onNavigate('execution-logs')} className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline cursor-pointer">
+            Execution History
+          </button>
+        </div>
+        {agentPerf.length === 0 ? (
+          <div className="px-6 py-6 text-sm text-slate-500 dark:text-slate-400">
+            Assign and execute tasks for your AI agents to populate performance metrics here.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 dark:bg-[#0B1120] text-xs font-medium text-slate-500 dark:text-slate-400">
+                <tr>
+                  <th className="px-6 py-3">Agent</th>
+                  <th className="px-6 py-3">Role</th>
+                  <th className="px-6 py-3 text-right">Assigned</th>
+                  <th className="px-6 py-3 text-right">Delivered</th>
+                  <th className="px-6 py-3 text-right">Failed</th>
+                  <th className="px-6 py-3 text-right">Avg Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-[#1E2942] text-slate-700 dark:text-slate-300">
+                {agentPerf.map((row) => (
+                  <tr key={row.id}>
+                    <td className="px-6 py-3 font-medium text-slate-900 dark:text-slate-100">{row.name}</td>
+                    <td className="px-6 py-3">{row.role}</td>
+                    <td className="px-6 py-3 text-right font-mono tabular-nums">{row.assigned}</td>
+                    <td className="px-6 py-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">{row.done}</td>
+                    <td className="px-6 py-3 text-right font-mono tabular-nums text-rose-700 dark:text-rose-400">{row.failed}</td>
+                    <td className="px-6 py-3 text-right font-mono tabular-nums">{row.avgMs !== null ? `${row.avgMs}ms` : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Error Monitoring Feed */}
+      <section className={`${cardClass()} overflow-hidden`}>
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1E2942] flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Error Monitoring ({errorFeed.length})
+          </h2>
+          <button type="button" onClick={() => onNavigate('workflow-doctor')} className="text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline cursor-pointer">
+            Open Workflow Doctor
+          </button>
+        </div>
+        {errorFeed.length === 0 ? (
+          <div className="px-6 py-6 text-sm text-emerald-700 dark:text-emerald-400">
+            No failed tasks or blocked workflow runs detected in this workspace.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200 dark:divide-[#1E2942]">
+            {errorFeed.map((item) => (
+              <div key={item.id} className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-rose-800 dark:text-rose-200">
+                    {item.source} · <span className="font-normal text-slate-500 dark:text-slate-400">{item.actor}</span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 break-words">{item.message}</p>
+                </div>
+                <div className="flex items-center gap-3 shrink-0 text-xs">
+                  <span className="font-mono text-slate-500">{formatShortDate(item.timestamp)}</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(item.route)}
+                    className="font-medium text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
+                  >
+                    Inspect
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Requests by Agent (Server-Tracked) */}
       <section className={`${cardClass()} overflow-hidden`}>

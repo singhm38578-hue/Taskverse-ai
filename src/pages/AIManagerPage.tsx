@@ -8,11 +8,13 @@ import {
   ArrowRight,
   Loader2,
   AlertTriangle,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AIAgent,
   AgentOutput,
   ExecutionMode,
+  OutputValidationReport,
   PageRoute,
   PlanTaskDraft,
   ProviderHealthInfo,
@@ -76,6 +78,45 @@ export function AIManagerPage({
   const [runningSeqId, setRunningSeqId] = useState<string | null>(null);
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
   const [planError, setPlanError] = useState('');
+  const [validatingTaskId, setValidatingTaskId] = useState<string | null>(null);
+  const [validationReports, setValidationReports] = useState<Record<string, OutputValidationReport>>({});
+
+  const handleValidateOutput = async (planObjective: string, task: TaskItem, out: AgentOutput) => {
+    setValidatingTaskId(task.id);
+    try {
+      const res = await fetch('/api/execution/validate-output', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          objective: planObjective,
+          taskTitle: task.title,
+          taskDescription: task.description,
+          outputText: out.content,
+          expectedFormat: 'markdown',
+          isSimulated: out.isSimulated,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setValidationReports((prev) => ({ ...prev, [task.id]: data as OutputValidationReport }));
+      } else {
+        setPlanError(data?.error || 'Could not validate agent output.');
+      }
+    } catch {
+      setPlanError('Server unreachable while validating agent output.');
+    } finally {
+      setValidatingTaskId(null);
+    }
+  };
+
+  const handleValidatePlanOutputs = async (plan: WorkPlan, planTasks: TaskItem[]) => {
+    for (const task of planTasks) {
+      const out = task.latestOutputId ? outputById.get(task.latestOutputId) : undefined;
+      if (out) {
+        await handleValidateOutput(plan.objective, task, out);
+      }
+    }
+  };
 
   const handlePlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -303,19 +344,36 @@ export function AIManagerPage({
                         Approve Plan & Queue Tasks
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={runningSeqId === plan.id || runningTaskId !== null}
-                        onClick={() => handleRunPlan(plan.id, planRunMode)}
-                        className={primaryButtonClass()}
-                      >
-                        {runningSeqId === plan.id ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Play className="h-4 w-4" />
+                      <>
+                        {planTasks.some((t) => Boolean(t.latestOutputId && outputById.get(t.latestOutputId))) && (
+                          <button
+                            type="button"
+                            disabled={validatingTaskId !== null}
+                            onClick={() => void handleValidatePlanOutputs(plan, planTasks)}
+                            className={secondaryButtonClass()}
+                          >
+                            {validatingTaskId !== null ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="h-4 w-4" />
+                            )}
+                            Validate Results
+                          </button>
                         )}
-                        {runningSeqId === plan.id ? 'Executing Sequentially...' : 'Run Approved Sequence'}
-                      </button>
+                        <button
+                          type="button"
+                          disabled={runningSeqId === plan.id || runningTaskId !== null}
+                          onClick={() => handleRunPlan(plan.id, planRunMode)}
+                          className={primaryButtonClass()}
+                        >
+                          {runningSeqId === plan.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Play className="h-4 w-4" />
+                          )}
+                          {runningSeqId === plan.id ? 'Executing Sequentially...' : 'Run Approved Sequence'}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -439,20 +497,65 @@ export function AIManagerPage({
                           )}
 
                           {out && (
-                            <div className="rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] p-3.5">
-                              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 mb-1.5">
-                                <span>
-                                  {out.isSimulated
-                                    ? 'SIMULATED OUTPUT'
-                                    : `Verified AI Output (${out.model})`}
-                                </span>
-                                <span className="font-mono tabular-nums">
-                                  {out.latencyMs}ms · ~{out.estimatedOutputTokens} out tokens
-                                </span>
+                            <div className="space-y-2.5">
+                              <div className="rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] p-3.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 mb-1.5">
+                                  <span>
+                                    {out.isSimulated
+                                      ? 'SIMULATED OUTPUT'
+                                      : `Verified AI Output (${out.model})`}
+                                  </span>
+                                  <div className="flex items-center gap-2.5">
+                                    <span className="font-mono tabular-nums">
+                                      {out.latencyMs}ms · ~{out.estimatedOutputTokens} out tokens
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={validatingTaskId === task.id}
+                                      onClick={() => void handleValidateOutput(plan.objective, task, out)}
+                                      className="inline-flex items-center gap-1 font-medium text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
+                                    >
+                                      <ShieldCheck className="h-3.5 w-3.5" />
+                                      {validatingTaskId === task.id ? 'Checking...' : 'Validate'}
+                                    </button>
+                                  </div>
+                                </div>
+                                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-700 dark:text-slate-200 max-h-40 overflow-y-auto leading-relaxed">
+                                  {out.content}
+                                </pre>
                               </div>
-                              <pre className="whitespace-pre-wrap font-sans text-xs text-slate-700 dark:text-slate-200 max-h-40 overflow-y-auto leading-relaxed">
-                                {out.content}
-                              </pre>
+                              {validationReports[task.id] && (
+                                <div
+                                  className={`rounded-lg border p-3 text-xs space-y-2 ${
+                                    validationReports[task.id].status === 'Passed'
+                                      ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-900 dark:text-emerald-100'
+                                      : validationReports[task.id].status === 'Failed'
+                                      ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/25 text-rose-900 dark:text-rose-100'
+                                      : 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/25 text-amber-900 dark:text-amber-100'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                                    <span>
+                                      Quality Gate: {validationReports[task.id].status} ({validationReports[task.id].score}/100)
+                                    </span>
+                                    <span className="font-normal opacity-80">
+                                      {validationReports[task.id].checks.filter((c) => c.passed).length}/
+                                      {validationReports[task.id].checks.length} checks passed
+                                    </span>
+                                  </div>
+                                  <p>{validationReports[task.id].summary}</p>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                    {validationReports[task.id].checks.map((chk) => (
+                                      <div key={chk.id} className="text-[11px] flex items-start gap-1.5">
+                                        <span className="font-semibold shrink-0">{chk.passed ? 'PASS' : 'FLAG'}</span>
+                                        <span>
+                                          <strong>{chk.label}:</strong> {chk.detail}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           )}
 

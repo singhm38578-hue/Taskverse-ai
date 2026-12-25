@@ -37,6 +37,7 @@ export function DashboardPage({
   onSelectAgent,
   onSelectTask,
   onQuickVoiceCommand,
+  workflowStats,
 }: {
   workspace: Workspace;
   agents: AIAgent[];
@@ -51,6 +52,7 @@ export function DashboardPage({
   onSelectAgent: (id: string) => void;
   onSelectTask: (id: string) => void;
   onQuickVoiceCommand?: () => void;
+  workflowStats?: { total: number; active: number; pendingApprovals: number };
 }) {
   const [taskFilter, setTaskFilter] = useState<'All' | 'Pending' | 'In Review' | 'Completed' | 'Failed'>('All');
 
@@ -198,7 +200,7 @@ export function DashboardPage({
       </div>
 
       {/* Quick Collaboration Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className={`${cardClass()} p-5 flex items-center justify-between gap-3`}>
           <div>
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">AI Usage & Credits</div>
@@ -215,6 +217,25 @@ export function DashboardPage({
             className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer shrink-0"
           >
             Ledger
+          </button>
+        </div>
+
+        <div className={`${cardClass()} p-5 flex items-center justify-between gap-3`}>
+          <div>
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Automations</div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+              {workflowStats?.active ?? 0} active · {workflowStats?.total ?? 0} total
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {workflowStats?.pendingApprovals ?? 0} pending approvals
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('workflows')}
+            className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer shrink-0"
+          >
+            Flows
           </button>
         </div>
 

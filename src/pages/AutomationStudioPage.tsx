@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   Loader2,
   Link2,
+  Sparkles,
 } from 'lucide-react';
 import {
   AIAgent,
@@ -184,6 +185,7 @@ export function AutomationStudioPage({
   onExecuteWorkflow,
   onRecordValidation,
   onNavigate,
+  getAuthHeaders,
 }: {
   workspaceId: string;
   workflows: WorkflowDraft[];
@@ -204,6 +206,7 @@ export function AutomationStudioPage({
     result: { valid: boolean; message: string; warnings: string[]; issues: string[] }
   ) => void;
   onNavigate: (route: PageRoute) => void;
+  getAuthHeaders?: () => Promise<Record<string, string>>;
 }) {
   const starter =
     (initialWorkflowId ? workflows.find((w) => w.id === initialWorkflowId) : undefined) ||
@@ -221,6 +224,9 @@ export function AutomationStudioPage({
   const [maxRetries, setMaxRetries] = useState<number>(starter?.maxRetries ?? 2);
   const [execMode, setExecMode] = useState<ExecutionMode>(
     starter?.executionMode || (providerStatus?.configured ? 'live' : 'demo_simulated')
+  );
+  const [executionStrategy, setExecutionStrategy] = useState<'sequential' | 'parallel'>(
+    starter?.executionStrategy || 'sequential'
   );
   const [testPayloadText, setTestPayloadText] = useState('{"title":"Urgent customer billing check","priority":"High"}');
 
@@ -241,6 +247,10 @@ export function AutomationStudioPage({
 
   const [edgeFrom, setEdgeFrom] = useState('');
   const [edgeTo, setEdgeTo] = useState('');
+  const [edgeBranch, setEdgeBranch] = useState<'default' | 'true' | 'false'>('default');
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [generating, setGenerating] = useState(false);
+  const [genNotice, setGenNotice] = useState('');
 
   const loadWorkflow = (wf: WorkflowDraft) => {
     setSelectedId(wf.id);
@@ -252,6 +262,7 @@ export function AutomationStudioPage({
     setSelectedNodeId(wf.nodes[0]?.id || null);
     setMaxRetries(wf.maxRetries ?? 2);
     setExecMode(wf.executionMode || 'demo_simulated');
+    setExecutionStrategy(wf.executionStrategy || 'sequential');
     setValidationResult(null);
     setLastRun(null);
     setErrorMsg('');
@@ -379,6 +390,7 @@ export function AutomationStudioPage({
       maxRetries,
       timeoutSeconds: 30,
       executionMode: execMode,
+      executionStrategy,
       nodes,
       edges: edges.length > 0 ? edges : rebuildSequentialEdges(nodes),
       updatedAt: new Date().toISOString(),
@@ -473,10 +485,73 @@ export function AutomationStudioPage({
 
   const handleAddEdge = () => {
     if (!edgeFrom || !edgeTo || edgeFrom === edgeTo) return;
-    if (edges.some((e) => e.from === edgeFrom && e.to === edgeTo)) return;
-    setEdges((prev) => [...prev, { id: `e-${Date.now()}`, from: edgeFrom, to: edgeTo }]);
+    if (edges.some((e) => e.from === edgeFrom && e.to === edgeTo && (e.branch || 'default') === edgeBranch)) return;
+    const fromNode = nodes.find((n) => n.id === edgeFrom);
+    const effectiveBranch = fromNode?.type === 'condition' ? edgeBranch : 'default';
+    setEdges((prev) => [
+      ...prev,
+      {
+        id: `e-${Date.now()}`,
+        from: edgeFrom,
+        to: edgeTo,
+        branch: effectiveBranch === 'default' ? undefined : effectiveBranch,
+        label: effectiveBranch === 'true' ? 'True' : effectiveBranch === 'false' ? 'False' : undefined,
+      },
+    ]);
     setEdgeFrom('');
     setEdgeTo('');
+    setEdgeBranch('default');
+  };
+
+  const handleGenerateFromPrompt = async () => {
+    const trimmed = aiPrompt.trim();
+    if (trimmed.length < 6) {
+      setErrorMsg('Describe the workflow you want to build (at least 6 characters).');
+      return;
+    }
+    setGenerating(true);
+    setErrorMsg('');
+    setGenNotice('');
+    try {
+      const authHeaders = execMode === 'live' && getAuthHeaders ? await getAuthHeaders() : {};
+      const res = await fetch('/api/workflows/generate-from-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          workspaceId,
+          prompt: trimmed,
+          mode: execMode,
+          availableAgents: agents.map((a) => ({ id: a.id, name: a.name, role: a.role })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data?.error || 'Could not generate workflow draft.');
+        return;
+      }
+      if (data?.draft) {
+        loadWorkflow(data.draft as WorkflowDraft);
+        setGenNotice(
+          data.isSimulated
+            ? `Draft created using deterministic blueprint (${data.model}) — review nodes before saving or switching to Live Gemini.`
+            : `Draft generated live by ${data.provider} (${data.model}) — review & save to persist.`
+        );
+        if (data.validation) {
+          setValidationResult({
+            valid: Boolean(data.validation.valid),
+            message: data.validation.valid
+              ? 'Generated workflow passed graph validation checks.'
+              : 'Generated workflow has validation warnings — review before activating.',
+            issues: Array.isArray(data.validation.issues) ? data.validation.issues : [],
+            warnings: Array.isArray(data.validation.warnings) ? data.validation.warnings : [],
+          });
+        }
+      }
+    } catch {
+      setErrorMsg('Could not reach prompt-to-workflow generator endpoint.');
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId);
@@ -545,6 +620,45 @@ export function AutomationStudioPage({
           {errorMsg}
         </div>
       )}
+
+      {genNotice && (
+        <div className="rounded-xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/70 dark:bg-violet-950/25 px-4 py-2.5 text-xs text-violet-900 dark:text-violet-100">
+          {genNotice}
+        </div>
+      )}
+
+      {/* Prompt-to-Workflow Generator */}
+      <div className={`${cardClass()} p-4 flex flex-col lg:flex-row lg:items-center gap-3`}>
+        <div className="flex-1 min-w-0">
+          <label htmlFor="wf-ai-prompt" className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+            <Sparkles className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+            Generate Workflow From Prompt ({execMode === 'live' ? 'Live Gemini' : 'Simulated Blueprint'})
+          </label>
+          <input
+            id="wf-ai-prompt"
+            type="text"
+            value={aiPrompt}
+            onChange={(e) => setAiPrompt(e.target.value)}
+            placeholder="e.g. When a high priority task is created, draft a reply with AI, request manager approval, and notify the team"
+            className={inputClass()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !generating) {
+                e.preventDefault();
+                void handleGenerateFromPrompt();
+              }
+            }}
+          />
+        </div>
+        <button
+          type="button"
+          disabled={generating || aiPrompt.trim().length < 6}
+          onClick={() => void handleGenerateFromPrompt()}
+          className={`${primaryButtonClass()} shrink-0 lg:mt-5`}
+        >
+          {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+          {generating ? 'Generating...' : 'Generate Draft'}
+        </button>
+      </div>
 
       {/* Workflow Selector & Controls */}
       <div className={`${cardClass()} p-5 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-4`}>
@@ -624,6 +738,26 @@ export function AutomationStudioPage({
             onChange={(e) => setMaxRetries(Math.max(0, Math.min(3, Number(e.target.value) || 0)))}
             className={inputClass()}
           />
+        </div>
+
+        <div className="lg:col-span-12 pt-1 flex flex-wrap items-center gap-3 border-t border-slate-100 dark:border-[#1E2942]">
+          <label htmlFor="wf-strategy" className="text-xs font-medium text-slate-600 dark:text-slate-400">
+            Execution Strategy
+          </label>
+          <select
+            id="wf-strategy"
+            value={executionStrategy}
+            onChange={(e) => setExecutionStrategy(e.target.value === 'parallel' ? 'parallel' : 'sequential')}
+            className={`${inputClass()} w-auto text-xs`}
+          >
+            <option value="sequential">Sequential (one node at a time)</option>
+            <option value="parallel">Parallel Waves (independent nodes run concurrently)</option>
+          </select>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            {executionStrategy === 'parallel'
+              ? 'Nodes at the same DAG depth run together via Promise.all.'
+              : 'Strictly ordered step-by-step execution.'}
+          </span>
         </div>
       </div>
 
@@ -818,13 +952,13 @@ export function AutomationStudioPage({
             </div>
           )}
 
-          {/* Explicit Edge Connector */}
-          <div className="pt-4 border-t border-slate-200 dark:border-[#1E2942] space-y-2">
+          {/* Explicit Edge Connector with Conditional Branch Support */}
+          <div className="pt-4 border-t border-slate-200 dark:border-[#1E2942] space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
               <Link2 className="h-3.5 w-3.5" />
-              Node Connections
+              Node Connections & Branching
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select value={edgeFrom} onChange={(e) => setEdgeFrom(e.target.value)} className={inputClass()}>
                 <option value="">From node...</option>
                 {nodes.map((n) => (
@@ -837,10 +971,52 @@ export function AutomationStudioPage({
                   <option key={n.id} value={n.id}>{n.label}</option>
                 ))}
               </select>
+              <select
+                value={edgeBranch}
+                onChange={(e) => setEdgeBranch(e.target.value as 'default' | 'true' | 'false')}
+                className={inputClass()}
+                aria-label="Condition branch"
+              >
+                <option value="default">Branch: Default</option>
+                <option value="true">Branch: True</option>
+                <option value="false">Branch: False</option>
+              </select>
             </div>
             <button type="button" onClick={handleAddEdge} className={secondaryButtonClass()}>
               Connect Nodes
             </button>
+            {edges.length > 0 && (
+              <div className="pt-1 space-y-1.5 max-h-40 overflow-y-auto">
+                {edges.map((edge) => {
+                  const fromLabel = nodes.find((n) => n.id === edge.from)?.label || edge.from;
+                  const toLabel = nodes.find((n) => n.id === edge.to)?.label || edge.to;
+                  const br = edge.branch === 'true' ? 'True' : edge.branch === 'false' ? 'False' : null;
+                  return (
+                    <div
+                      key={edge.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#090E1C] px-2.5 py-1.5 text-[11px]"
+                    >
+                      <span className="truncate text-slate-700 dark:text-slate-300">
+                        {fromLabel} → {toLabel}
+                        {br && (
+                          <span className={`ml-1.5 font-semibold ${br === 'True' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                            [{br}]
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEdges((prev) => prev.filter((e) => e.id !== edge.id))}
+                        aria-label={`Remove link from ${fromLabel} to ${toLabel}`}
+                        className="text-slate-400 hover:text-rose-600 shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 

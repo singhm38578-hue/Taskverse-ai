@@ -47,7 +47,12 @@ import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { AIManagerPage } from './pages/AIManagerPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
-import { TeamBuilderPage } from './pages/TeamBuilderPage';
+import { TeamBuilderPage, type CreateAITeamPayload } from './pages/TeamBuilderPage';
+import {
+  decodeTeamFromProject,
+  encodeTeamNotes,
+  type AITeamRecord,
+} from './data/aiTeamTemplates';
 import { AgentsPage } from './pages/AgentsPage';
 import { AgentDetailsPage } from './pages/AgentDetailsPage';
 import { TaskManagerPage } from './pages/TaskManagerPage';
@@ -79,6 +84,7 @@ import { getUserProfile } from './lib/firestoreService';
 import { CloudSyncBanner } from './components/CloudSyncBanner';
 import { AuthModal } from './components/AuthModal';
 import { SystemStatusPanel } from './components/SystemStatusPanel';
+import { IntegrationsPanel } from './components/IntegrationsPanel';
 import {
   classifyFirestoreError,
   cloudAcceptInvitation,
@@ -198,6 +204,8 @@ export default function App() {
   const [doctorState, setDoctorState] = useState<WorkflowDoctorState | null>(null);
   const [builderWorkflowId, setBuilderWorkflowId] = useState<string | null>(null);
   const [voiceAutoListen, setVoiceAutoListen] = useState(false);
+  const [pendingTeamTemplateId, setPendingTeamTemplateId] = useState<string | null>(null);
+  const [teamBuilderTab, setTeamBuilderTab] = useState<'builder' | 'templates' | 'teams' | undefined>(undefined);
 
   // Bearer token stays strictly in React memory (never stored in localStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -1361,7 +1369,9 @@ export default function App() {
   // Phase 2: Real or Simulated Single Task Execution (with strict dependency & approval checks)
   const handleRunTask = async (taskId: string, mode: ExecutionMode): Promise<boolean> => {
     const snap = stateRef.current;
-    const task = snap.tasks.find((t) => t.id === taskId);
+    const task =
+      snap.tasks.find((t) => t.id === taskId) ||
+      (activeCloudReady ? cloudTasks.find((t) => t.id === taskId) : undefined);
     if (!task) return false;
 
     const deps = (task.dependencies || [])
@@ -1470,6 +1480,7 @@ export default function App() {
           requiresHumanApproval: Boolean(task.requiresHumanApproval),
           approvalGranted: Boolean(task.approvalGranted),
           agent: {
+            id: agent?.id || task.assigneeId,
             name: agent?.name || task.assigneeName,
             role: agent?.role || 'Specialist Agent',
             instructions:
@@ -1603,6 +1614,19 @@ export default function App() {
         };
       });
 
+      if (activeCloudReady) {
+        void cloudUpdateTaskFields(taskId, {
+          status: 'In Review',
+          boardStatus: 'In Review',
+          latestOutputId: outputId,
+          deliverableSummary: data.isSimulated
+            ? '[SIMULATED] Output saved — awaiting human review.'
+            : `Verified output saved via ${data.model} (${data.latencyMs}ms) — awaiting human review.`,
+          attempts: nextAttempt,
+          lastRunMode: mode,
+        }).catch(() => undefined);
+      }
+
       notify(
         data.isSimulated ? 'info' : 'success',
         data.isSimulated
@@ -1639,6 +1663,15 @@ export default function App() {
         outcome: 'error',
         timestamp: new Date().toISOString(),
       };
+
+      if (activeCloudReady) {
+        void cloudUpdateTaskFields(taskId, {
+          status: 'Failed',
+          errorMessage: errorMsg.slice(0, 400),
+          attempts: nextAttempt,
+          lastRunMode: mode,
+        }).catch(() => undefined);
+      }
 
       setState((prev) => ({
         ...prev,
@@ -1751,6 +1784,109 @@ export default function App() {
       }),
     }));
     notify('success', `${created.length} AI agent(s) added to My AI Agents.`);
+  };
+
+  // Launch Guided AI Team (reuses existing Firestore `projects` collection + workspace agents)
+  const handleCreateAITeam = async (payload: CreateAITeamPayload): Promise<string | null> => {
+    const now = new Date().toISOString();
+    const teamId = `team-${Date.now()}`;
+    const newAgents: AIAgent[] = [];
+    const memberMeta = payload.roles.map((r, idx) => {
+      const existing = r.existingAgentId
+        ? state.agents.find((a) => a.id === r.existingAgentId)
+        : undefined;
+      const agentId = existing ? existing.id : `ag-tm-${Date.now()}-${idx}`;
+      if (!existing) {
+        newAgents.push({
+          id: agentId,
+          workspaceId: activeWorkspace.id,
+          name: r.name,
+          role: r.assignedRole,
+          department: r.department,
+          description: r.description,
+          instructions: r.instructions,
+          capabilities: r.capabilities,
+          responsibilities: r.capabilities,
+          tools: r.tools,
+          permissions: r.permissions,
+          dailyTaskLimit: r.dailyTaskLimit,
+          monthlyCreditCap: r.monthlyCreditCap,
+          requiresApprovalForExternal: true,
+          status: 'Ready',
+          source: 'team_builder',
+          modelPreference: 'gemini-helium',
+          createdAt: now,
+        });
+      }
+      return {
+        agentId,
+        agentName: existing ? existing.name : r.name,
+        assignedRole: r.assignedRole,
+        isLeader: r.draftId === payload.leaderDraftId,
+      };
+    });
+
+    const leader = memberMeta.find((m) => m.isLeader) || memberMeta[0];
+    const teamProject: Project = {
+      id: teamId,
+      workspaceId: activeWorkspace.id,
+      name: payload.name.slice(0, 120),
+      description: payload.goal.slice(0, 800),
+      status: 'Active',
+      ownerName: actorName.slice(0, 80),
+      memberIds: [],
+      agentIds: memberMeta.map((m) => m.agentId),
+      sharedNotes: encodeTeamNotes({
+        category: payload.category,
+        goal: payload.goal,
+        templateId: payload.templateId,
+        leaderAgentId: leader?.agentId || '',
+        leaderName: leader?.agentName || 'AI Team Manager',
+        members: memberMeta,
+      }),
+      targetDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (activeCloudReady) {
+      try {
+        await cloudCreateProject(teamProject);
+        void cloudAppendActivityLog({
+          workspaceId: activeWorkspace.id,
+          actor: actorName,
+          actorRole,
+          action: `Launched AI Team: ${teamProject.name}`,
+          category: 'Agent',
+          outcome: 'Allowed',
+          detail: `${memberMeta.length} roles (${payload.category}) led by ${leader?.agentName || 'AI Manager'}.`,
+        }).catch(() => undefined);
+      } catch (err) {
+        notify('warning', classifyFirestoreError(err).message);
+        return null;
+      }
+    }
+
+    setState((prev) => ({
+      ...prev,
+      agents: newAgents.length > 0 ? [...newAgents, ...prev.agents] : prev.agents,
+      projects: activeCloudReady ? prev.projects : [teamProject, ...prev.projects],
+      auditLogs: appendAudit(prev, {
+        actor: actorName,
+        actorRole,
+        action: `Launched AI Team: ${teamProject.name}`,
+        category: 'Agent',
+        outcome: 'Allowed',
+        detail: `${memberMeta.length} AI agent(s) assigned under leader ${leader?.agentName || 'AI Manager'}.`,
+      }),
+    }));
+    notify(
+      'success',
+      activeCloudReady
+        ? `AI Team "${teamProject.name}" launched and saved to Cloud Firestore.`
+        : `AI Team "${teamProject.name}" launched in your workspace.`
+    );
+    return teamProject.id;
   };
 
   const handleCreateCustomAgent = (data: {
@@ -1875,6 +2011,23 @@ export default function App() {
     demoCreditsEstimated: number;
     requiresHumanApproval: boolean;
   }) => {
+    const normalizedTitle = data.title.trim().toLowerCase();
+    const existingPool = activeCloudReady ? cloudTasks : stateRef.current.tasks;
+    const duplicateOpen = existingPool.some(
+      (t) =>
+        t.workspaceId === activeWorkspace.id &&
+        !t.projectId &&
+        t.assigneeId === data.assigneeId &&
+        t.title.trim().toLowerCase() === normalizedTitle &&
+        t.status !== 'Completed' &&
+        t.status !== 'Approved' &&
+        t.status !== 'Rejected'
+    );
+    if (duplicateOpen) {
+      notify('warning', `An open task titled "${data.title.trim()}" is already assigned to ${data.assigneeName}. Duplicate prevented.`);
+      return;
+    }
+
     const newTask: TaskItem = {
       id: `tsk-${Date.now()}`,
       workspaceId: activeWorkspace.id,
@@ -2516,6 +2669,58 @@ export default function App() {
     }
   };
 
+  const handlePauseWorkflowExecution = async (execId: string) => {
+    try {
+      const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Could not pause execution.');
+        return;
+      }
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      notify('info', 'Execution paused. You can resume it at any time.');
+    } catch {
+      notify('warning', 'Server unreachable while pausing execution.');
+    }
+  };
+
+  const handleResumeWorkflowExecution = async (execId: string) => {
+    try {
+      const authHdrs = await getAuthHeaders();
+      const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          actorRole,
+          availableAgents: wsAgents.map((a) => ({
+            id: a.id,
+            name: a.name,
+            role: a.role,
+            instructions: a.instructions,
+            capabilities: a.capabilities,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify('warning', data?.error || 'Could not resume execution.');
+        return;
+      }
+      if (data.state) setWfEngine(data.state as WorkflowEngineState);
+      if (data.execution?.internalEffects?.length) {
+        applyWorkflowEffects(data.execution.internalEffects as WorkflowInternalEffect[]);
+      }
+      notify('success', `Execution resumed — status: ${data.execution?.status}.`);
+    } catch {
+      notify('warning', 'Server unreachable while resuming execution.');
+    }
+  };
+
   const handleDecideWorkflowApproval = async (
     approvalId: string,
     decision: 'Approved' | 'Rejected' | 'Changes Requested',
@@ -2845,6 +3050,22 @@ export default function App() {
       Completed: 'Completed',
       Blocked: 'Blocked',
     };
+    const normalizedTitle = data.title.trim().toLowerCase();
+    const existingPool = activeCloudReady ? cloudTasks : stateRef.current.tasks;
+    const duplicateOpen = existingPool.some(
+      (t) =>
+        t.workspaceId === activeWorkspace.id &&
+        t.projectId === data.projectId &&
+        t.assigneeId === data.assigneeId &&
+        t.title.trim().toLowerCase() === normalizedTitle &&
+        t.status !== 'Completed' &&
+        t.status !== 'Approved' &&
+        t.status !== 'Rejected'
+    );
+    if (duplicateOpen) {
+      notify('warning', `An open task titled "${data.title.trim()}" is already on this board for ${data.assigneeName}. Duplicate prevented.`);
+      return;
+    }
     const newTask: TaskItem = {
       id: `tsk-${Date.now()}`,
       workspaceId: activeWorkspace.id,
@@ -3565,7 +3786,19 @@ export default function App() {
   if (route === 'landing') {
     return (
       <>
-        <LandingPage onNavigate={navigate} />
+        <LandingPage
+          onNavigate={navigate}
+          onStartTeamBuilder={() => {
+            setPendingTeamTemplateId(null);
+            setTeamBuilderTab('builder');
+            navigate('team-builder');
+          }}
+          onUseTeamTemplate={(templateId) => {
+            setPendingTeamTemplateId(templateId);
+            setTeamBuilderTab('builder');
+            navigate('team-builder');
+          }}
+        />
         {authModalElement}
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       </>
@@ -3662,7 +3895,19 @@ export default function App() {
   if (!user && !demoModeAccepted && !PUBLIC_ROUTES.has(route)) {
     return (
       <>
-        <LandingPage onNavigate={navigate} />
+        <LandingPage
+          onNavigate={navigate}
+          onStartTeamBuilder={() => {
+            setPendingTeamTemplateId(null);
+            setTeamBuilderTab('builder');
+            navigate('team-builder');
+          }}
+          onUseTeamTemplate={(templateId) => {
+            setPendingTeamTemplateId(templateId);
+            setTeamBuilderTab('builder');
+            navigate('team-builder');
+          }}
+        />
         <AuthModal
           open
           reason="Please sign in to open this protected workspace page."
@@ -3729,6 +3974,11 @@ export default function App() {
             setVoiceAutoListen(true);
             navigate('voice-command');
           }}
+          workflowStats={{
+            total: (wfEngine?.workflows || wsWorkflows).length,
+            active: (wfEngine?.workflows || wsWorkflows).filter((w) => w.status === 'Active').length,
+            pendingApprovals: (wfEngine?.workflow_approvals || []).filter((a) => a.status === 'Pending').length,
+          }}
         />
       )}
 
@@ -3794,7 +4044,30 @@ export default function App() {
       {route === 'team-builder' && (
         <TeamBuilderPage
           workspace={activeWorkspace}
-          onApproveAgents={handleApproveProposedAgents}
+          existingAgents={wsAgents}
+          aiTeams={wsProjects
+            .map((p) =>
+              decodeTeamFromProject(p, activeCloudReady ? 'firestore_cloud' : 'local_workspace')
+            )
+            .filter((t): t is AITeamRecord => Boolean(t))}
+          tasks={wsTasks}
+          outputs={wsOutputs}
+          providerStatus={providerStatus}
+          defaultMode={state.settings.defaultExecutionMode}
+          initialTemplateId={pendingTeamTemplateId}
+          initialTab={teamBuilderTab}
+          onClearInitialTemplate={() => setPendingTeamTemplateId(null)}
+          onCreateTeam={handleCreateAITeam}
+          onCreateTeamTask={(input) =>
+            handleCreateProjectTask({
+              ...input,
+              boardStatus: input.requiresHumanApproval ? 'Blocked' : 'To Do',
+            })
+          }
+          onRunTask={handleRunTask}
+          onMarkTaskCompleted={(tid) => handleUpdateTaskStatus(tid, 'Completed')}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onSelectAgent={(id) => setSelectedAgentId(id)}
           onNavigate={navigate}
         />
       )}
@@ -3812,6 +4085,8 @@ export default function App() {
         <AgentDetailsPage
           key={selectedAgent?.id || 'none'}
           agent={selectedAgent}
+          workspaceId={activeWorkspace.id}
+          actorName={actorName}
           tasks={wsTasks}
           outputs={wsOutputs}
           onUpdateAgent={handleUpdateAgent}
@@ -3958,6 +4233,8 @@ export default function App() {
             }).then(() => undefined)
           }
           onRetryExecution={handleRetryWorkflowExecution}
+          onPauseExecution={handlePauseWorkflowExecution}
+          onResumeExecution={handleResumeWorkflowExecution}
           onCancelExecution={handleCancelWorkflowExecution}
           onDecideApproval={handleDecideWorkflowApproval}
           onSaveSchedule={handleSaveWorkflowSchedule}
@@ -4002,6 +4279,7 @@ export default function App() {
           onExecuteWorkflow={handleExecuteWorkflow}
           onRecordValidation={handleRecordValidation}
           onNavigate={navigate}
+          getAuthHeaders={getAuthHeaders}
         />
       )}
 
@@ -4033,13 +4311,23 @@ export default function App() {
       )}
 
       {route === 'marketplace' && (
-        <MarketplacePage onInstallTemplate={handleInstallTemplate} />
+        <MarketplacePage
+          workspaceId={activeWorkspace.id}
+          agents={wsAgents}
+          onInstallTemplate={handleInstallTemplate}
+          onUseWorkflowTemplate={handleUseWorkflowTemplate}
+          onUpdateAgent={handleUpdateAgent}
+          onNotify={notify}
+        />
       )}
 
       {route === 'usage' && (
         <UsageCostPage
           workspace={activeWorkspace}
           agents={wsAgents}
+          tasks={wsTasks}
+          executionLogs={wsExecLogs}
+          workflowExecutions={wfEngine?.workflow_executions || []}
           usageRecords={wsUsage}
           providerStatus={providerStatus}
           user={user}
@@ -4073,6 +4361,13 @@ export default function App() {
             onRefreshProviderStatus={refreshProviderStatus}
             onUpdateSettings={handleUpdateSettings}
             onResetDemoData={handleResetDemoData}
+            onNotify={notify}
+          />
+          <IntegrationsPanel
+            workspaceId={activeWorkspace.id}
+            actorName={actorName}
+            actorRole={actorRole}
+            getAuthHeaders={getAuthHeaders}
             onNotify={notify}
           />
         </div>

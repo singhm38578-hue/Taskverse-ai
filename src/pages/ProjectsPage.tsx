@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, ArrowRight, FolderKanban } from 'lucide-react';
+import { Plus, ArrowRight, FolderKanban, Search } from 'lucide-react';
 import {
   AIAgent,
   HumanMember,
@@ -52,6 +52,7 @@ export function ProjectsPage({
   onNavigate: (route: PageRoute) => void;
 }) {
   const [filter, setFilter] = useState<'All' | ProjectStatus>('All');
+  const [searchQuery, setSearchQuery] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -67,10 +68,18 @@ export function ProjectsPage({
   );
   const [error, setError] = useState('');
 
-  const filtered = useMemo(
-    () => (filter === 'All' ? projects : projects.filter((p) => p.status === filter)),
-    [projects, filter]
-  );
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return projects.filter((p) => {
+      if (filter !== 'All' && p.status !== filter) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.ownerName.toLowerCase().includes(q)
+      );
+    });
+  }, [projects, filter, searchQuery]);
 
   const toggleId = (list: string[], id: string, setter: (next: string[]) => void) => {
     setter(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
@@ -255,22 +264,35 @@ export function ProjectsPage({
         </form>
       )}
 
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#090E1C] w-fit">
-        {STATUS_FILTERS.map((s) => (
-          <button
-            key={s}
-            type="button"
-            onClick={() => setFilter(s)}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors ${
-              filter === s
-                ? 'bg-white dark:bg-[#1E2942] text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            {s}
-          </button>
-        ))}
+      {/* Search & Filter Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#090E1C] w-fit">
+          {STATUS_FILTERS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setFilter(s)}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                filter === s
+                  ? 'bg-white dark:bg-[#1E2942] text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+        <div className="relative w-full sm:w-72">
+          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search projects..."
+            aria-label="Search projects"
+            className={`${inputClass()} pl-9 text-xs`}
+          />
+        </div>
       </div>
 
       {filtered.length === 0 ? (
