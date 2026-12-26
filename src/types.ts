@@ -2,6 +2,7 @@ export type PageRoute =
   | 'landing'
   | 'auth'
   | 'dashboard'
+  | 'command-center'
   | 'ai-manager'
   | 'workspaces'
   | 'team-builder'
@@ -12,6 +13,7 @@ export type PageRoute =
   | 'projects'
   | 'project-details'
   | 'team-chat'
+  | 'collaboration-hub'
   | 'reviews'
   | 'notifications'
   | 'invitations'
@@ -30,6 +32,7 @@ export type PageRoute =
   | 'voice-command'
   | 'privacy'
   | 'terms'
+  | 'brand-kit'
   | 'help';
 
 export type WorkspaceRole =
@@ -39,6 +42,7 @@ export type WorkspaceRole =
   | 'Member'
   | 'Contributor'
   | 'Reviewer'
+  | 'Guest'
   | 'Viewer';
 
 export type AgentStatus = 'Ready' | 'Blueprint' | 'Awaiting Backend' | 'Paused' | 'Archived';
@@ -1397,5 +1401,214 @@ export interface IntegrationLogEntryView {
   createdAt: string;
 }
 
+export type CommandCenterDateRange = '7d' | '30d' | '90d' | 'all';
+export type CommandCenterExportDataset = 'overview' | 'tasks' | 'workflows' | 'agents' | 'audit';
 
+export interface CommandCenterAuditEntryView {
+  id: string;
+  workspaceId: string;
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  outcome: 'allowed' | 'blocked' | 'error';
+  detail: string;
+  timestamp: string;
+}
 
+export interface CommandCenterSnapshotView {
+  workspaceId: string;
+  generatedAt: string;
+  appliedFilters: {
+    dateRange: CommandCenterDateRange;
+    startDate: string | null;
+    endDate: string | null;
+    teamId: string | null;
+    projectId: string | null;
+    agentId: string | null;
+  };
+  capabilities: {
+    presenceTrackingSupported: false;
+    presenceNote: string;
+    backgroundSchedulerActive: false;
+    schedulerNote: string;
+    aiQueueActive: boolean;
+    aiQueueWaiting: number;
+    serverAuthoritativeSources: string[];
+  };
+  kpis: {
+    totalTeams: number;
+    activeAgents: number;
+    totalAgents: number;
+    runningTasks: number;
+    completedTasks: number;
+    failedTasks: number;
+    pendingApprovals: number;
+    activeAutomations: number;
+    totalWorkflows: number;
+  };
+  taskAnalytics: {
+    totalTasks: number;
+    completedTasks: number;
+    failedTasks: number;
+    runningTasks: number;
+    pendingTasks: number;
+    completionRate: number | null;
+    failureRate: number | null;
+    avgExecutionMs: number | null;
+    timedRunsCount: number;
+    tasksByProject: {
+      projectId: string;
+      projectName: string;
+      total: number;
+      completed: number;
+      failed: number;
+      running: number;
+      pending: number;
+    }[];
+    tasksByAgent: {
+      agentId: string;
+      agentName: string;
+      total: number;
+      completed: number;
+      failed: number;
+      running: number;
+      avgDurationMs: number | null;
+    }[];
+    dailyActivity: {
+      date: string;
+      tasksCompleted: number;
+      tasksFailed: number;
+      workflowRuns: number;
+      workflowFailed: number;
+    }[];
+    weeklyComparison: {
+      label: string;
+      currentCompleted: number;
+      previousCompleted: number;
+      completedDelta: number;
+      currentFailed: number;
+      previousFailed: number;
+      currentWorkflowRuns: number;
+      previousWorkflowRuns: number;
+      workflowRunsDelta: number;
+    };
+  };
+  automationAnalytics: {
+    totalWorkflows: number;
+    activeWorkflows: number;
+    totalRuns: number;
+    successfulRuns: number;
+    failedRuns: number;
+    cancelledRuns: number;
+    pausedRuns: number;
+    waitingApprovalRuns: number;
+    totalRetries: number;
+    avgDurationMs: number | null;
+    lastExecutionAt: string | null;
+    backgroundSchedulerActive: false;
+    schedules: {
+      id: string;
+      workflowId: string;
+      workflowName: string;
+      frequency: string;
+      status: string;
+      timezone: string;
+      lastRunAt: string | null;
+      nextRunAt: string | null;
+      calculatedOnly: true;
+    }[];
+    executions: {
+      id: string;
+      workflowId: string;
+      workflowName: string;
+      triggerEvent: string;
+      executionMode: string;
+      status: string;
+      retryCount: number;
+      maxRetries: number;
+      durationMs: number;
+      stepsTotal: number;
+      stepsCompleted: number;
+      stepsFailed: number;
+      errorMessage: string | null;
+      actorName: string;
+      startedAt: string;
+      completedAt: string | null;
+      canPause: boolean;
+      canResume: boolean;
+      canCancel: boolean;
+      canRetry: boolean;
+    }[];
+  };
+  agentPerformance: {
+    agentId: string;
+    name: string;
+    role: string;
+    department: string;
+    configuredStatus: string;
+    presenceTrackingSupported: false;
+    presenceLabel: string;
+    assignedTasks: number;
+    queuedTasks: number;
+    runningTasks: number;
+    completedTasks: number;
+    failedTasks: number;
+    avgExecutionMs: number | null;
+    lastExecutionAt: string | null;
+    recentErrors: {
+      message: string;
+      taskTitle: string;
+      timestamp: string;
+    }[];
+  }[];
+  monitoring: {
+    currentlyExecutingTasks: {
+      id: string;
+      title: string;
+      assigneeName: string;
+      projectId: string | null;
+      status: string;
+      priority: string;
+      startedOrUpdatedAt: string;
+    }[];
+    queuedTasks: {
+      id: string;
+      title: string;
+      assigneeName: string;
+      assigneeId: string;
+      projectId: string | null;
+      status: string;
+      priority: string;
+    }[];
+    failedExecutions: {
+      id: string;
+      kind: 'workflow' | 'task';
+      title: string;
+      actorOrAgent: string;
+      errorMessage: string;
+      timestamp: string;
+      canRetry: boolean;
+    }[];
+    pendingApprovals: {
+      id: string;
+      kind: 'workflow' | 'task';
+      title: string;
+      detail: string;
+      requestedAt: string;
+      reviewerRole: string;
+    }[];
+  };
+  recentActivity: {
+    id: string;
+    source: 'workflow' | 'task_log' | 'ai_engine' | 'integration' | 'audit';
+    title: string;
+    status: string;
+    detail: string;
+    actor: string;
+    timestamp: string;
+  }[];
+  auditLogs: CommandCenterAuditEntryView[];
+}

@@ -31,8 +31,11 @@ import {
   Mic,
   HelpCircle,
   Plug,
+  Gauge,
+  Globe2,
 } from 'lucide-react';
 import { PageRoute, UserAccount, Workspace } from '../types';
+import { TaskverseLogo } from './TaskverseLogo';
 
 interface NavGroup {
   label: string;
@@ -44,6 +47,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'Workspace',
     items: [
       { route: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { route: 'command-center', label: 'Command Center', icon: Gauge },
       { route: 'voice-command', label: 'Voice Command', icon: Mic },
       { route: 'ai-manager', label: 'AI Manager', icon: BrainCircuit },
       { route: 'workspaces', label: 'Workspaces', icon: FolderKanban },
@@ -55,6 +59,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Collaboration',
     items: [
+      { route: 'collaboration-hub', label: 'Collaboration Hub', icon: Globe2 },
       { route: 'projects', label: 'Projects', icon: Briefcase },
       { route: 'reviews', label: 'Reviews', icon: ClipboardCheck },
       { route: 'team-chat', label: 'Team Chat', icon: MessageSquare },
@@ -91,6 +96,7 @@ const ROUTE_TITLES: Record<PageRoute, string> = {
   landing: 'Home',
   auth: 'Sign In',
   dashboard: 'Dashboard',
+  'command-center': 'Command Center',
   'voice-command': 'Voice Command Center',
   'ai-manager': 'AI Manager',
   workspaces: 'My Workspaces',
@@ -100,6 +106,7 @@ const ROUTE_TITLES: Record<PageRoute, string> = {
   tasks: 'Task Manager',
   'task-details': 'Task Details',
   projects: 'Projects',
+  'collaboration-hub': 'Global Collaboration Hub',
   'project-details': 'Project Details',
   'team-chat': 'Team Chat',
   reviews: 'Human Reviews',
@@ -119,6 +126,7 @@ const ROUTE_TITLES: Record<PageRoute, string> = {
   pricing: 'Pricing',
   privacy: 'Privacy Policy',
   terms: 'Terms of Service',
+  'brand-kit': 'Brand Identity & Logo Kit',
   help: 'Help & Support',
 };
 
@@ -168,9 +176,9 @@ export function AppShell({
         <button
           type="button"
           onClick={() => handleNav('landing')}
-          className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer"
         >
-          TASKVERSE AI
+          <TaskverseLogo size={26} variant="auto" className="text-sm" />
         </button>
         <button
           type="button"
@@ -311,6 +319,8 @@ export function AppShell({
           <button type="button" onClick={() => handleNav('privacy')} className="hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Privacy</button>
           <span>·</span>
           <button type="button" onClick={() => handleNav('terms')} className="hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Terms</button>
+          <span>·</span>
+          <button type="button" onClick={() => handleNav('brand-kit')} className="hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Brand</button>
           <span>·</span>
           <button type="button" onClick={() => handleNav('help')} className="hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Help</button>
         </div>

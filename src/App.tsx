@@ -47,6 +47,8 @@ import { SmartOnboardingModal } from './components/SmartOnboardingModal';
 import { LandingPage } from './pages/LandingPage';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { CommandCenterPage } from './pages/CommandCenterPage';
+import { CollaborationHubPage } from './pages/CollaborationHubPage';
 import { AIManagerPage } from './pages/AIManagerPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
 import { TeamBuilderPage, type CreateAITeamPayload } from './pages/TeamBuilderPage';
@@ -81,6 +83,7 @@ import { VoiceCommandPage } from './pages/VoiceCommandPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { TermsPage } from './pages/TermsPage';
 import { HelpSupportPage } from './pages/HelpSupportPage';
+import { BrandKitPage } from './pages/BrandKitPage';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { logoutFirebase, subscribeToFirebaseAuth } from './lib/firebaseAuth';
 import { getUserProfile } from './lib/firestoreService';
@@ -123,12 +126,13 @@ import { trackRouteView } from './lib/monitoring';
 const UI_PREFS_KEY = 'taskverse_ui_prefs_v1';
 const ONBOARDING_DONE_KEY = 'taskverse_onboarding_v1_done';
 
-const PUBLIC_ROUTES = new Set<PageRoute>(['landing', 'auth', 'pricing', 'help', 'privacy', 'terms']);
+const PUBLIC_ROUTES = new Set<PageRoute>(['landing', 'auth', 'pricing', 'help', 'privacy', 'terms', 'brand-kit']);
 
 const VALID_ROUTES: PageRoute[] = [
   'landing',
   'auth',
   'dashboard',
+  'command-center',
   'voice-command',
   'ai-manager',
   'workspaces',
@@ -138,6 +142,7 @@ const VALID_ROUTES: PageRoute[] = [
   'tasks',
   'task-details',
   'projects',
+  'collaboration-hub',
   'project-details',
   'team-chat',
   'reviews',
@@ -157,6 +162,7 @@ const VALID_ROUTES: PageRoute[] = [
   'pricing',
   'privacy',
   'terms',
+  'brand-kit',
   'help',
 ];
 
@@ -4002,6 +4008,25 @@ export default function App() {
     );
   }
 
+  if (route === 'brand-kit' && !user) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#070B16] text-slate-900 dark:text-slate-100">
+        <div className="max-w-[1280px] mx-auto px-5 sm:px-8 py-8 space-y-6">
+          <button
+            type="button"
+            onClick={() => navigate('landing')}
+            className="text-sm font-medium text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
+          >
+            ← Back to TASKVERSE AI
+          </button>
+          <BrandKitPage />
+        </div>
+        {authModalElement}
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      </div>
+    );
+  }
+
   if (!authReady) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] dark:bg-[#070B16] text-slate-600 dark:text-slate-300">
@@ -4116,6 +4141,64 @@ export default function App() {
             active: (wfEngine?.workflows || wsWorkflows).filter((w) => w.status === 'Active').length,
             pendingApprovals: (wfEngine?.workflow_approvals || []).filter((a) => a.status === 'Pending').length,
           }}
+        />
+      )}
+
+      {route === 'command-center' && (
+        <CommandCenterPage
+          workspaceId={activeWorkspace.id}
+          workspaceName={activeWorkspace.name}
+          actorRole={actorRole}
+          isAuthenticated={Boolean(user)}
+          getAuthHeaders={getAuthHeaders}
+          teams={wsProjects
+            .map((p) => decodeTeamFromProject(p, activeCloudReady ? 'firestore_cloud' : 'local_workspace'))
+            .filter((t): t is AITeamRecord => Boolean(t))
+            .map((t) => ({
+              id: t.id,
+              name: t.name,
+              workspaceId: activeWorkspace.id,
+              agentIds: t.members.map((m) => m.agentId),
+            }))}
+          agents={wsAgents}
+          projects={wsProjects}
+          tasks={wsTasks}
+          executionLogs={wsExecLogs}
+          defaultExecutionMode={state.settings.defaultExecutionMode}
+          onRunTask={handleRunTask}
+          onUpdateTaskStatus={handleUpdateTaskStatus}
+          onSelectAgent={(id) => setSelectedAgentId(id)}
+          onSelectProject={(id) => setSelectedProjectId(id)}
+          onSelectTask={(id) => setSelectedTaskId(id)}
+          onRefreshWorkflows={async () => {
+            try {
+              const res = await fetch(
+                `/api/workflows/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`
+              );
+              if (res.ok) {
+                const data = await res.json();
+                setWfEngine(data as WorkflowEngineState);
+              }
+            } catch {
+              // Non-fatal refresh
+            }
+          }}
+          onNavigate={navigate}
+          onNotify={notify}
+        />
+      )}
+
+      {route === 'collaboration-hub' && (
+        <CollaborationHubPage
+          workspaceId={activeWorkspace.id}
+          workspaceName={activeWorkspace.name}
+          actorName={user?.name || 'Workspace Member'}
+          actorRole={actorRole}
+          isAuthenticated={Boolean(user)}
+          getAuthHeaders={getAuthHeaders}
+          agents={wsAgents}
+          onNavigate={navigate}
+          onNotify={notify}
         />
       )}
 
@@ -4486,9 +4569,17 @@ export default function App() {
 
       {route === 'security' && (
         <SecurityCenterPage
+          workspaceId={activeWorkspace.id}
+          workspaceName={activeWorkspace.name}
+          actorRole={actorRole}
+          isAuthenticated={Boolean(user)}
+          getAuthHeaders={getAuthHeaders}
           auditLogs={wsAuditLogs}
           approvalRequests={wsApprovals}
           onDecideApproval={handleDecideApproval}
+          onSignOut={handleSignOut}
+          onNavigate={navigate}
+          onNotify={notify}
         />
       )}
 
@@ -4544,6 +4635,7 @@ export default function App() {
       {route === 'privacy' && <PrivacyPolicyPage onNavigate={navigate} embedded />}
       {route === 'terms' && <TermsPage onNavigate={navigate} embedded />}
       {route === 'help' && <HelpSupportPage onNavigate={navigate} embedded />}
+      {route === 'brand-kit' && <BrandKitPage />}
 
       {onboardingModalElement}
       {authModalElement}

@@ -792,6 +792,41 @@
       "inputSnapshot": "{\"payload\":{\"title\":\"Workflow Doctor verification test\",\"priority\":\"High\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, priority.\"}",
       "outputSnapshot": "All preceding steps finished successfully.",
       "completedAt": "2026-12-23T11:56:12.775Z"
+    },
+    {
+      "id": "wxs_4061d06138",
+      "executionId": "wxe_177e7655e4",
+      "workflowId": "wf_60bf1dceee",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n1",
+      "nodeLabel": "Start",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-26T14:12:04.129Z",
+      "inputSnapshot": "{\"payload\":{},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: none.",
+      "completedAt": "2026-12-26T14:12:04.129Z"
+    },
+    {
+      "id": "wxs_b0ffee841c",
+      "executionId": "wxe_177e7655e4",
+      "workflowId": "wf_60bf1dceee",
+      "workspaceId": "ws-northstar",
+      "nodeId": "n2",
+      "nodeLabel": "Manager Sign-off",
+      "nodeType": "approval",
+      "orderIndex": 2,
+      "status": "Waiting Approval",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2026-12-26T14:12:04.129Z",
+      "inputSnapshot": "{\"payload\":{},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: none.\"}",
+      "outputSnapshot": "Approval requested (wap_f7064b880c) for role Owner. Execution paused — cannot bypass."
     }
   ],
   "workflow_schedules": [],
@@ -876,6 +911,8 @@
     "ext-1798026407233",
     "doc-fail-1798026972729",
     "doctor-test-wrap-a7872900-1798026972775",
-    "wh-wh-1798215777968-99141b-1798215777975-e18a21"
+    "wh-wh-1798215777968-99141b-1798215777975-e18a21",
+    "wf_60bf1dceee-manual-1798294324127",
+    "wf_c7d8a3bc8a-manual-1798294358068"
   ]
 }

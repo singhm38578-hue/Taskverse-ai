@@ -14,9 +14,13 @@ import {
   validateGeminiApiKey,
 } from './server/aiEngine.ts';
 import {
+  bindWorkspaceOwner,
   createAuthMiddleware,
   extractBearerToken,
   getRequestCaller,
+  grantWorkspaceMember,
+  revokeUserFromAllWorkspaces,
+  revokeWorkspaceMember,
   verifyFirebaseIdToken,
   verifyWorkspaceMembership,
 } from './server/authMiddleware.ts';
@@ -29,7 +33,45 @@ import {
 import {
   authorizeWorkspaceAction,
   isValidWorkspaceAction,
+  normalizeRole,
 } from './server/collabAuth.ts';
+import {
+  addHubTaskComment,
+  createHubInvitation,
+  createHubProject,
+  createHubTask,
+  createHubWorkspace,
+  deleteHubFile,
+  exportUserHubData,
+  getHubRoleForUser,
+  getHubState,
+  getMemberUserId,
+  markHubNotificationsRead,
+  postHubMessage,
+  removeHubMember,
+  resolveHubFileForDownload,
+  respondHubInvitation,
+  revokeUserHubMemberships,
+  updateHubMemberRole,
+  updateHubPreferences,
+  updateHubTaskStatus,
+  uploadHubFile,
+} from './server/collaborationHub.ts';
+import {
+  AGENT_TOOL_CATEGORIES,
+  checkLoginLockout,
+  clearLoginFailures,
+  evaluateAgentAction,
+  getAgentSecurityPolicy,
+  getSecurityWarnings,
+  hashIpAddress,
+  listSecurityEvents,
+  purgeUserSecurityArtifacts,
+  recordLoginFailure,
+  recordSecurityEvent,
+  summarizeUserAgent,
+  updateAgentSecurityPolicy,
+} from './server/securityCenter.ts';
 import {
   cancelWorkflowExecution,
   decideWorkflowApproval,
@@ -62,6 +104,16 @@ import {
   markWebhookTriggered,
   verifyWebhookSecret,
 } from './server/integrationsStore.ts';
+import {
+  buildCommandCenterCsv,
+  buildCommandCenterSnapshot,
+  listCommandCenterAudit,
+  recordCommandCenterAudit,
+} from './server/commandCenter.ts';
+import type {
+  DateRangePreset,
+  ExportDatasetKind,
+} from './server/commandCenter.ts';
 import {
   cancelRecoveryAttempt,
   createIncident,
@@ -152,8 +204,12 @@ interface StoredUser {
 }
 
 interface SessionRecord {
+  sessionId: string;
   userId: string;
+  userAgent: string;
+  ipHash?: string;
   createdAt: number;
+  lastSeenAt: number;
 }
 
 const usersByEmail = new Map<string, StoredUser>();
@@ -208,12 +264,30 @@ function resolveLocalSession(token: string) {
     activeSessions.delete(token);
     return null;
   }
+  session.lastSeenAt = Date.now();
   const user = usersById.get(session.userId);
   if (!user) return null;
   return { id: user.id, email: user.email, name: user.name, role: user.role };
 }
 
-const requireVerifiedAuth = createAuthMiddleware(resolveLocalSession);
+const requireVerifiedAuth = createAuthMiddleware(resolveLocalSession, {
+  onUnauthorized: ({ reason, path: reqPath, method, ip }) => {
+    if (reqPath.startsWith('/api/health')) return;
+    recordSecurityEvent({
+      actorName: 'Unauthenticated Caller',
+      actorRole: 'Anonymous',
+      eventType: 'unauthorized_access',
+      severity: reason === 'invalid_token' ? 'high' : 'warning',
+      target: `${method} ${reqPath.slice(0, 100)}`,
+      detail:
+        reason === 'invalid_token'
+          ? 'Rejected request carrying an invalid or expired Bearer token (401).'
+          : 'Blocked unauthenticated request to a protected endpoint (401).',
+      ipHash: hashIpAddress(ip),
+      outcome: 'blocked',
+    });
+  },
+});
 
 async function resolveOptionalCallerUid(req: Request): Promise<string | undefined> {
   const token = extractBearerToken(req);
@@ -606,10 +680,33 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   usersById.set(user.id, user);
 
   const token = crypto.randomBytes(32).toString('hex');
-  activeSessions.set(token, { userId: user.id, createdAt: Date.now() });
+  const sessionId = `sess_${crypto.randomBytes(6).toString('hex')}`;
+  const ipHash = hashIpAddress(req.ip);
+  const nowMs = Date.now();
+  activeSessions.set(token, {
+    sessionId,
+    userId: user.id,
+    userAgent: summarizeUserAgent(req.headers['user-agent']),
+    ipHash,
+    createdAt: nowMs,
+    lastSeenAt: nowMs,
+  });
+
+  recordSecurityEvent({
+    userId: user.id,
+    actorName: user.name,
+    actorRole: user.role,
+    eventType: 'auth_register',
+    severity: 'info',
+    target: 'POST /api/auth/register',
+    detail: 'Created account using scrypt password hashing and started an authenticated session.',
+    ipHash,
+    outcome: 'allowed',
+  });
 
   res.status(201).json({
     token,
+    sessionId,
     user: sanitizeUser(user),
     note: 'Account created in local server memory with scrypt password hashing.',
   });
@@ -618,23 +715,87 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
 app.post('/api/auth/login', (req: Request, res: Response) => {
   const email = safeEmail(req.body?.email);
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const ipHash = hashIpAddress(req.ip);
 
   if (!email || !password) {
     res.status(400).json({ error: 'Email and password are required.' });
     return;
   }
 
+  const lock = checkLoginLockout(email, ipHash);
+  if (lock.locked) {
+    recordSecurityEvent({
+      actorName: email,
+      actorRole: 'Anonymous',
+      eventType: 'auth_lockout',
+      severity: 'critical',
+      target: 'POST /api/auth/login',
+      detail: `Blocked sign-in attempt during temporary lockout (${lock.retryAfterSeconds}s remaining).`,
+      ipHash,
+      outcome: 'blocked',
+    });
+    res.setHeader('Retry-After', String(lock.retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many failed sign-in attempts. Try again in ${Math.ceil(lock.retryAfterSeconds / 60)} minute(s).`,
+      retryAfterSeconds: lock.retryAfterSeconds,
+    });
+    return;
+  }
+
   const user = usersByEmail.get(email);
   if (!user || !verifyPassword(password, user.salt, user.passwordHash)) {
+    const fail = recordLoginFailure(email, ipHash);
+    recordSecurityEvent({
+      userId: user?.id,
+      actorName: email,
+      actorRole: 'Anonymous',
+      eventType: fail.locked ? 'auth_lockout' : 'auth_login_failed',
+      severity: fail.locked ? 'critical' : 'warning',
+      target: 'POST /api/auth/login',
+      detail: fail.locked
+        ? `Triggered 15-minute lockout after ${fail.attemptsInWindow} failed sign-in attempts.`
+        : `Failed sign-in attempt (${fail.attemptsInWindow} in current 15-minute window).`,
+      ipHash,
+      outcome: 'blocked',
+    });
+    if (fail.locked) {
+      res.status(429).json({
+        error: 'Too many failed sign-in attempts. Account login temporarily locked for 15 minutes.',
+      });
+      return;
+    }
     res.status(401).json({ error: 'Invalid email or password for this session.' });
     return;
   }
 
+  clearLoginFailures(email, ipHash);
   const token = crypto.randomBytes(32).toString('hex');
-  activeSessions.set(token, { userId: user.id, createdAt: Date.now() });
+  const sessionId = `sess_${crypto.randomBytes(6).toString('hex')}`;
+  const nowMs = Date.now();
+  activeSessions.set(token, {
+    sessionId,
+    userId: user.id,
+    userAgent: summarizeUserAgent(req.headers['user-agent']),
+    ipHash,
+    createdAt: nowMs,
+    lastSeenAt: nowMs,
+  });
+
+  recordSecurityEvent({
+    userId: user.id,
+    actorName: user.name,
+    actorRole: user.role,
+    eventType: 'auth_login',
+    severity: 'info',
+    target: 'POST /api/auth/login',
+    detail: `Signed in via local scrypt session (${summarizeUserAgent(req.headers['user-agent'])}).`,
+    ipHash,
+    outcome: 'allowed',
+  });
 
   res.json({
     token,
+    sessionId,
     user: sanitizeUser(user),
   });
 });
@@ -646,7 +807,21 @@ app.get('/api/auth/me', requireAuth, (req: Request, res: Response) => {
 
 app.post('/api/auth/logout', requireAuth, (req: Request, res: Response) => {
   const authToken = (req as Request & { authToken?: string }).authToken;
+  const authUser = (req as Request & { authUser?: StoredUser }).authUser;
   if (authToken) activeSessions.delete(authToken);
+  if (authUser) {
+    recordSecurityEvent({
+      userId: authUser.id,
+      actorName: authUser.name,
+      actorRole: authUser.role,
+      eventType: 'auth_logout',
+      severity: 'info',
+      target: 'POST /api/auth/logout',
+      detail: 'Signed out and invalidated current session token.',
+      ipHash: hashIpAddress(req.ip),
+      outcome: 'recorded',
+    });
+  }
   res.json({ ok: true });
 });
 
@@ -2145,6 +2320,1161 @@ app.delete('/api/integrations/custom/:id', requireVerifiedAuth, async (req: Requ
     return;
   }
   res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// AI Workforce Command Center Routes (Analytics, Controls, Audit, CSV Export)
+// ---------------------------------------------------------------------------
+app.get('/api/command-center/overview', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const dateRangeRaw = safeText(String(req.query.dateRange || '30d'), 10);
+  const dateRange: DateRangePreset =
+    dateRangeRaw === '7d' || dateRangeRaw === '30d' || dateRangeRaw === '90d' || dateRangeRaw === 'all'
+      ? dateRangeRaw
+      : '30d';
+
+  const snapshot = buildCommandCenterSnapshot(
+    {
+      workspaceId,
+      filters: {
+        dateRange,
+        startDate: safeText(String(req.query.startDate || ''), 20) || undefined,
+        endDate: safeText(String(req.query.endDate || ''), 20) || undefined,
+        teamId: safeText(String(req.query.teamId || ''), 80) || undefined,
+        projectId: safeText(String(req.query.projectId || ''), 80) || undefined,
+        agentId: safeText(String(req.query.agentId || ''), 80) || undefined,
+      },
+    },
+    caller.uid
+  );
+  res.json(snapshot);
+});
+
+app.post('/api/command-center/overview', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const snapshot = buildCommandCenterSnapshot(
+    {
+      workspaceId,
+      filters: req.body?.filters && typeof req.body.filters === 'object' ? req.body.filters : undefined,
+      teams: Array.isArray(req.body?.teams) ? req.body.teams : [],
+      agents: Array.isArray(req.body?.agents) ? req.body.agents : [],
+      projects: Array.isArray(req.body?.projects) ? req.body.projects : [],
+      tasks: Array.isArray(req.body?.tasks) ? req.body.tasks : [],
+      executionLogs: Array.isArray(req.body?.executionLogs) ? req.body.executionLogs : [],
+    },
+    caller.uid
+  );
+  res.json(snapshot);
+});
+
+app.get('/api/command-center/audit', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  res.json({ logs: listCommandCenterAudit(workspaceId, 100) });
+});
+
+app.post('/api/command-center/control', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const action = safeText(req.body?.action, 40);
+  const targetId = safeText(req.body?.targetId, 120);
+  if (!targetId) {
+    res.status(400).json({ error: 'Missing targetId for control action.' });
+    return;
+  }
+
+  const authz = authorizeWorkspaceAction(actorRole, 'execute_workflow');
+  if (!authz.allowed) {
+    recordCommandCenterAudit({
+      workspaceId,
+      actorId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      action:
+        action === 'pause'
+          ? 'pause_execution'
+          : action === 'resume'
+          ? 'resume_execution'
+          : action === 'cancel'
+          ? 'cancel_execution'
+          : 'retry_execution',
+      targetType: 'workflow_execution',
+      targetId,
+      outcome: 'blocked',
+      detail: authz.reason || 'Role not permitted to control executions.',
+    });
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+
+  const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
+  const availableAgents = rawAgents.slice(0, 50).map(
+    (a: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }) => ({
+      id: safeText(a.id, 80),
+      name: safeText(a.name, 80),
+      role: safeText(a.role, 80),
+      instructions: safeText(a.instructions, 1200),
+      capabilities: Array.isArray(a.capabilities) ? a.capabilities.slice(0, 10) : [],
+    })
+  );
+
+  if (action === 'pause') {
+    const out = pauseWorkflowExecution(targetId, workspaceId);
+    recordCommandCenterAudit({
+      workspaceId,
+      actorId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      action: 'pause_execution',
+      targetType: 'workflow_execution',
+      targetId,
+      outcome: out.ok ? 'allowed' : 'error',
+      detail: out.ok ? 'Paused workflow execution.' : out.error || 'Could not pause execution.',
+    });
+    if (!out.ok) {
+      res.status(out.statusCode || 400).json({ error: out.error });
+      return;
+    }
+    res.json({ ok: true, execution: out.execution, state: getWorkspaceWorkflowState(workspaceId) });
+    return;
+  }
+
+  if (action === 'resume') {
+    const out = await resumeWorkflowExecution({
+      executionId: targetId,
+      workspaceId,
+      userId: caller.uid,
+      availableAgents,
+    });
+    recordCommandCenterAudit({
+      workspaceId,
+      actorId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      action: 'resume_execution',
+      targetType: 'workflow_execution',
+      targetId,
+      outcome: out.ok ? 'allowed' : 'error',
+      detail: out.ok ? `Resumed execution (status: ${out.execution?.status}).` : out.error || 'Could not resume execution.',
+    });
+    if (!out.ok) {
+      res.status(out.statusCode || 400).json({ error: out.error });
+      return;
+    }
+    res.json({ ok: true, execution: out.execution, steps: out.steps, state: getWorkspaceWorkflowState(workspaceId) });
+    return;
+  }
+
+  if (action === 'cancel') {
+    const out = cancelWorkflowExecution(targetId, workspaceId);
+    recordCommandCenterAudit({
+      workspaceId,
+      actorId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      action: 'cancel_execution',
+      targetType: 'workflow_execution',
+      targetId,
+      outcome: out.ok ? 'allowed' : 'error',
+      detail: out.ok ? 'Cancelled workflow execution.' : out.error || 'Could not cancel execution.',
+    });
+    if (!out.ok) {
+      res.status(400).json({ error: out.error });
+      return;
+    }
+    res.json({ ok: true, execution: out.execution, state: getWorkspaceWorkflowState(workspaceId) });
+    return;
+  }
+
+  if (action === 'retry') {
+    const out = await retryFailedExecution({
+      executionId: targetId,
+      workspaceId,
+      userId: caller.uid,
+      availableAgents,
+    });
+    recordCommandCenterAudit({
+      workspaceId,
+      actorId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      action: 'retry_execution',
+      targetType: 'workflow_execution',
+      targetId,
+      outcome: out.ok ? 'allowed' : 'error',
+      detail: out.ok ? `Retried execution (status: ${out.execution?.status}).` : out.error || 'Could not retry execution.',
+    });
+    if (!out.ok) {
+      res.status(out.statusCode || 400).json({ error: out.error });
+      return;
+    }
+    res.json({ ok: true, execution: out.execution, steps: out.steps, state: getWorkspaceWorkflowState(workspaceId) });
+    return;
+  }
+
+  if (action === 'record_task_action') {
+    const note = safeText(req.body?.detail, 300) || 'Recorded task control action.';
+    recordCommandCenterAudit({
+      workspaceId,
+      actorId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      action: 'task_control',
+      targetType: 'task',
+      targetId,
+      outcome: 'allowed',
+      detail: note,
+    });
+    res.json({ ok: true });
+    return;
+  }
+
+  res.status(400).json({ error: 'Unsupported control action. Use pause, resume, cancel, retry, or record_task_action.' });
+});
+
+app.post('/api/command-center/export-csv', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+
+  const rawDataset = safeText(req.body?.dataset || 'overview', 20);
+  const dataset: ExportDatasetKind =
+    rawDataset === 'tasks' ||
+    rawDataset === 'workflows' ||
+    rawDataset === 'agents' ||
+    rawDataset === 'audit'
+      ? rawDataset
+      : 'overview';
+
+  const rawTasks = Array.isArray(req.body?.tasks) ? req.body.tasks : [];
+  const snapshot = buildCommandCenterSnapshot(
+    {
+      workspaceId,
+      filters: req.body?.filters && typeof req.body.filters === 'object' ? req.body.filters : undefined,
+      teams: Array.isArray(req.body?.teams) ? req.body.teams : [],
+      agents: Array.isArray(req.body?.agents) ? req.body.agents : [],
+      projects: Array.isArray(req.body?.projects) ? req.body.projects : [],
+      tasks: rawTasks,
+      executionLogs: Array.isArray(req.body?.executionLogs) ? req.body.executionLogs : [],
+    },
+    caller.uid
+  );
+
+  const built = buildCommandCenterCsv(snapshot, dataset, rawTasks);
+  recordCommandCenterAudit({
+    workspaceId,
+    actorId: caller.uid,
+    actorName: caller.name,
+    actorRole: safeText(req.body?.actorRole || caller.role || 'Member', 40),
+    action: 'export_csv',
+    targetType: 'report',
+    targetId: dataset,
+    outcome: 'allowed',
+    detail: `Exported ${dataset} CSV (${built.rowCount} rows, range: ${snapshot.appliedFilters.dateRange}).`,
+  });
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${built.filename}"`);
+  res.send(built.csv);
+});
+
+// ---------------------------------------------------------------------------
+// Global Collaboration Hub Routes (India-First, Global-Ready)
+// ---------------------------------------------------------------------------
+function resolveHubActorRole(req: Request, workspaceId: string, uid: string): ReturnType<typeof normalizeRole> {
+  const claimed = req.body?.actorRole || req.query?.actorRole;
+  // Server-stored hub membership role always takes precedence when present
+  const fallback = claimed ? normalizeRole(claimed) : 'Owner';
+  return getHubRoleForUser(workspaceId, uid, fallback);
+}
+
+app.get('/api/hub/state', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    recordSecurityEvent({
+      workspaceId,
+      userId: caller.uid,
+      actorName: caller.name,
+      actorRole: caller.role,
+      eventType: 'workspace_access_denied',
+      severity: 'high',
+      target: `GET /api/hub/state (${workspaceId})`,
+      detail: membership.reason || 'Cross-workspace access attempt blocked.',
+      ipHash: hashIpAddress(req.ip),
+      outcome: 'blocked',
+    });
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const effectiveRole = getHubRoleForUser(workspaceId, caller.uid, 'Owner');
+  res.json({
+    ...getHubState(workspaceId, caller.uid),
+    effectiveRole,
+  });
+});
+
+app.post('/api/hub/workspaces', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const name = safeText(req.body?.name, 100);
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Workspace name must be at least 2 characters.' });
+    return;
+  }
+  const ws = createHubWorkspace({
+    ownerId: caller.uid,
+    ownerName: caller.name,
+    ownerEmail: caller.email || `${caller.uid}@local.taskverse`,
+    name,
+    industry: safeText(req.body?.industry, 80) || 'Technology',
+    description: safeText(req.body?.description, 300),
+    country: safeText(req.body?.country, 60) || 'India',
+    timezone: safeText(req.body?.timezone, 60) || 'Asia/Kolkata',
+    language: safeText(req.body?.language, 10) || 'en-IN',
+    currency: safeText(req.body?.currency, 10) || 'INR',
+  });
+  bindWorkspaceOwner(ws.id, caller.uid);
+  res.status(201).json({ workspace: ws, state: getHubState(ws.id, caller.uid) });
+});
+
+app.put('/api/hub/preferences', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'edit_workspace');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const preferences = updateHubPreferences({
+    workspaceId,
+    actorName: caller.name,
+    actorRole,
+    language: safeText(req.body?.language, 10),
+    timezone: safeText(req.body?.timezone, 60),
+    currency: safeText(req.body?.currency, 10),
+    country: safeText(req.body?.country, 60),
+  });
+  res.json({ preferences, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.post('/api/hub/invitations', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const targetRole = safeText(req.body?.role, 30) || 'Member';
+  const authz = authorizeWorkspaceAction(actorRole, 'invite_member', targetRole);
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const email = safeEmail(req.body?.email);
+  const name = safeText(req.body?.name, 80);
+  if (!email) {
+    res.status(400).json({ error: 'Enter a valid email address.' });
+    return;
+  }
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Enter invitee full name (at least 2 characters).' });
+    return;
+  }
+  const invitation = createHubInvitation({
+    workspaceId,
+    invitedById: caller.uid,
+    invitedByName: caller.name,
+    actorRole,
+    name,
+    email,
+    role: targetRole,
+    country: safeText(req.body?.country, 60) || 'India',
+    phoneCountryCode: safeText(req.body?.phoneCountryCode, 10) || '+91',
+    timezone: safeText(req.body?.timezone, 60) || 'Asia/Kolkata',
+  });
+  recordSecurityEvent({
+    workspaceId,
+    userId: caller.uid,
+    actorName: caller.name,
+    actorRole,
+    eventType: 'invitation_created',
+    severity: 'info',
+    target: `${email} (${targetRole})`,
+    detail: 'Queued in-app workspace invitation (no email provider configured).',
+    ipHash: hashIpAddress(req.ip),
+    outcome: 'allowed',
+  });
+  res.status(201).json({ invitation, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.post('/api/hub/invitations/:id/respond', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const action = safeText(req.body?.action, 16);
+  if (action !== 'accept' && action !== 'reject' && action !== 'revoke') {
+    res.status(400).json({ error: 'Action must be accept, reject, or revoke.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (action === 'revoke') {
+    if (!membership.allowed) {
+      res.status(403).json({ error: membership.reason });
+      return;
+    }
+    const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+    const authz = authorizeWorkspaceAction(actorRole, 'invite_member');
+    if (!authz.allowed) {
+      res.status(403).json({ error: authz.reason });
+      return;
+    }
+  } else if (!membership.allowed) {
+    // Allow an authenticated invitee whose email matches the pending invitation to accept/reject
+    const pre = getHubState(workspaceId, caller.uid).invitations.find(
+      (i) => i.id === req.params.id && i.status === 'Pending In-App'
+    );
+    if (!pre || !caller.email || pre.email.toLowerCase() !== caller.email.toLowerCase()) {
+      res.status(403).json({ error: 'You are not authorized to respond to this invitation.' });
+      return;
+    }
+    if (action === 'accept') {
+      grantWorkspaceMember(workspaceId, pre.invitedById, caller.uid);
+    }
+  }
+  const out = respondHubInvitation({
+    workspaceId,
+    invitationId: safeText(req.params.id, 100),
+    action,
+    actorId: caller.uid,
+    actorName: caller.name,
+    actorRole: resolveHubActorRole(req, workspaceId, caller.uid),
+  });
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  res.json({ ...out, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.patch('/api/hub/members/:id/role', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const newRole = safeText(req.body?.role, 30);
+  const authz = authorizeWorkspaceAction(actorRole, 'change_role', newRole);
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const out = updateHubMemberRole({
+    workspaceId,
+    memberId: safeText(req.params.id, 100),
+    newRole,
+    actorName: caller.name,
+    actorRole,
+  });
+  if (!out.ok) {
+    recordSecurityEvent({
+      workspaceId,
+      userId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      eventType: 'permission_denied',
+      severity: 'warning',
+      target: `PATCH /api/hub/members/${req.params.id}/role`,
+      detail: out.error,
+      ipHash: hashIpAddress(req.ip),
+      outcome: 'blocked',
+    });
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  recordSecurityEvent({
+    workspaceId,
+    userId: caller.uid,
+    actorName: caller.name,
+    actorRole,
+    eventType: 'member_role_changed',
+    severity: 'warning',
+    target: `${out.member.email}`,
+    detail: `Updated workspace member role to ${out.member.role}.`,
+    ipHash: hashIpAddress(req.ip),
+    outcome: 'allowed',
+  });
+  res.json({ ...out, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.delete('/api/hub/members/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'remove_member');
+  if (!authz.allowed) {
+    recordSecurityEvent({
+      workspaceId,
+      userId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      eventType: 'permission_denied',
+      severity: 'warning',
+      target: `DELETE /api/hub/members/${req.params.id}`,
+      detail: authz.reason || 'Unauthorized member removal attempt.',
+      ipHash: hashIpAddress(req.ip),
+      outcome: 'blocked',
+    });
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const removedUid = getMemberUserId(workspaceId, safeText(req.params.id, 100));
+  const out = removeHubMember({
+    workspaceId,
+    memberId: safeText(req.params.id, 100),
+    actorName: caller.name,
+    actorRole,
+  });
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  if (removedUid) revokeWorkspaceMember(workspaceId, removedUid);
+  recordSecurityEvent({
+    workspaceId,
+    userId: caller.uid,
+    actorName: caller.name,
+    actorRole,
+    eventType: 'member_removed',
+    severity: 'warning',
+    target: safeText(req.params.id, 100),
+    detail: 'Removed member and revoked active workspace access immediately.',
+    ipHash: hashIpAddress(req.ip),
+    outcome: 'allowed',
+  });
+  res.json({ ok: true, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.post('/api/hub/projects', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'create_project');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const name = safeText(req.body?.name, 120);
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Project name must be at least 2 characters.' });
+    return;
+  }
+  const project = createHubProject({
+    workspaceId,
+    name,
+    description: safeText(req.body?.description, 500),
+    ownerName: caller.name,
+    actorRole,
+    memberIds: Array.isArray(req.body?.memberIds) ? req.body.memberIds : [],
+    agentIds: Array.isArray(req.body?.agentIds) ? req.body.agentIds : [],
+  });
+  res.status(201).json({ project, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.post('/api/hub/tasks', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'assign_task');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const title = safeText(req.body?.title, 140);
+  if (title.length < 2) {
+    res.status(400).json({ error: 'Task title must be at least 2 characters.' });
+    return;
+  }
+  const task = createHubTask({
+    workspaceId,
+    projectId: safeText(req.body?.projectId, 100) || undefined,
+    title,
+    description: safeText(req.body?.description, 800),
+    assigneeType: req.body?.assigneeType === 'agent' ? 'agent' : 'human',
+    assigneeId: safeText(req.body?.assigneeId, 100) || caller.uid,
+    assigneeName: safeText(req.body?.assigneeName, 100) || caller.name,
+    priority: safeText(req.body?.priority, 20),
+    requiresApproval: Boolean(req.body?.requiresApproval),
+    createdBy: caller.name,
+    actorRole,
+  });
+  res.status(201).json({ task, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.patch('/api/hub/tasks/:id/status', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const status = safeText(req.body?.status, 30) as 'To Do' | 'In Progress' | 'In Review' | 'Completed' | 'Changes Requested' | 'Rejected';
+  const validStatuses = ['To Do', 'In Progress', 'In Review', 'Completed', 'Changes Requested', 'Rejected'];
+  if (!validStatuses.includes(status)) {
+    res.status(400).json({ error: 'Invalid task status.' });
+    return;
+  }
+  const isReviewAction = status === 'Rejected' || status === 'Changes Requested';
+  const authz = authorizeWorkspaceAction(actorRole, isReviewAction ? 'review_work' : 'update_assigned_task');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const out = updateHubTaskStatus({
+    workspaceId,
+    taskId: safeText(req.params.id, 100),
+    status,
+    outputSummary: safeText(req.body?.outputSummary, 1000) || undefined,
+    actorName: caller.name,
+    actorRole,
+  });
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  res.json({ ...out, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.post('/api/hub/messages', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'send_message');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const body = safeText(req.body?.body, 2000);
+  if (!body) {
+    res.status(400).json({ error: 'Message cannot be empty.' });
+    return;
+  }
+  const message = postHubMessage({
+    workspaceId,
+    channelType: req.body?.channelType === 'project' ? 'project' : 'workspace',
+    projectId: safeText(req.body?.projectId, 100) || undefined,
+    senderId: caller.uid,
+    senderName: caller.name,
+    senderRole: actorRole,
+    senderType: req.body?.senderType === 'agent' ? 'agent' : 'human',
+    body,
+  });
+  res.status(201).json({ message, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.post('/api/hub/tasks/:id/comments', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'comment_task');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const out = addHubTaskComment({
+    workspaceId,
+    taskId: safeText(req.params.id, 100),
+    authorId: caller.uid,
+    authorName: caller.name,
+    authorRole: actorRole,
+    body: safeText(req.body?.body, 1500),
+  });
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  res.status(201).json({ ...out, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.post('/api/hub/files', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'send_message');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const out = uploadHubFile({
+    workspaceId,
+    projectId: safeText(req.body?.projectId, 100) || undefined,
+    originalName: safeText(req.body?.originalName, 120),
+    mimeType: safeText(req.body?.mimeType, 80),
+    contentBase64: typeof req.body?.contentBase64 === 'string' ? req.body.contentBase64 : '',
+    uploadedById: caller.uid,
+    uploadedByName: caller.name,
+    actorRole,
+  });
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  res.status(201).json({ file: out.file, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.get('/api/hub/files/:id/download', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const out = resolveHubFileForDownload(workspaceId, safeText(req.params.id, 100));
+  if (!out.ok) {
+    res.status(out.status).json({ error: out.error });
+    return;
+  }
+  res.setHeader('Content-Type', out.file.mimeType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', `attachment; filename="${out.file.originalName.replace(/"/g, '')}"`);
+  res.sendFile(out.filePath);
+});
+
+app.delete('/api/hub/files/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'create_project');
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const ok = deleteHubFile(workspaceId, safeText(req.params.id, 100), caller.name, actorRole);
+  if (!ok) {
+    res.status(404).json({ error: 'Shared file not found.' });
+    return;
+  }
+  res.json({ ok: true, state: getHubState(workspaceId, caller.uid) });
+});
+
+app.post('/api/hub/notifications/read', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const marked = markHubNotificationsRead(workspaceId, safeText(req.body?.notificationId, 100) || undefined);
+  res.json({ ok: true, marked, state: getHubState(workspaceId, caller.uid) });
+});
+
+// ---------------------------------------------------------------------------
+// Enterprise Security Center Routes (Sessions, Audit, Policies, Privacy)
+// ---------------------------------------------------------------------------
+app.get('/api/security/overview', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    recordSecurityEvent({
+      workspaceId,
+      userId: caller.uid,
+      actorName: caller.name,
+      actorRole: caller.role,
+      eventType: 'workspace_access_denied',
+      severity: 'high',
+      target: `GET /api/security/overview (${workspaceId})`,
+      detail: membership.reason || 'Cross-workspace security overview access blocked.',
+      ipHash: hashIpAddress(req.ip),
+      outcome: 'blocked',
+    });
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const effectiveRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const sessions = [...activeSessions.entries()]
+    .filter(([, s]) => s.userId === caller.uid && Date.now() - s.createdAt <= SESSION_TTL_MS)
+    .map(([token, s]) => ({
+      sessionId: s.sessionId,
+      userAgent: s.userAgent,
+      createdAt: new Date(s.createdAt).toISOString(),
+      lastSeenAt: new Date(s.lastSeenAt).toISOString(),
+      current: token === caller.rawToken,
+    }))
+    .sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt.localeCompare(a.lastSeenAt));
+
+  const hubState = getHubState(workspaceId, caller.uid);
+  const pendingInvitations = hubState.invitations.filter((i) => i.status === 'Pending In-App');
+  const events = listSecurityEvents({ workspaceId, userId: caller.uid, limit: 80 });
+  const warnings = getSecurityWarnings(workspaceId, caller.uid);
+  const agentPolicy = getAgentSecurityPolicy(workspaceId);
+  const permissionChanges = events.filter(
+    (e) =>
+      e.eventType === 'member_role_changed' ||
+      e.eventType === 'member_removed' ||
+      e.eventType === 'agent_policy_updated'
+  );
+
+  res.json({
+    account: {
+      uid: caller.uid,
+      name: caller.name,
+      email: caller.email,
+      authSource: caller.authSource,
+      effectiveRole,
+      sessionManagementSupported: caller.authSource === 'local_session',
+      emailVerificationNote:
+        caller.authSource === 'firebase_auth'
+          ? 'Verified via Firebase RS256 ID token. Firebase session revocation is managed in Firebase Auth.'
+          : 'Authenticated via scrypt password hash and in-memory Bearer token with 24h TTL and lockout protection.',
+    },
+    workspace: {
+      workspaceId,
+      privateIsolation: true,
+      activeMembersCount: hubState.members.length,
+      pendingInvitationsCount: pendingInvitations.length,
+      pendingInvitations,
+    },
+    sessions,
+    toolCategories: AGENT_TOOL_CATEGORIES,
+    agentPolicy,
+    warnings,
+    permissionChanges,
+    events,
+    privacy: {
+      storageSummary:
+        'Workspace hub, security logs, and policies store locally in data/*.json (mode 0600) with hashed IP indicators. Cloud records remain in Firestore under owner/member security rules.',
+      dataExportSupported: true,
+      accountDeletionSupported: caller.authSource === 'local_session',
+      firestoreRulesModified: false,
+      enterpriseCertificationClaimed: false,
+    },
+  });
+});
+
+app.post('/api/security/sessions/:sessionId/revoke', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  if (caller.authSource !== 'local_session') {
+    res.status(400).json({
+      error: 'Individual server session revocation applies only to local sessions. Use Firebase Auth sign-out for Google/Firebase sessions.',
+    });
+    return;
+  }
+  const targetSessionId = safeText(req.params.sessionId, 80);
+  let foundToken: string | null = null;
+  for (const [token, rec] of activeSessions.entries()) {
+    if (rec.sessionId === targetSessionId && rec.userId === caller.uid) {
+      foundToken = token;
+      break;
+    }
+  }
+  if (!foundToken) {
+    res.status(404).json({ error: 'Session not found for your account.' });
+    return;
+  }
+  activeSessions.delete(foundToken);
+  recordSecurityEvent({
+    userId: caller.uid,
+    actorName: caller.name,
+    actorRole: caller.role,
+    eventType: 'session_revoked',
+    severity: 'warning',
+    target: targetSessionId,
+    detail: 'User revoked an active session token.',
+    ipHash: hashIpAddress(req.ip),
+    outcome: 'allowed',
+  });
+  res.json({ ok: true, revokedCurrent: foundToken === caller.rawToken });
+});
+
+app.post('/api/security/sessions/revoke-others', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  if (caller.authSource !== 'local_session') {
+    res.status(400).json({
+      error: 'Revoking other sessions is supported for local server sessions only.',
+    });
+    return;
+  }
+  let revoked = 0;
+  for (const [token, rec] of activeSessions.entries()) {
+    if (rec.userId === caller.uid && token !== caller.rawToken) {
+      activeSessions.delete(token);
+      revoked += 1;
+    }
+  }
+  recordSecurityEvent({
+    userId: caller.uid,
+    actorName: caller.name,
+    actorRole: caller.role,
+    eventType: 'sessions_revoked_all',
+    severity: 'warning',
+    target: 'other_sessions',
+    detail: `Revoked ${revoked} other active session(s).`,
+    ipHash: hashIpAddress(req.ip),
+    outcome: 'allowed',
+  });
+  res.json({ ok: true, revoked });
+});
+
+app.put('/api/security/agent-policy', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(actorRole, 'manage_security');
+  if (!authz.allowed) {
+    recordSecurityEvent({
+      workspaceId,
+      userId: caller.uid,
+      actorName: caller.name,
+      actorRole,
+      eventType: 'permission_denied',
+      severity: 'high',
+      target: `PUT /api/security/agent-policy (${workspaceId})`,
+      detail: authz.reason || 'Non-Owner attempted to modify AI agent security policy.',
+      ipHash: hashIpAddress(req.ip),
+      outcome: 'blocked',
+    });
+    res.status(403).json({ error: authz.reason });
+    return;
+  }
+  const policy = updateAgentSecurityPolicy({
+    workspaceId,
+    allowedToolCategories: req.body?.allowedToolCategories,
+    requireApprovalForExternal: req.body?.requireApprovalForExternal,
+    requireApprovalForDelete: req.body?.requireApprovalForDelete,
+    requireApprovalForSecurity: req.body?.requireApprovalForSecurity,
+    maxRunsPerMinute: req.body?.maxRunsPerMinute,
+    blockUnknownTools: req.body?.blockUnknownTools,
+    actorId: caller.uid,
+    actorName: caller.name,
+    actorRole,
+  });
+  res.json({ policy });
+});
+
+app.post('/api/security/agent-check', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const agentId = safeText(req.body?.agentId, 80) || 'agent-unknown';
+  const agentName = safeText(req.body?.agentName, 80) || 'AI Agent';
+  const toolCategory = safeText(req.body?.toolCategory, 40) || 'unknown';
+  const result = evaluateAgentAction({
+    workspaceId,
+    agentId,
+    agentName,
+    toolCategory,
+    humanApproved: Boolean(req.body?.humanApproved),
+    actorId: caller.uid,
+    actorName: caller.name,
+    actorRole,
+  });
+  res.status(result.status).json(result);
+});
+
+app.get('/api/security/audit', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const events = listSecurityEvents({
+    workspaceId,
+    userId: caller.uid,
+    eventType: safeText(String(req.query.eventType || ''), 40) || undefined,
+    severity: safeText(String(req.query.severity || ''), 20) || undefined,
+    limit: 120,
+  });
+  res.json({ events });
+});
+
+app.get('/api/security/export', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    account: {
+      uid: caller.uid,
+      name: caller.name,
+      email: caller.email,
+      authSource: caller.authSource,
+    },
+    sessions: [...activeSessions.entries()]
+      .filter(([, s]) => s.userId === caller.uid)
+      .map(([, s]) => ({
+        sessionId: s.sessionId,
+        userAgent: s.userAgent,
+        createdAt: new Date(s.createdAt).toISOString(),
+        lastSeenAt: new Date(s.lastSeenAt).toISOString(),
+      })),
+    collaborationData: exportUserHubData(workspaceId, caller.uid),
+    agentSecurityPolicy: getAgentSecurityPolicy(workspaceId),
+    securityEvents: listSecurityEvents({ workspaceId, userId: caller.uid, limit: 200 }),
+  };
+  recordSecurityEvent({
+    workspaceId,
+    userId: caller.uid,
+    actorName: caller.name,
+    actorRole: resolveHubActorRole(req, workspaceId, caller.uid),
+    eventType: 'data_exported',
+    severity: 'info',
+    target: `privacy-export-${workspaceId}.json`,
+    detail: 'User exported personal account, workspace metadata, and security audit archive.',
+    ipHash: hashIpAddress(req.ip),
+    outcome: 'allowed',
+  });
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', `attachment; filename="taskverse-privacy-export-${workspaceId}.json"`);
+  res.send(JSON.stringify(payload, null, 2));
+});
+
+app.delete('/api/security/account', requireVerifiedAuth, (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const confirmation = typeof req.body?.confirmation === 'string' ? req.body.confirmation.trim() : '';
+  if (confirmation !== 'DELETE MY ACCOUNT') {
+    res.status(400).json({
+      error: 'Type DELETE MY ACCOUNT exactly to confirm permanent account deletion.',
+    });
+    return;
+  }
+
+  // Revoke server-side memberships and anonymize security artifacts
+  const hubMembershipsRemoved = revokeUserHubMemberships(caller.uid);
+  const workspaceAccessRevoked = revokeUserFromAllWorkspaces(caller.uid);
+  removeBYOKForUser(caller.uid);
+
+  let sessionsRevoked = 0;
+  for (const [token, rec] of activeSessions.entries()) {
+    if (rec.userId === caller.uid) {
+      activeSessions.delete(token);
+      sessionsRevoked += 1;
+    }
+  }
+
+  if (caller.authSource === 'local_session') {
+    const existing = usersById.get(caller.uid);
+    if (existing) {
+      usersByEmail.delete(existing.email);
+      usersById.delete(existing.id);
+    }
+  }
+
+  purgeUserSecurityArtifacts(caller.uid);
+  recordSecurityEvent({
+    actorName: 'Deleted Account',
+    actorRole: 'Anonymous',
+    eventType: 'account_deleted',
+    severity: 'warning',
+    target: 'account',
+    detail: `Completed deletion: ${sessionsRevoked} session(s) revoked, ${hubMembershipsRemoved} hub membership(s) removed.`,
+    outcome: 'allowed',
+  });
+
+  res.json({
+    ok: true,
+    sessionsRevoked,
+    hubMembershipsRemoved,
+    workspaceAccessRevoked,
+    firebaseNote:
+      caller.authSource === 'firebase_auth'
+        ? 'Server workspace memberships and cached keys were removed. To delete your Google/Firebase Auth identity itself, complete re-authenticated deletion in Firebase Auth.'
+        : 'Local account, credentials, and all active sessions were permanently removed.',
+  });
 });
 
 // ---------------------------------------------------------------------------

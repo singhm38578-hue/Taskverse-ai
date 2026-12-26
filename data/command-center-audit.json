@@ -1,0 +1,15 @@
+[
+  {
+    "workspaceId": "ws-hub-1798295543416-6d3d",
+    "actorId": "usr_bba94085776369de",
+    "actorName": "Sec Guest",
+    "actorRole": "Guest",
+    "action": "cancel_execution",
+    "targetType": "workflow_execution",
+    "targetId": "exec-1",
+    "outcome": "blocked",
+    "detail": "Role \"Guest\" is not authorized to perform \"execute_workflow\". Required: Owner, Admin, Manager.",
+    "id": "ccaud-1798295543897-152c",
+    "timestamp": "2026-12-26T14:32:23.897Z"
+  }
+]

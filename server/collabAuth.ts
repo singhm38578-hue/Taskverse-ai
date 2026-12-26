@@ -1,4 +1,4 @@
-export type CanonicalRole = 'Owner' | 'Admin' | 'Manager' | 'Member' | 'Contributor' | 'Reviewer' | 'Viewer';
+export type CanonicalRole = 'Owner' | 'Admin' | 'Manager' | 'Member' | 'Contributor' | 'Reviewer' | 'Guest' | 'Viewer';
 
 export type WorkspaceAction =
   | 'edit_workspace'
@@ -33,6 +33,7 @@ const ROLE_LEVEL: Record<CanonicalRole, number> = {
   Member: 1,
   Contributor: 1,
   Reviewer: 1,
+  Guest: 0,
   Viewer: 0,
 };
 
@@ -71,12 +72,13 @@ export function normalizeRole(raw: unknown): CanonicalRole {
     'Member',
     'Contributor',
     'Reviewer',
+    'Guest',
     'Viewer',
   ];
   if (typeof raw === 'string' && valid.includes(raw as CanonicalRole)) {
     return raw as CanonicalRole;
   }
-  return 'Viewer';
+  return 'Guest';
 }
 
 export function authorizeWorkspaceAction(

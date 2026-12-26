@@ -23,6 +23,7 @@ import { AIAgent, PageRoute, Project, WorkflowExecutionRecord } from '../types';
 import { AI_TEAM_TEMPLATES, AITeamTemplate } from '../data/aiTeamTemplates';
 import { HERO_IMAGE, COLLAB_IMAGE, FOUNDER_AVATAR } from '../data/seed';
 import { MetaLine, SafeImage, formatTimeAgo, primaryButtonClass, secondaryButtonClass } from '../components/ui';
+import { TaskverseLogo } from '../components/TaskverseLogo';
 
 const TEMPLATE_ICONS: Record<AITeamTemplate['iconKey'], React.ComponentType<{ className?: string }>> = {
   megaphone: Megaphone,
@@ -120,9 +121,9 @@ export function LandingPage({
           <button
             type="button"
             onClick={() => onNavigate('landing')}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer"
           >
-            TASKVERSE AI
+            <TaskverseLogo size={28} variant="auto" className="text-base" />
           </button>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
@@ -705,8 +706,8 @@ export function LandingPage({
       <footer className="border-t border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0B1120]">
         <div className="max-w-[1280px] mx-auto px-5 sm:px-8 py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
           <div>
-            <div className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              TASKVERSE AI
+            <div className="inline-flex items-center">
+              <TaskverseLogo size={24} variant="auto" className="text-sm" />
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               Build Your Team. Automate Your Work. Grow Together.
@@ -717,6 +718,7 @@ export function LandingPage({
             <button type="button" onClick={handleStartBuilder} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">AI Team Builder</button>
             <button type="button" onClick={() => onNavigate('marketplace')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Marketplace</button>
             <button type="button" onClick={() => onNavigate('security')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Security</button>
+            <button type="button" onClick={() => onNavigate('brand-kit')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Brand Kit</button>
             <button type="button" onClick={() => onNavigate('pricing')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Pricing</button>
             <button type="button" onClick={() => onNavigate('help')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Help</button>
             <button type="button" onClick={() => onNavigate('privacy')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">Privacy</button>

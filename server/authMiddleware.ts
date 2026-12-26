@@ -150,6 +150,19 @@ export function grantWorkspaceMember(workspaceId: string, actorUid: string, targ
   return true;
 }
 
+export function revokeWorkspaceMember(workspaceId: string, targetUid: string): void {
+  const members = workspaceMembers.get(workspaceId);
+  if (members) members.delete(targetUid);
+}
+
+export function revokeUserFromAllWorkspaces(targetUid: string): number {
+  let count = 0;
+  for (const [, members] of workspaceMembers.entries()) {
+    if (members.delete(targetUid)) count += 1;
+  }
+  return count;
+}
+
 async function checkFirestoreWorkspaceMembership(
   workspaceId: string,
   caller: VerifiedCaller
@@ -230,10 +243,21 @@ export function extractBearerToken(req: Request): string | null {
   return token.length > 0 && token.length <= 4096 ? token : null;
 }
 
-export function createAuthMiddleware(resolveLocalSession: LocalSessionResolver) {
+export function createAuthMiddleware(
+  resolveLocalSession: LocalSessionResolver,
+  options?: {
+    onUnauthorized?: (info: { reason: 'missing_token' | 'invalid_token'; path: string; method: string; ip?: string }) => void;
+  }
+) {
   return async function requireVerifiedAuth(req: Request, res: Response, next: NextFunction) {
     const token = extractBearerToken(req);
     if (!token) {
+      options?.onUnauthorized?.({
+        reason: 'missing_token',
+        path: req.originalUrl || req.path,
+        method: req.method,
+        ip: req.ip,
+      });
       res.status(401).json({
         code: 'AUTH_REQUIRED',
         error: 'Authentication required. Please sign in to use live AI, API key, or usage endpoints.',
@@ -278,6 +302,12 @@ export function createAuthMiddleware(resolveLocalSession: LocalSessionResolver) 
       );
     }
 
+    options?.onUnauthorized?.({
+      reason: 'invalid_token',
+      path: req.originalUrl || req.path,
+      method: req.method,
+      ip: req.ip,
+    });
     res.status(401).json({
       code: 'AUTH_INVALID',
       error: 'Invalid or expired authentication token. Please sign in again.',
