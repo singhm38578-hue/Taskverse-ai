@@ -119,6 +119,43 @@ import {
   evaluateWorkWithAI,
 } from './server/workforceLearningEngine.ts';
 import {
+  SOCIAL_AI_TEAM_ROLES,
+  SOCIAL_PLATFORM_LIST,
+  SOCIAL_PLATFORM_SPECS,
+  appendSocialLog,
+  cleanText as cleanSocialText,
+  createRecurringSocialRule,
+  createSocialPost,
+  deleteRecurringSocialRule,
+  disconnectSocialAccount,
+  getPlatformCredentials,
+  getSocialPost,
+  getTokenVaultMode,
+  isValidSocialPlatform,
+  listWorkspaceSocialData,
+  toggleRecurringSocialRule,
+  updateSocialPost,
+} from './server/socialMediaStore.ts';
+import type { SocialPlatformId } from './server/socialMediaStore.ts';
+import {
+  SOCIAL_OAUTH_STATE_COOKIE,
+  buildSocialOAuthAuthorizationUrl,
+  consumeSocialOAuthState,
+  exchangeSocialCodeAndConnect,
+  getSocialCallbackUrl,
+  parseCookieHeader,
+  renderSocialOAuthCallbackHtml,
+} from './server/socialMediaOAuth.ts';
+import {
+  getSocialSchedulerStatus,
+  publishSocialPostNow,
+  refreshLiveAnalyticsForAccount,
+  refreshSocialAccountToken,
+  runDueSocialJobs,
+  startSocialScheduler,
+} from './server/socialMediaPublisher.ts';
+import { generateSocialContentWithAI } from './server/socialMediaAI.ts';
+import {
   createWebhook,
   deleteWebhook,
   getIntegrationsStatus,
@@ -212,6 +249,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '256kb' }));
 
@@ -2103,6 +2141,767 @@ app.post('/api/workforce-learning/reports/weekly', requireVerifiedAuth, async (r
     detail: `${report.totalEvaluated} evaluation(s) · Avg score: ${report.averageScore ?? 'N/A'}`,
   });
   res.status(201).json({ report });
+});
+
+// ---------------------------------------------------------------------------
+// Social Media Command Center & Official 3P OAuth Routes
+// ---------------------------------------------------------------------------
+const SOCIAL_STATE_COOKIE_OPTS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/callback/social',
+};
+
+function canManageSocial(role: string): boolean {
+  return role === 'Owner' || role === 'Admin' || role === 'Manager';
+}
+
+function canEditSocialContent(role: string): boolean {
+  return role !== 'Guest' && role !== 'Viewer';
+}
+
+// Official OAuth callback (both with and without trailing slash; never returns 502/503/504)
+app.get(
+  ['/auth/callback/social/:platform', '/auth/callback/social/:platform/'],
+  async (req: Request, res: Response) => {
+    const rawPlatform = req.params.platform;
+    if (!isValidSocialPlatform(rawPlatform)) {
+      res.status(400).type('html').send('<!doctype html><html><body><p>Unsupported social platform.</p></body></html>');
+      return;
+    }
+    const platform: SocialPlatformId = rawPlatform;
+    const error = typeof req.query.error === 'string' ? req.query.error : undefined;
+    const errorDesc = typeof req.query.error_description === 'string' ? req.query.error_description : undefined;
+    const code = typeof req.query.code === 'string' ? req.query.code : undefined;
+    const state = typeof req.query.state === 'string' ? req.query.state : undefined;
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const stateNonce = cookies[SOCIAL_OAUTH_STATE_COOKIE];
+
+    res.clearCookie(SOCIAL_OAUTH_STATE_COOKIE, SOCIAL_STATE_COOKIE_OPTS);
+
+    if (error) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderSocialOAuthCallbackHtml(false, platform, errorDesc || error));
+      return;
+    }
+
+    const stateRecord = consumeSocialOAuthState(state, stateNonce, platform);
+    if (!code || !stateRecord) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderSocialOAuthCallbackHtml(false, platform, 'Invalid or expired OAuth state. Please try connecting again.'));
+      return;
+    }
+
+    try {
+      await exchangeSocialCodeAndConnect({ platform, code, stateRecord });
+      res.status(200).type('html').send(renderSocialOAuthCallbackHtml(true, platform));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'OAuth token exchange failed.';
+      appendSocialLog({
+        workspaceId: stateRecord.workspaceId,
+        level: 'error',
+        category: 'oauth',
+        platform,
+        actor: stateRecord.userName || 'Owner',
+        message: `OAuth callback failed for ${SOCIAL_PLATFORM_SPECS[platform].name}: ${msg}`,
+      });
+      res.status(500).type('html').send(renderSocialOAuthCallbackHtml(false, platform, msg));
+    }
+  }
+);
+
+app.get('/api/social/state', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId.trim() : '';
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+
+  const data = listWorkspaceSocialData(workspaceId);
+  const platforms = SOCIAL_PLATFORM_LIST.map((pid) => {
+    const spec = SOCIAL_PLATFORM_SPECS[pid];
+    const creds = getPlatformCredentials(pid);
+    const connectedAccounts = data.accounts.filter((a) => a.platform === pid);
+    return {
+      id: spec.id,
+      name: spec.name,
+      shortName: spec.shortName,
+      authStandard: spec.authStandard,
+      scopes: spec.scopes,
+      configured: creds.configured,
+      missingEnvVars: creds.missingEnvVars,
+      requiredClientIdEnvVars: spec.clientIdEnvVars,
+      requiredClientSecretEnvVars: spec.clientSecretEnvVars,
+      callbackUrl: getSocialCallbackUrl(pid),
+      maxCharacters: spec.maxCharacters,
+      rateLimitPerHour: spec.rateLimitPerHour,
+      supportsDirectTextPost: spec.supportsDirectTextPost,
+      mediaNote: spec.mediaNote,
+      developerPortalUrl: spec.developerPortalUrl,
+      requiredReviewNote: spec.requiredReviewNote,
+      apiTierNote: spec.apiTierNote,
+      connectedCount: connectedAccounts.filter((a) => a.status === 'connected').length,
+    };
+  });
+
+  const failedPosts = data.posts.filter((p) => p.status === 'failed');
+  res.json({
+    workspaceId,
+    tokenVaultMode: getTokenVaultMode(),
+    geminiConfigured: getProviderStatus().configured,
+    scheduler: getSocialSchedulerStatus(workspaceId),
+    platforms,
+    aiRoles: SOCIAL_AI_TEAM_ROLES,
+    accounts: data.accounts,
+    posts: data.posts,
+    recurringRules: data.recurringRules,
+    analytics: data.analytics,
+    logs: data.logs,
+    alerts: failedPosts.map((p) => ({
+      postId: p.id,
+      platform: p.platform,
+      title: p.title || p.content.slice(0, 60),
+      error: p.lastError || 'Publishing failed',
+      errorType: p.lastErrorType,
+      nextRetryAt: p.nextRetryAt,
+      retryCount: p.retryCount,
+      updatedAt: p.updatedAt,
+    })),
+    summary: {
+      connectedAccounts: data.accounts.filter((a) => a.status === 'connected').length,
+      scheduledPosts: data.posts.filter((p) => p.status === 'scheduled').length,
+      publishedPosts: data.posts.filter((p) => p.status === 'published').length,
+      failedPosts: failedPosts.length,
+      pendingApprovals: data.posts.filter((p) => p.status === 'pending_approval').length,
+      pausedPosts: data.posts.filter((p) => p.status === 'paused').length,
+      activeWorkflows: data.recurringRules.filter((r) => !r.paused).length,
+    },
+  });
+});
+
+app.get('/api/social/oauth/url', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId.trim() : '';
+  const platform = typeof req.query.platform === 'string' ? req.query.platform.trim() : '';
+  if (!caller || !workspaceId || !isValidSocialPlatform(platform)) {
+    res.status(400).json({ error: 'Valid workspaceId and platform are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can connect social accounts.' });
+    return;
+  }
+
+  const built = buildSocialOAuthAuthorizationUrl({
+    workspaceId,
+    platform,
+    userId: caller.uid,
+    userName: caller.name || caller.email || 'Owner',
+  });
+  if (!built.ok) {
+    res.status(400).json({
+      error: built.error,
+      missingEnvVars: built.missingEnvVars,
+      redirectUri: built.redirectUri,
+      configured: false,
+    });
+    return;
+  }
+
+  res.cookie(SOCIAL_OAUTH_STATE_COOKIE, built.nonce, {
+    ...SOCIAL_STATE_COOKIE_OPTS,
+    maxAge: 10 * 60 * 1000,
+  });
+  res.json({ url: built.url, redirectUri: built.redirectUri, platform });
+});
+
+app.delete('/api/social/accounts/:accountId', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId =
+    typeof req.query.workspaceId === 'string'
+      ? req.query.workspaceId.trim()
+      : String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can disconnect social accounts.' });
+    return;
+  }
+  const ok = disconnectSocialAccount(workspaceId, req.params.accountId);
+  if (!ok) {
+    res.status(404).json({ error: 'Social account not found in this workspace.' });
+    return;
+  }
+  appendSocialLog({
+    workspaceId,
+    level: 'info',
+    category: 'oauth',
+    actor: caller.name || caller.email || 'Owner',
+    message: `Disconnected social account (${req.params.accountId}) and purged encrypted tokens.`,
+  });
+  res.json({ disconnected: true });
+});
+
+app.post('/api/social/accounts/:accountId/refresh', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || req.query.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can refresh account tokens.' });
+    return;
+  }
+  const result = await refreshSocialAccountToken(workspaceId, req.params.accountId, caller.name || 'Owner');
+  if (!result.ok) {
+    res.status(400).json(result);
+    return;
+  }
+  res.json(result);
+});
+
+app.post('/api/social/posts', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  const platform = req.body?.platform;
+  const content = cleanSocialText(req.body?.content, 10000);
+  if (!caller || !workspaceId || !isValidSocialPlatform(platform) || !content) {
+    res.status(400).json({ error: 'workspaceId, valid platform, and content are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canEditSocialContent(role)) {
+    res.status(403).json({ error: 'Viewers and Guests cannot create social posts.' });
+    return;
+  }
+
+  const created = createSocialPost({
+    workspaceId,
+    platform,
+    accountId: typeof req.body?.accountId === 'string' ? req.body.accountId : undefined,
+    title: typeof req.body?.title === 'string' ? req.body.title : undefined,
+    content,
+    hashtags: Array.isArray(req.body?.hashtags) ? req.body.hashtags : [],
+    mediaUrl: typeof req.body?.mediaUrl === 'string' ? req.body.mediaUrl : undefined,
+    boardId: typeof req.body?.boardId === 'string' ? req.body.boardId : undefined,
+    sourceAgentRole: typeof req.body?.sourceAgentRole === 'string' ? req.body.sourceAgentRole : undefined,
+    contentType: typeof req.body?.contentType === 'string' ? req.body.contentType : 'post',
+    // Approval required by default for safety
+    requiresApproval: req.body?.requiresApproval === false && canManageSocial(role) ? false : true,
+    scheduledAt: typeof req.body?.scheduledAt === 'string' ? req.body.scheduledAt : undefined,
+    createdBy: caller.name || caller.email || 'Member',
+  });
+
+  if (created.duplicateOf) {
+    appendSocialLog({
+      workspaceId,
+      level: 'warning',
+      category: 'duplicate',
+      platform,
+      actor: caller.name || 'Member',
+      message: `Duplicate-post guard blocked saving identical already-published content (${created.duplicateOf.id}).`,
+    });
+    res.status(409).json({
+      error: `Duplicate post prevented: identical content was already published (post ${created.duplicateOf.id}).`,
+      duplicateOfId: created.duplicateOf.id,
+    });
+    return;
+  }
+
+  appendSocialLog({
+    workspaceId,
+    level: 'info',
+    category: 'schedule',
+    platform,
+    postId: created.post?.id,
+    actor: caller.name || 'Member',
+    message: created.post?.scheduledAt
+      ? `Created ${SOCIAL_PLATFORM_SPECS[platform].shortName} post scheduled for ${created.post.scheduledAt} (${created.post.status}).`
+      : `Created ${SOCIAL_PLATFORM_SPECS[platform].shortName} draft (${created.post?.status}).`,
+  });
+  res.status(201).json({ post: created.post });
+});
+
+app.patch('/api/social/posts/:postId', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canEditSocialContent(role)) {
+    res.status(403).json({ error: 'Viewers and Guests cannot modify social posts.' });
+    return;
+  }
+
+  const existing = getSocialPost(workspaceId, req.params.postId);
+  if (!existing) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+  if (existing.status === 'published') {
+    res.status(400).json({ error: 'Published posts cannot be modified.' });
+    return;
+  }
+
+  const action = typeof req.body?.action === 'string' ? req.body.action : '';
+  if (action === 'pause') {
+    const updated = updateSocialPost(workspaceId, existing.id, { status: 'paused' });
+    appendSocialLog({
+      workspaceId, level: 'info', category: 'schedule', platform: existing.platform, postId: existing.id,
+      actor: caller.name || 'Member', message: 'Paused scheduled social post.',
+    });
+    res.json({ post: updated });
+    return;
+  }
+  if (action === 'resume') {
+    const nextStatus =
+      existing.requiresApproval && existing.approvalStatus !== 'Approved'
+        ? 'pending_approval'
+        : existing.scheduledAt
+        ? 'scheduled'
+        : 'draft';
+    const updated = updateSocialPost(workspaceId, existing.id, { status: nextStatus });
+    appendSocialLog({
+      workspaceId, level: 'info', category: 'schedule', platform: existing.platform, postId: existing.id,
+      actor: caller.name || 'Member', message: `Resumed post (status: ${nextStatus}).`,
+    });
+    res.json({ post: updated });
+    return;
+  }
+  if (action === 'cancel') {
+    const updated = updateSocialPost(workspaceId, existing.id, { status: 'cancelled', nextRetryAt: undefined });
+    appendSocialLog({
+      workspaceId, level: 'warning', category: 'schedule', platform: existing.platform, postId: existing.id,
+      actor: caller.name || 'Member', message: 'Cancelled scheduled social post.',
+    });
+    res.json({ post: updated });
+    return;
+  }
+
+  const updated = updateSocialPost(workspaceId, existing.id, {
+    title: typeof req.body?.title === 'string' ? cleanSocialText(req.body.title, 200) : existing.title,
+    content: typeof req.body?.content === 'string' ? cleanSocialText(req.body.content, 10000) : existing.content,
+    hashtags: Array.isArray(req.body?.hashtags)
+      ? req.body.hashtags.map((h: unknown) => cleanSocialText(h, 60).replace(/^#*/, '')).filter(Boolean).slice(0, 30)
+      : existing.hashtags,
+    mediaUrl: typeof req.body?.mediaUrl === 'string' ? cleanSocialText(req.body.mediaUrl, 600) || undefined : existing.mediaUrl,
+    accountId: typeof req.body?.accountId === 'string' ? req.body.accountId || undefined : existing.accountId,
+    scheduledAt: typeof req.body?.scheduledAt === 'string' ? req.body.scheduledAt || undefined : existing.scheduledAt,
+    // Reset approval whenever content changes on a previously approved post
+    approvalStatus:
+      typeof req.body?.content === 'string' && req.body.content !== existing.content && existing.requiresApproval
+        ? 'Pending'
+        : existing.approvalStatus,
+    status:
+      typeof req.body?.content === 'string' && req.body.content !== existing.content && existing.requiresApproval
+        ? 'pending_approval'
+        : existing.status,
+  });
+  res.json({ post: updated });
+});
+
+app.post('/api/social/posts/:postId/approve', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can approve social posts.' });
+    return;
+  }
+  const existing = getSocialPost(workspaceId, req.params.postId);
+  if (!existing) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+  const nextStatus = existing.scheduledAt ? 'scheduled' : 'draft';
+  const updated = updateSocialPost(workspaceId, existing.id, {
+    approvalStatus: 'Approved',
+    approvedBy: caller.name || caller.email || 'Owner',
+    approvedAt: new Date().toISOString(),
+    approvalNote: cleanSocialText(req.body?.note, 400) || undefined,
+    status: existing.status === 'pending_approval' || existing.status === 'failed' ? nextStatus : existing.status,
+    nextRetryAt: undefined,
+  });
+  appendSocialLog({
+    workspaceId,
+    level: 'success',
+    category: 'approval',
+    platform: existing.platform,
+    postId: existing.id,
+    actor: caller.name || 'Owner',
+    message: `Approved ${SOCIAL_PLATFORM_SPECS[existing.platform].shortName} post for publishing (${nextStatus}).`,
+  });
+  res.json({ post: updated });
+});
+
+app.post('/api/social/posts/:postId/reject', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can reject social posts.' });
+    return;
+  }
+  const existing = getSocialPost(workspaceId, req.params.postId);
+  if (!existing) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+  const updated = updateSocialPost(workspaceId, existing.id, {
+    approvalStatus: 'Rejected',
+    approvalNote: cleanSocialText(req.body?.note, 400) || 'Rejected during human review.',
+    status: 'cancelled',
+    nextRetryAt: undefined,
+  });
+  appendSocialLog({
+    workspaceId,
+    level: 'warning',
+    category: 'approval',
+    platform: existing.platform,
+    postId: existing.id,
+    actor: caller.name || 'Owner',
+    message: `Rejected ${SOCIAL_PLATFORM_SPECS[existing.platform].shortName} post during review.`,
+  });
+  res.json({ post: updated });
+});
+
+app.post('/api/social/posts/:postId/publish', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can publish social posts.' });
+    return;
+  }
+  const result = await publishSocialPostNow({
+    workspaceId,
+    postId: req.params.postId,
+    actor: caller.name || caller.email || 'Owner',
+  });
+  if (!result.ok) {
+    res.status(result.errorType === 'duplicate' ? 409 : 400).json(result);
+    return;
+  }
+  res.json(result);
+});
+
+app.post('/api/social/posts/:postId/retry', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can retry failed posts.' });
+    return;
+  }
+  const result = await publishSocialPostNow({
+    workspaceId,
+    postId: req.params.postId,
+    actor: caller.name || caller.email || 'Owner',
+    isRetry: true,
+  });
+  if (!result.ok) {
+    res.status(result.errorType === 'duplicate' ? 409 : 400).json(result);
+    return;
+  }
+  res.json(result);
+});
+
+app.post('/api/social/recurring', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  const name = cleanSocialText(req.body?.name, 140);
+  const topicPillar = cleanSocialText(req.body?.topicPillar, 140);
+  const contentTemplate = cleanSocialText(req.body?.contentTemplate, 2500);
+  const platforms = Array.isArray(req.body?.platforms)
+    ? req.body.platforms.filter(isValidSocialPlatform)
+    : [];
+  const freqRaw = String(req.body?.frequency || 'weekly');
+  const frequency = (['daily', 'weekly', 'biweekly', 'monthly'].includes(freqRaw)
+    ? freqRaw
+    : 'weekly') as 'daily' | 'weekly' | 'biweekly' | 'monthly';
+
+  if (!caller || !workspaceId || !name || !contentTemplate || platforms.length === 0) {
+    res.status(400).json({ error: 'workspaceId, name, contentTemplate, and at least one platform are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can create recurring workflows.' });
+    return;
+  }
+
+  const rule = createRecurringSocialRule({
+    workspaceId,
+    name,
+    platforms,
+    frequency,
+    timeOfDayUtc: typeof req.body?.timeOfDayUtc === 'string' ? req.body.timeOfDayUtc : '09:00',
+    topicPillar: topicPillar || name,
+    contentTemplate,
+    hashtags: Array.isArray(req.body?.hashtags) ? req.body.hashtags : [],
+    requiresApproval: true,
+    createdBy: caller.name || caller.email || 'Owner',
+  });
+  appendSocialLog({
+    workspaceId,
+    level: 'info',
+    category: 'schedule',
+    actor: caller.name || 'Owner',
+    message: `Created recurring workflow "${rule.name}" (${rule.frequency}, approval required).`,
+  });
+  res.status(201).json({ rule });
+});
+
+app.post('/api/social/recurring/:ruleId/toggle', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  const paused = Boolean(req.body?.paused);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can pause or resume workflows.' });
+    return;
+  }
+  const updated = toggleRecurringSocialRule(workspaceId, req.params.ruleId, paused);
+  if (!updated) {
+    res.status(404).json({ error: 'Recurring workflow not found.' });
+    return;
+  }
+  appendSocialLog({
+    workspaceId,
+    level: 'info',
+    category: 'schedule',
+    actor: caller.name || 'Owner',
+    message: `${paused ? 'Paused' : 'Resumed'} recurring workflow "${updated.name}".`,
+  });
+  res.json({ rule: updated });
+});
+
+app.delete('/api/social/recurring/:ruleId', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId =
+    typeof req.query.workspaceId === 'string'
+      ? req.query.workspaceId.trim()
+      : String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can delete recurring workflows.' });
+    return;
+  }
+  const ok = deleteRecurringSocialRule(workspaceId, req.params.ruleId);
+  if (!ok) {
+    res.status(404).json({ error: 'Recurring workflow not found.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+app.post('/api/social/scheduler/run', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageSocial(role)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can trigger the scheduler.' });
+    return;
+  }
+  const result = await runDueSocialJobs('manual');
+  res.json({ ...result, status: getSocialSchedulerStatus(workspaceId) });
+});
+
+app.post('/api/social/analytics/refresh', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const accounts = listWorkspaceSocialData(workspaceId).accounts;
+  if (accounts.length === 0) {
+    res.json({
+      refreshed: 0,
+      results: [],
+      message: 'No official social media accounts are connected yet.',
+    });
+    return;
+  }
+  const results = [];
+  for (const acc of accounts) {
+    const r = await refreshLiveAnalyticsForAccount(workspaceId, acc.id, caller.name || 'Member');
+    results.push({ accountId: acc.id, platform: acc.platform, accountName: acc.accountName, ...r });
+  }
+  res.json({
+    refreshed: results.filter((r) => r.ok).length,
+    results,
+  });
+});
+
+app.post('/api/social/ai/generate', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  const modeRaw = String(req.body?.mode || 'single_post');
+  const mode = (['single_post', 'adapt_post', 'content_calendar', 'video_metadata'].includes(modeRaw)
+    ? modeRaw
+    : 'single_post') as 'single_post' | 'adapt_post' | 'content_calendar' | 'video_metadata';
+  const topicOrSource = cleanSocialText(req.body?.topicOrSource, 3500);
+  const platforms = Array.isArray(req.body?.platforms)
+    ? req.body.platforms.filter(isValidSocialPlatform)
+    : [];
+
+  if (!caller || !workspaceId || !topicOrSource || platforms.length === 0) {
+    res.status(400).json({ error: 'workspaceId, topicOrSource, and at least one platform are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canEditSocialContent(role)) {
+    res.status(403).json({ error: 'Viewers and Guests cannot generate AI social content.' });
+    return;
+  }
+
+  try {
+    const generated = await generateSocialContentWithAI({
+      userId: caller.uid,
+      workspaceId,
+      mode,
+      topicOrSource,
+      tone: typeof req.body?.tone === 'string' ? cleanSocialText(req.body.tone, 120) : undefined,
+      audience: typeof req.body?.audience === 'string' ? cleanSocialText(req.body.audience, 200) : undefined,
+      platforms,
+      daysCount: typeof req.body?.daysCount === 'number' ? req.body.daysCount : undefined,
+      selectedRoleId: typeof req.body?.selectedRoleId === 'string' ? req.body.selectedRoleId : undefined,
+    });
+    appendSocialLog({
+      workspaceId,
+      level: 'success',
+      category: 'ai',
+      actor: caller.name || 'Member',
+      message: `Generated ${generated.items.length} ${mode} draft(s) via ${generated.usedRole} (${generated.modelLabel}).`,
+    });
+    res.json(generated);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'AI content generation failed.';
+    res.status(500).json({ error: msg });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -4869,6 +5668,7 @@ async function startServer() {
     });
   }
 
+  startSocialScheduler();
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`TASKVERSE AI server listening on http://localhost:${PORT}`);
   });

@@ -82,6 +82,7 @@ import { PricingPage } from './pages/PricingPage';
 import { VoiceCommandPage } from './pages/VoiceCommandPage';
 import { MeetingRoomPage } from './pages/MeetingRoomPage';
 import { SelfImprovingWorkforcePage } from './pages/SelfImprovingWorkforcePage';
+import { SocialCommandCenterPage } from './pages/SocialCommandCenterPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { TermsPage } from './pages/TermsPage';
 import { HelpSupportPage } from './pages/HelpSupportPage';
@@ -142,6 +143,7 @@ const VALID_ROUTES: PageRoute[] = [
   'team-builder',
   'agents',
   'self-improving',
+  'social-command-center',
   'agent-details',
   'tasks',
   'task-details',
@@ -4390,6 +4392,18 @@ export default function App() {
           tasks={wsTasks}
           outputs={wsOutputs}
           onUpdateAgent={handleUpdateAgent}
+          onNavigate={navigate}
+          onNotify={notify}
+        />
+      )}
+
+      {route === 'social-command-center' && (
+        <SocialCommandCenterPage
+          workspaceId={activeWorkspace.id}
+          actorRole={actorRole}
+          getAuthHeaders={getAuthHeaders}
+          agents={wsAgents}
+          onCreateAgent={handleCreateCustomAgent}
           onNavigate={navigate}
           onNotify={notify}
         />

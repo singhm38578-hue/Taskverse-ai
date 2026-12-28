@@ -32,6 +32,7 @@ export type PageRoute =
   | 'voice-command'
   | 'meeting-room'
   | 'self-improving'
+  | 'social-command-center'
   | 'privacy'
   | 'terms'
   | 'brand-kit'
@@ -1887,4 +1888,204 @@ export interface WorkforceLearningSnapshot {
   activityLogs: LearningActivityLog[];
   agentPerformance: AgentPerformanceSummary[];
   disclaimer: string;
+}
+
+// ---------------------------------------------------------------------------
+// Social Media Command Center Types
+// ---------------------------------------------------------------------------
+export type SocialPlatformId =
+  | 'instagram'
+  | 'facebook_pages'
+  | 'youtube'
+  | 'linkedin'
+  | 'pinterest'
+  | 'x';
+
+export interface SocialPlatformInfo {
+  id: SocialPlatformId;
+  name: string;
+  shortName: string;
+  authStandard: 'OAuth 2.0' | 'OAuth 2.0 + PKCE';
+  scopes: string[];
+  configured: boolean;
+  missingEnvVars: string[];
+  requiredClientIdEnvVars: string[];
+  requiredClientSecretEnvVars: string[];
+  callbackUrl: string;
+  maxCharacters: number;
+  rateLimitPerHour: number;
+  supportsDirectTextPost: boolean;
+  mediaNote: string;
+  developerPortalUrl: string;
+  requiredReviewNote: string;
+  apiTierNote: string;
+  connectedCount: number;
+}
+
+export interface SocialAiRoleInfo {
+  id: string;
+  name: string;
+  role: string;
+  department: string;
+  specialty: string;
+  instructions: string;
+  capabilities: string[];
+  tools: string[];
+}
+
+export interface SocialAccountInfo {
+  id: string;
+  workspaceId: string;
+  platform: SocialPlatformId;
+  status: 'connected' | 'expired' | 'disconnected' | 'error';
+  accountId: string;
+  accountName: string;
+  accountHandle: string;
+  profileImageUrl?: string;
+  pageOrChannelId?: string;
+  boardId?: string;
+  permissions: string[];
+  tokenExpiresAt?: string;
+  isTokenExpired: boolean;
+  hasRefreshToken: boolean;
+  vaultMode: 'persistent_encrypted' | 'memory_encrypted';
+  lastError?: string;
+  connectedBy: string;
+  connectedAt: string;
+  updatedAt: string;
+}
+
+export type SocialPostStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'scheduled'
+  | 'paused'
+  | 'publishing'
+  | 'published'
+  | 'failed'
+  | 'cancelled';
+
+export interface SocialPostItem {
+  id: string;
+  workspaceId: string;
+  platform: SocialPlatformId;
+  accountId?: string;
+  title?: string;
+  content: string;
+  hashtags: string[];
+  mediaUrl?: string;
+  boardId?: string;
+  sourceAgentRole?: string;
+  contentType: 'post' | 'caption' | 'thread' | 'video_metadata' | 'pin' | 'adapted';
+  status: SocialPostStatus;
+  requiresApproval: boolean;
+  approvalStatus: 'Pending' | 'Approved' | 'Rejected';
+  approvedBy?: string;
+  approvedAt?: string;
+  approvalNote?: string;
+  scheduledAt?: string;
+  publishedAt?: string;
+  externalPostId?: string;
+  externalPostUrl?: string;
+  idempotencyKey: string;
+  retryCount: number;
+  maxRetries: number;
+  nextRetryAt?: string;
+  lastError?: string;
+  lastErrorType?: 'temporary' | 'permanent' | 'duplicate' | 'policy' | 'missing_auth';
+  recurringRuleId?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RecurringSocialWorkflow {
+  id: string;
+  workspaceId: string;
+  name: string;
+  platforms: SocialPlatformId[];
+  frequency: 'daily' | 'weekly' | 'biweekly' | 'monthly';
+  timeOfDayUtc: string;
+  topicPillar: string;
+  contentTemplate: string;
+  hashtags: string[];
+  requiresApproval: boolean;
+  paused: boolean;
+  lastRunAt?: string;
+  nextRunAt: string;
+  runsCount: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SocialAnalyticsSnapshot {
+  id: string;
+  workspaceId: string;
+  accountId: string;
+  platform: SocialPlatformId;
+  accountName: string;
+  source: 'official_api';
+  followers?: number | null;
+  postsCount?: number | null;
+  impressions?: number | null;
+  engagementCount?: number | null;
+  viewsCount?: number | null;
+  note?: string;
+  fetchedAt: string;
+}
+
+export interface SocialActivityLog {
+  id: string;
+  workspaceId: string;
+  level: 'info' | 'warning' | 'error' | 'success';
+  category: 'oauth' | 'approval' | 'schedule' | 'publish' | 'retry' | 'duplicate' | 'alert' | 'analytics' | 'ai';
+  platform?: SocialPlatformId;
+  postId?: string;
+  actor: string;
+  message: string;
+  timestamp: string;
+}
+
+export interface SocialCommandCenterSnapshot {
+  workspaceId: string;
+  tokenVaultMode: 'persistent_encrypted' | 'memory_encrypted';
+  geminiConfigured: boolean;
+  scheduler: {
+    mode: 'in_process_interval';
+    isRunning: boolean;
+    intervalSeconds: number;
+    lastTickAt: string | null;
+    lastProcessedCount: number;
+    dueScheduledCount: number;
+    pendingRetryCount: number;
+    alwaysOnExternalCronAttached: boolean;
+    note: string;
+  };
+  platforms: SocialPlatformInfo[];
+  aiRoles: SocialAiRoleInfo[];
+  accounts: SocialAccountInfo[];
+  posts: SocialPostItem[];
+  recurringRules: RecurringSocialWorkflow[];
+  analytics: SocialAnalyticsSnapshot[];
+  logs: SocialActivityLog[];
+  alerts: {
+    postId: string;
+    platform: SocialPlatformId;
+    title: string;
+    error: string;
+    errorType?: string;
+    nextRetryAt?: string;
+    retryCount: number;
+    updatedAt: string;
+  }[];
+  summary: {
+    connectedAccounts: number;
+    scheduledPosts: number;
+    publishedPosts: number;
+    failedPosts: number;
+    pendingApprovals: number;
+    pausedPosts: number;
+    activeWorkflows: number;
+  };
 }

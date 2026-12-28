@@ -35,6 +35,7 @@ import {
   Globe2,
   Video,
   TrendingUp,
+  Share2,
 } from 'lucide-react';
 import { PageRoute, UserAccount, Workspace } from '../types';
 import { TaskverseLogo } from './TaskverseLogo';
@@ -80,6 +81,7 @@ const NAV_GROUPS: NavGroup[] = [
       { route: 'automation', label: 'Automation Studio', icon: GitBranch },
       { route: 'execution-logs', label: 'Execution History', icon: Activity },
       { route: 'history', label: 'Workflow History', icon: History },
+      { route: 'social-command-center', label: 'Social Command Center', icon: Share2 },
       { route: 'integrations', label: 'Integrations Center', icon: Plug },
       { route: 'marketplace', label: 'Marketplace', icon: Store },
     ],
@@ -109,6 +111,7 @@ const ROUTE_TITLES: Record<PageRoute, string> = {
   agents: 'My AI Agents',
   'agent-details': 'Agent Details',
   'self-improving': 'Self-Improving AI Workforce',
+  'social-command-center': 'Social Media Command Center',
   tasks: 'Task Manager',
   'task-details': 'Task Details',
   projects: 'Projects',
