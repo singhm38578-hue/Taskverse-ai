@@ -208,6 +208,21 @@
       "notifyOnRepairApproval": true,
       "notifyOnRecoveryOutcome": true,
       "updatedAt": "2026-12-24T11:49:08.490Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-ac4bc684",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T12:13:19.362Z"
     }
   ],
   "doctor_notifications": [

@@ -244,7 +244,9 @@ export function IntegrationsCenterPage({
       const headers = await resolveHeaders(false);
       const [catRes, hookRes] = await Promise.all([
         fetch(`/api/integrations/catalog?workspaceId=${encodeURIComponent(workspaceId)}`, { headers }),
-        fetch(`/api/integrations/webhooks?workspaceId=${encodeURIComponent(workspaceId)}`),
+        headers.Authorization
+          ? fetch(`/api/integrations/webhooks?workspaceId=${encodeURIComponent(workspaceId)}`, { headers })
+          : Promise.resolve(null),
       ]);
       if (!catRes.ok) {
         const errData = await catRes.json().catch(() => ({}));
@@ -257,9 +259,11 @@ export function IntegrationsCenterPage({
       setCatalog(Array.isArray(catData.catalog) ? catData.catalog : []);
       setCustomConnections(Array.isArray(catData.customConnections) ? catData.customConnections : []);
 
-      if (hookRes.ok) {
+      if (hookRes && hookRes.ok) {
         const hookData = await hookRes.json();
         setWebhooks(Array.isArray(hookData.webhooks) ? hookData.webhooks : []);
+      } else if (!hookRes) {
+        setWebhooks([]);
       }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load integrations.');
@@ -588,9 +592,14 @@ export function IntegrationsCenterPage({
     setCreatingHook(true);
     setHookError('');
     try {
+      const headers = await resolveHeaders(true);
+      if (!headers.Authorization) {
+        setHookError('Sign in to create signed inbound webhooks.');
+        return;
+      }
       const res = await fetch('/api/integrations/webhooks', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           workspaceId,
           actorRole,
@@ -623,9 +632,14 @@ export function IntegrationsCenterPage({
   const handleDeleteWebhook = async (hookId: string) => {
     setHookError('');
     try {
+      const headers = await resolveHeaders(false);
+      if (!headers.Authorization) {
+        setHookError('Sign in to delete webhooks.');
+        return;
+      }
       const res = await fetch(
-        `/api/integrations/webhooks/${encodeURIComponent(hookId)}?workspaceId=${encodeURIComponent(workspaceId)}&actorRole=${encodeURIComponent(actorRole)}`,
-        { method: 'DELETE' }
+        `/api/integrations/webhooks/${encodeURIComponent(hookId)}?workspaceId=${encodeURIComponent(workspaceId)}`,
+        { method: 'DELETE', headers }
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

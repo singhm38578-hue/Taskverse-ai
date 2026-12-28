@@ -186,6 +186,9 @@ async function checkFirestoreWorkspaceMembership(
       const status = doc.fields?.status?.stringValue;
       return status === 'Active' ? 'member' : 'denied';
     }
+    if (res.status === 403) {
+      return 'denied';
+    }
     if (res.status === 404) {
       return 'unavailable';
     }

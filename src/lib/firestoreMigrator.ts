@@ -1,4 +1,4 @@
-import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, serverTimestamp, where, writeBatch } from 'firebase/firestore';
 import { AppState } from '../types';
 import { auth, db } from './firebase';
 import {
@@ -29,6 +29,8 @@ export interface MigrationRecord {
   migrated: number;
   skipped: number;
   workspaceIds: string[];
+  workspaceIdMap?: Record<string, string>;
+  completedBatchKeys?: string[];
   errors: string[];
 }
 
@@ -60,26 +62,90 @@ function saveMigrationRecord(uid: string, rec: MigrationRecord) {
  * Produces idempotent deterministic document IDs and enforces schema bounds.
  * Never trusts client-provided Owner/Admin privilege on unknown records.
  */
+export interface PrepareMigrationOptions {
+  /** Cloud workspace IDs confirmed to already belong to ownerUid via memberIds query. */
+  ownedCloudWorkspaceIds?: Set<string>;
+  /** Override raw-to-cloud workspace ID mapping when preserving an already-migrated mapping. */
+  existingWorkspaceIdMap?: Record<string, string>;
+}
+
+const KNOWN_SHARED_SEED_WS_IDS = new Set(['ws-studio-north']);
+
+function shortUidTag(uid: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < uid.length; i += 1) {
+    h ^= uid.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+function scopeDocIdForUser(rawId: string, prefix: string, uid: string, shouldScope: boolean): string {
+  const safe = sanitizeDocId(rawId, prefix);
+  if (!shouldScope) return safe;
+  const tag = shortUidTag(uid);
+  if (safe.includes(`-${tag}-`) || safe.endsWith(`-${tag}`)) return safe;
+  const base = safe.slice(0, Math.max(8, 88 - tag.length));
+  return `${base}-${tag}`;
+}
+
 export function prepareMigrationWrites(
   localState: Partial<AppState>,
   ownerUid: string,
   ownerEmail: string,
-  ownerName: string
-): { writes: PreparedWrite[]; workspaceIds: string[]; validationWarnings: string[] } {
+  ownerName: string,
+  options?: PrepareMigrationOptions
+): {
+  writes: PreparedWrite[];
+  workspaceIds: string[];
+  workspaceIdMap: Record<string, string>;
+  validationWarnings: string[];
+} {
   const warnings: string[] = [];
   const workspaces = Array.isArray(localState.workspaces) ? localState.workspaces : [];
   if (workspaces.length === 0) {
-    return { writes: [], workspaceIds: [], validationWarnings: ['No local workspaces found to migrate.'] };
+    return {
+      writes: [],
+      workspaceIds: [],
+      workspaceIdMap: {},
+      validationWarnings: ['No local workspaces found to migrate.'],
+    };
   }
 
+  const ownedSet = options?.ownedCloudWorkspaceIds || new Set<string>();
+  const priorMap = options?.existingWorkspaceIdMap || {};
   const wsIdMap = new Map<string, string>();
+  const wsScopedFlag = new Map<string, boolean>();
   const writes: PreparedWrite[] = [];
   const migratedWsIds: string[] = [];
+  const exportedWsMap: Record<string, string> = {};
 
   for (const ws of workspaces.slice(0, 10)) {
     const rawId = String(ws.id || '').trim();
-    const safeWsId = sanitizeDocId(rawId, 'ws');
+    const safeRawId = sanitizeDocId(rawId, 'ws');
+    const priorMapped = priorMap[rawId];
+    let safeWsId: string;
+    let scoped = false;
+
+    if (ownedSet.has(safeRawId)) {
+      safeWsId = safeRawId;
+    } else if (priorMapped) {
+      safeWsId = sanitizeDocId(priorMapped, 'ws');
+      scoped = safeWsId !== safeRawId;
+    } else if (KNOWN_SHARED_SEED_WS_IDS.has(safeRawId)) {
+      // Avoid colliding on global hardcoded seed IDs across different accounts
+      safeWsId = scopeDocIdForUser(safeRawId, 'ws', ownerUid, true);
+      scoped = true;
+      warnings.push(
+        `Mapped shared seed workspace "${safeRawId}" to user-scoped cloud ID "${safeWsId}" to prevent cross-account collision.`
+      );
+    } else {
+      safeWsId = safeRawId;
+    }
+
     wsIdMap.set(rawId, safeWsId);
+    wsScopedFlag.set(safeWsId, scoped);
+    exportedWsMap[rawId] = safeWsId;
     migratedWsIds.push(safeWsId);
 
     writes.push({
@@ -129,15 +195,16 @@ export function prepareMigrationWrites(
   };
 
   // Projects
-  const validProjectIds = new Set<string>();
+  const projectIdMap = new Map<string, string>();
   for (const prj of (localState.projects || []).slice(0, 100)) {
     const wsId = mapWs(prj.workspaceId);
     if (!wsId || !prj.name) {
       warnings.push(`Skipped invalid project (${String(prj.id || 'unknown')}).`);
       continue;
     }
-    const id = sanitizeDocId(prj.id, 'prj');
-    validProjectIds.add(id);
+    const rawPid = sanitizeDocId(prj.id, 'prj');
+    const id = scopeDocIdForUser(rawPid, 'prj', ownerUid, Boolean(wsScopedFlag.get(wsId)));
+    projectIdMap.set(rawPid, id);
     const status =
       prj.status === 'Active' || prj.status === 'On Hold' || prj.status === 'Completed'
         ? prj.status
@@ -161,13 +228,16 @@ export function prepareMigrationWrites(
   }
 
   // Tasks
+  const taskIdMap = new Map<string, string>();
   for (const task of (localState.tasks || []).slice(0, 200)) {
     const wsId = mapWs(task.workspaceId);
     if (!wsId || !task.title) {
       warnings.push(`Skipped invalid task (${String(task.id || 'unknown')}).`);
       continue;
     }
-    const id = sanitizeDocId(task.id, 'tsk');
+    const rawTid = sanitizeDocId(task.id, 'tsk');
+    const id = scopeDocIdForUser(rawTid, 'tsk', ownerUid, Boolean(wsScopedFlag.get(wsId)));
+    taskIdMap.set(rawTid, id);
     const data: Record<string, unknown> = {
       workspaceId: wsId,
       title: clampStr(task.title, 160),
@@ -186,8 +256,8 @@ export function prepareMigrationWrites(
       createdBy: ownerUid,
     };
     if (task.projectId) {
-      const pid = sanitizeDocId(task.projectId, 'prj');
-      if (validProjectIds.has(pid)) data.projectId = pid;
+      const pid = projectIdMap.get(sanitizeDocId(task.projectId, 'prj'));
+      if (pid) data.projectId = pid;
     }
     if (task.boardStatus) data.boardStatus = task.boardStatus;
     if (task.reviewNote) data.reviewNote = clampStr(task.reviewNote, 1000);
@@ -202,7 +272,7 @@ export function prepareMigrationWrites(
     if (!wsId || !msg.body?.trim()) {
       continue;
     }
-    const id = sanitizeDocId(msg.id, 'msg');
+    const id = scopeDocIdForUser(msg.id, 'msg', ownerUid, Boolean(wsScopedFlag.get(wsId)));
     const channelType = msg.channelType === 'project' && msg.projectId ? 'project' : 'workspace';
     const data: Record<string, unknown> = {
       workspaceId: wsId,
@@ -215,7 +285,8 @@ export function prepareMigrationWrites(
       createdBy: ownerUid,
     };
     if (channelType === 'project' && msg.projectId) {
-      data.projectId = sanitizeDocId(msg.projectId, 'prj');
+      const rawPid = sanitizeDocId(msg.projectId, 'prj');
+      data.projectId = projectIdMap.get(rawPid) || scopeDocIdForUser(rawPid, 'prj', ownerUid, Boolean(wsScopedFlag.get(wsId)));
     }
     writes.push({ collection: 'messages', id, data });
   }
@@ -224,7 +295,7 @@ export function prepareMigrationWrites(
   for (const ntf of (localState.notifications || []).slice(0, 100)) {
     const wsId = mapWs(ntf.workspaceId);
     if (!wsId || !ntf.title) continue;
-    const id = sanitizeDocId(ntf.id, 'ntf');
+    const id = scopeDocIdForUser(ntf.id, 'ntf', ownerUid, Boolean(wsScopedFlag.get(wsId)));
     writes.push({
       collection: 'notifications',
       id,
@@ -245,14 +316,16 @@ export function prepareMigrationWrites(
   for (const rev of (localState.reviews || []).slice(0, 100)) {
     const wsId = mapWs(rev.workspaceId);
     if (!wsId || !rev.taskId || !rev.notes) continue;
-    const id = sanitizeDocId(rev.id, 'rev');
+    const scoped = Boolean(wsScopedFlag.get(wsId));
+    const id = scopeDocIdForUser(rev.id, 'rev', ownerUid, scoped);
+    const rawTid = sanitizeDocId(rev.taskId, 'tsk');
     writes.push({
       collection: 'reviews',
       id,
       data: {
         id,
         workspaceId: wsId,
-        taskId: sanitizeDocId(rev.taskId, 'tsk'),
+        taskId: taskIdMap.get(rawTid) || scopeDocIdForUser(rawTid, 'tsk', ownerUid, scoped),
         taskTitle: clampStr(rev.taskTitle || rev.taskId, 160),
         ...(rev.agentId ? { agentId: clampStr(rev.agentId, 80) } : {}),
         ...(rev.agentName ? { agentName: clampStr(rev.agentName, 80) } : {}),
@@ -304,7 +377,7 @@ export function prepareMigrationWrites(
   for (const log of (localState.auditLogs || []).slice(0, 100)) {
     const wsId = mapWs(log.workspaceId);
     if (!wsId || !log.action) continue;
-    const id = sanitizeDocId(log.id, 'aud');
+    const id = scopeDocIdForUser(log.id, 'aud', ownerUid, Boolean(wsScopedFlag.get(wsId)));
     writes.push({
       collection: 'activity_logs',
       id,
@@ -333,7 +406,12 @@ export function prepareMigrationWrites(
     uniqueWrites.push(w);
   }
 
-  return { writes: uniqueWrites, workspaceIds: migratedWsIds, validationWarnings: warnings };
+  return {
+    writes: uniqueWrites,
+    workspaceIds: migratedWsIds,
+    workspaceIdMap: exportedWsMap,
+    validationWarnings: warnings,
+  };
 }
 
 /**
@@ -359,11 +437,51 @@ export async function runLocalToFirestoreMigration(
     errors: [],
   });
 
-  const { writes, workspaceIds, validationWarnings } = prepareMigrationWrites(
+  const previousRecord = getMigrationRecord(user.uid);
+  const completedBatches = new Set<string>(previousRecord?.completedBatchKeys || []);
+
+  // Phase 0: List workspaces the authenticated user already belongs to (never throws on missing doc!)
+  const ownedCloudWorkspaceIds = new Set<string>();
+  try {
+    const wsQuery = query(collection(db, 'workspaces'), where('memberIds', 'array-contains', user.uid));
+    const snap = await getDocs(wsQuery);
+    snap.docs.forEach((d) => ownedCloudWorkspaceIds.add(d.id));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const failMsg = `Ownership pre-check failed (list workspaces): ${msg.slice(0, 200)}. No data was written. Local backup preserved.`;
+    const failRec: MigrationRecord = {
+      status: 'partial_failed',
+      uid: user.uid,
+      completedAt: new Date().toISOString(),
+      migrated: 0,
+      skipped: 0,
+      workspaceIds: previousRecord?.workspaceIds || [],
+      workspaceIdMap: previousRecord?.workspaceIdMap,
+      completedBatchKeys: [...completedBatches],
+      errors: [failMsg],
+    };
+    saveMigrationRecord(user.uid, failRec);
+    onProgress({
+      phase: 'failed',
+      message: failMsg,
+      total: 0,
+      processed: 0,
+      migrated: 0,
+      skipped: 0,
+      errors: failRec.errors,
+    });
+    return failRec;
+  }
+
+  const { writes, workspaceIds, workspaceIdMap, validationWarnings } = prepareMigrationWrites(
     localState,
     user.uid,
     user.email || '',
-    user.displayName || user.email?.split('@')[0] || 'Workspace Owner'
+    user.displayName || user.email?.split('@')[0] || 'Workspace Owner',
+    {
+      ownedCloudWorkspaceIds,
+      existingWorkspaceIdMap: previousRecord?.workspaceIdMap,
+    }
   );
 
   // Deduplicate by (collection, id)
@@ -380,33 +498,17 @@ export async function runLocalToFirestoreMigration(
   const errors: string[] = [...validationWarnings];
   const toCreate: PreparedWrite[] = [];
 
-  // Phase 1: check ONLY workspace docs first (child getDoc on non-existent workspaces throws
-  // permission-denied in Firestore rules because resource.data is null!).
+  // Phase 1: Skip workspaces already owned by this user; never blindly overwrite existing cloud docs
   const existingWsIds = new Set<string>();
   const wsWrites = uniqueWrites.filter((w) => w.collection === 'workspaces');
   const otherWrites = uniqueWrites.filter((w) => w.collection !== 'workspaces');
 
-  for (let i = 0; i < wsWrites.length; i += 1) {
-    const item = wsWrites[i];
-    const opLabel = `get ${item.collection}/${item.id}`;
-    try {
-      const snap = await getDoc(doc(db, item.collection, item.id));
-      if (snap.exists()) {
-        existingWsIds.add(item.id);
-        skipped += 1;
-      } else {
-        toCreate.push(item);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.toLowerCase().includes('permission-denied') || msg.toLowerCase().includes('insufficient permissions')) {
-        // Doc may either not exist yet (Firestore denies get when rule checks resource.data.memberIds)
-        // OR belong to another user. Let the atomic batch create validate ownership securely.
-        toCreate.push(item);
-        errors.push(`Pre-check skipped (${opLabel}): rules blocked read — batch will verify ownership strictly.`);
-      } else {
-        toCreate.push(item);
-      }
+  for (const item of wsWrites) {
+    if (ownedCloudWorkspaceIds.has(item.id)) {
+      existingWsIds.add(item.id);
+      skipped += 1;
+    } else {
+      toCreate.push(item);
     }
   }
 
@@ -429,15 +531,18 @@ export async function runLocalToFirestoreMigration(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes('permission-denied') || msg.toLowerCase().includes('insufficient permissions')) {
-        const failMsg = `Firestore rule denied "${opLabel}". Verify membership in workspace "${wsId}" and deploy updated firestore.rules. Local backup preserved.`;
+        const failMsg = `Firestore rule denied "${opLabel}". Verify membership in workspace "${wsId}" and confirm published firestore.rules match local schema. Local backup preserved.`;
+        errors.push(failMsg);
         const failRec: MigrationRecord = {
           status: 'partial_failed',
           uid: user.uid,
           completedAt: new Date().toISOString(),
-          migrated: 0,
+          migrated,
           skipped,
           workspaceIds,
-          errors: [failMsg],
+          workspaceIdMap,
+          completedBatchKeys: [...completedBatches],
+          errors,
         };
         saveMigrationRecord(user.uid, failRec);
         onProgress({
@@ -445,13 +550,13 @@ export async function runLocalToFirestoreMigration(
           message: failMsg,
           total: uniqueWrites.length,
           processed: wsWrites.length + i + 1,
-          migrated: 0,
+          migrated,
           skipped,
-          errors: failRec.errors,
+          errors,
         });
         return failRec;
       }
-      toCreate.push(item);
+      errors.push(`Skipped pre-check error (${opLabel}): ${msg.slice(0, 120)}`);
     }
     if (i % 10 === 0 || i === otherWrites.length - 1) {
       onProgress({
@@ -473,15 +578,24 @@ export async function runLocalToFirestoreMigration(
   const childWrites = toCreate.filter(
     (w) => w.collection !== 'workspaces' && w.collection !== 'workspace_members'
   );
-  const chunks: PreparedWrite[][] = [];
-  if (bootstrapBatch.length > 0) chunks.push(bootstrapBatch);
+  const chunks: { key: string; items: PreparedWrite[] }[] = [];
+  if (bootstrapBatch.length > 0) {
+    chunks.push({ key: 'bootstrap', items: bootstrapBatch });
+  }
   for (let i = 0; i < childWrites.length; i += CHUNK_SIZE) {
-    chunks.push(childWrites.slice(i, i + CHUNK_SIZE));
+    const slice = childWrites.slice(i, i + CHUNK_SIZE);
+    chunks.push({ key: `children_${Math.floor(i / CHUNK_SIZE)}_${slice[0].collection}_${slice[0].id}`, items: slice });
   }
 
   let processed = skipped;
   for (let c = 0; c < chunks.length; c += 1) {
-    const chunk = chunks[c];
+    const chunkObj = chunks[c];
+    const chunk = chunkObj.items;
+    if (completedBatches.has(chunkObj.key)) {
+      skipped += chunk.length;
+      processed += chunk.length;
+      continue;
+    }
     const batch = writeBatch(db);
     for (const item of chunk) {
       const ref = doc(db, item.collection, item.id);
@@ -496,8 +610,20 @@ export async function runLocalToFirestoreMigration(
     }
     try {
       await batch.commit();
+      completedBatches.add(chunkObj.key);
       migrated += chunk.length;
       processed += chunk.length;
+      saveMigrationRecord(user.uid, {
+        status: 'partial_failed',
+        uid: user.uid,
+        completedAt: new Date().toISOString(),
+        migrated,
+        skipped,
+        workspaceIds,
+        workspaceIdMap,
+        completedBatchKeys: [...completedBatches],
+        errors,
+      });
       onProgress({
         phase: 'migrating',
         message: `Migrating batch ${c + 1}/${chunks.length} (${migrated} written, ${skipped} skipped)…`,
@@ -519,6 +645,8 @@ export async function runLocalToFirestoreMigration(
         migrated,
         skipped,
         workspaceIds,
+        workspaceIdMap,
+        completedBatchKeys: [...completedBatches],
         errors,
       };
       saveMigrationRecord(user.uid, failRec);
@@ -547,9 +675,36 @@ export async function runLocalToFirestoreMigration(
   });
 
   if (workspaceIds.length > 0) {
-    const check = await getDoc(doc(db, 'workspaces', workspaceIds[0]));
-    if (!check.exists()) {
-      const errMsg = 'Verification failed: primary workspace could not be read back from Firestore.';
+    try {
+      const check = await getDoc(doc(db, 'workspaces', workspaceIds[0]));
+      if (!check.exists()) {
+        const errMsg = 'Verification failed: primary workspace could not be read back from Firestore.';
+        const failRec: MigrationRecord = {
+          status: 'partial_failed',
+          uid: user.uid,
+          completedAt: new Date().toISOString(),
+          migrated,
+          skipped,
+          workspaceIds,
+          workspaceIdMap,
+          completedBatchKeys: [...completedBatches],
+          errors: [...errors, errMsg],
+        };
+        saveMigrationRecord(user.uid, failRec);
+        onProgress({
+          phase: 'failed',
+          message: errMsg,
+          total: uniqueWrites.length,
+          processed: uniqueWrites.length,
+          migrated,
+          skipped,
+          errors: failRec.errors,
+        });
+        return failRec;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const errMsg = `Verification read-back blocked for workspaces/${workspaceIds[0]}: ${msg.slice(0, 180)}`;
       const failRec: MigrationRecord = {
         status: 'partial_failed',
         uid: user.uid,
@@ -557,6 +712,8 @@ export async function runLocalToFirestoreMigration(
         migrated,
         skipped,
         workspaceIds,
+        workspaceIdMap,
+        completedBatchKeys: [...completedBatches],
         errors: [...errors, errMsg],
       };
       saveMigrationRecord(user.uid, failRec);
@@ -580,6 +737,8 @@ export async function runLocalToFirestoreMigration(
     migrated,
     skipped,
     workspaceIds,
+    workspaceIdMap,
+    completedBatchKeys: [...completedBatches],
     errors,
   };
   saveMigrationRecord(user.uid, record);

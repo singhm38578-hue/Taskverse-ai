@@ -119,7 +119,13 @@ export async function registerWithEmail(
   if (trimmedName) {
     await updateProfile(credential.user, { displayName: trimmedName });
   }
-  const profile = await ensureUserProfile(credential.user, trimmedName);
+  let profile: FirebaseUserProfile | null = null;
+  try {
+    profile = await ensureUserProfile(credential.user, trimmedName);
+  } catch {
+    // Allow auth session to complete even if Firestore rules block profile write before deployment
+    profile = null;
+  }
   return { credential, profile };
 }
 

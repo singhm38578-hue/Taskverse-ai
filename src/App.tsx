@@ -536,11 +536,24 @@ export default function App() {
   const activeCloudReady =
     cloudActive && Boolean(activeCloudWorkspaceId) && cloudWorkspaces.some((w) => w.id === activeWorkspace.id);
 
-  // Load persisted Phase 4 workflow engine state whenever active workspace changes
+  // Load persisted Phase 4 workflow engine state whenever active workspace changes (requires auth)
   useEffect(() => {
     let active = true;
-    fetch(`/api/workflows/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`)
-      .then((res) => (res.ok ? res.json() : null))
+    if (!user && !authToken) {
+      setWfEngine(null);
+      return;
+    }
+    void getAuthHeaders()
+      .then((headers) => {
+        if (!headers.Authorization) {
+          if (active) setWfEngine(null);
+          return null;
+        }
+        return fetch(`/api/workflows/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`, {
+          headers,
+        });
+      })
+      .then((res) => (res && res.ok ? res.json() : null))
       .then((data) => {
         if (active && data) setWfEngine(data as WorkflowEngineState);
       })
@@ -550,13 +563,26 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [activeWorkspace.id]);
+  }, [activeWorkspace.id, user?.id, authToken]);
 
-  // Load persisted Phase 5 Workflow Doctor state whenever active workspace changes
+  // Load persisted Phase 5 Workflow Doctor state whenever active workspace changes (requires auth)
   useEffect(() => {
     let active = true;
-    fetch(`/api/doctor/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`)
-      .then((res) => (res.ok ? res.json() : null))
+    if (!user && !authToken) {
+      setDoctorState(null);
+      return;
+    }
+    void getAuthHeaders()
+      .then((headers) => {
+        if (!headers.Authorization) {
+          if (active) setDoctorState(null);
+          return null;
+        }
+        return fetch(`/api/doctor/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`, {
+          headers,
+        });
+      })
+      .then((res) => (res && res.ok ? res.json() : null))
       .then((data) => {
         if (active && data) setDoctorState(data as WorkflowDoctorState);
       })
@@ -566,13 +592,14 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [activeWorkspace.id]);
+  }, [activeWorkspace.id, user?.id, authToken]);
 
   const handleDoctorScan = async () => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch('/api/doctor/scan', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
       });
       const data = await res.json();
@@ -594,7 +621,7 @@ export default function App() {
 
   const handleDoctorDiagnose = async (failureId: string, useAiAssist: boolean) => {
     try {
-      const authHdrs = useAiAssist ? await getAuthHeaders() : {};
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/doctor/failures/${encodeURIComponent(failureId)}/diagnose`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
@@ -619,9 +646,10 @@ export default function App() {
 
   const handleDoctorRequestApproval = async (suggestionId: string) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/doctor/repairs/${encodeURIComponent(suggestionId)}/request-approval`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
       });
       const data = await res.json();
@@ -643,9 +671,10 @@ export default function App() {
     runControlledTest: boolean
   ): Promise<string | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/doctor/approvals/${encodeURIComponent(approvalId)}/decide`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           workspaceId: activeWorkspace.id,
           decision,
@@ -673,9 +702,10 @@ export default function App() {
 
   const handleDoctorRollback = async (approvalId: string): Promise<string | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/doctor/approvals/${encodeURIComponent(approvalId)}/rollback`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
       });
       const data = await res.json();
@@ -694,9 +724,10 @@ export default function App() {
     recoveryType: 'safe_auto_retry' | 'manual_retry'
   ): Promise<string | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/doctor/failures/${encodeURIComponent(failureId)}/recover`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           workspaceId: activeWorkspace.id,
           recoveryType,
@@ -721,9 +752,10 @@ export default function App() {
 
   const handleDoctorCancelRecovery = async (attemptId: string) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/doctor/recoveries/${encodeURIComponent(attemptId)}/cancel`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
       });
       const data = await res.json();
@@ -748,9 +780,10 @@ export default function App() {
     diagnosis: string;
   }) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch('/api/doctor/incidents', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ ...payload, workspaceId: activeWorkspace.id, actorName, actorRole }),
       });
       const data = await res.json();
@@ -770,9 +803,10 @@ export default function App() {
     patch: { status?: IncidentStatus; assignedReviewer?: string; resolutionNotes?: string; note?: string }
   ) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/doctor/incidents/${encodeURIComponent(incidentId)}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ ...patch, workspaceId: activeWorkspace.id, actorName, actorRole }),
       });
       const data = await res.json();
@@ -789,9 +823,10 @@ export default function App() {
 
   const handleDoctorSaveSettings = async (patch: Partial<MonitoringSettings>): Promise<string | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch('/api/doctor/settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, settings: patch, actorName, actorRole }),
       });
       const data = await res.json();
@@ -3888,8 +3923,9 @@ export default function App() {
     if (user?.authMode !== 'firebase_auth' || cloudStatus !== 'connected') return false;
     if (migrationRecord?.status === 'completed') return false;
     const cloudIds = new Set(cloudWorkspaces.map((w) => w.id));
-    return state.workspaces.some((w) => !cloudIds.has(w.id));
-  }, [user?.authMode, cloudStatus, migrationRecord?.status, cloudWorkspaces, state.workspaces]);
+    const mapped = migrationRecord?.workspaceIdMap || {};
+    return state.workspaces.some((w) => !cloudIds.has(w.id) && !cloudIds.has(mapped[w.id] || ''));
+  }, [user?.authMode, cloudStatus, migrationRecord?.status, migrationRecord?.workspaceIdMap, cloudWorkspaces, state.workspaces]);
 
   const showCloudSyncBanner =
     user?.authMode === 'firebase_auth' &&
@@ -4210,8 +4246,11 @@ export default function App() {
           onSelectTask={(id) => setSelectedTaskId(id)}
           onRefreshWorkflows={async () => {
             try {
+              const authHdrs = await getAuthHeaders();
+              if (!authHdrs.Authorization) return;
               const res = await fetch(
-                `/api/workflows/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`
+                `/api/workflows/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`,
+                { headers: authHdrs }
               );
               if (res.ok) {
                 const data = await res.json();
@@ -4695,7 +4734,7 @@ export default function App() {
             cloudStatus={cloudStatus}
             cloudError={cloudError}
             providerStatus={providerStatus}
-            schedulerActive={Boolean(wfEngine)}
+            schedulerActive={Boolean(wfEngine?.schedulerInfo?.backgroundCronActive)}
           />
           <SettingsPage
             settings={state.settings}

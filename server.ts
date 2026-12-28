@@ -1208,8 +1208,14 @@ app.post('/api/collab/messages', (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 // Phase 4: Intelligent Automation Execution Engine Routes
 // ---------------------------------------------------------------------------
-app.get('/api/workflows/state', (req: Request, res: Response) => {
+app.get('/api/workflows/state', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
   const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
   res.json(getWorkspaceWorkflowState(workspaceId));
 });
 
@@ -3242,23 +3248,26 @@ app.post('/api/marketplace/agents/:id/report', requireVerifiedAuth, (req: Reques
 // ---------------------------------------------------------------------------
 // Integrations Status & Signed Inbound Webhook Routes
 // ---------------------------------------------------------------------------
-app.get('/api/integrations/status', (req: Request, res: Response) => {
-  const caller = getRequestCaller(req);
+app.get('/api/integrations/status', async (req: Request, res: Response) => {
+  const caller = await resolveOptionalCaller(req);
   res.json({ integrations: getIntegrationsStatus(caller?.uid) });
 });
 
-app.get('/api/integrations/webhooks', (req: Request, res: Response) => {
+app.get('/api/integrations/webhooks', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
   const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
   res.json({ webhooks: listWebhooks(workspaceId) });
 });
 
-app.post('/api/integrations/webhooks', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_workflows');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/integrations/webhooks', requireVerifiedAuth, async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_workflows');
+  if (!auth.ok) return;
   const name = safeText(req.body?.name, 100);
   const eventType = safeText(req.body?.eventType, 40) || 'workspace_event';
   const allowedEvents = new Set([
@@ -3281,7 +3290,7 @@ app.post('/api/integrations/webhooks', (req: Request, res: Response) => {
     workspaceId,
     name,
     eventType: safeEvent,
-    createdBy: safeText(req.body?.createdBy, 80) || 'Owner',
+    createdBy: auth.actorName,
   });
   if (!out.ok) {
     res.status(400).json({ error: out.error });
@@ -3295,13 +3304,10 @@ app.post('/api/integrations/webhooks', (req: Request, res: Response) => {
   });
 });
 
-app.delete('/api/integrations/webhooks/:hookId', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole || req.query.actorRole, 'manage_workflows');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
-  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80);
+app.delete('/api/integrations/webhooks/:hookId', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_workflows');
+  if (!auth.ok) return;
   const deleted = deleteWebhook(workspaceId, safeText(req.params.hookId, 80));
   if (!deleted) {
     res.status(404).json({ error: 'Webhook not found.' });
@@ -4708,48 +4714,36 @@ app.delete('/api/security/account', requireVerifiedAuth, (req: Request, res: Res
 // ---------------------------------------------------------------------------
 // Phase 5: Self-Healing AI & Workflow Doctor Routes
 // ---------------------------------------------------------------------------
-app.get('/api/doctor/state', (req: Request, res: Response) => {
+app.get('/api/doctor/state', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
   const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
   res.json(getWorkspaceDoctorState(workspaceId));
 });
 
-app.post('/api/doctor/scan', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'diagnose_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/doctor/scan', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'diagnose_workflow');
+  if (!auth.ok) return;
   const scanResult = scanWorkspaceFailures(workspaceId);
   res.json({ ...scanResult, state: getWorkspaceDoctorState(workspaceId) });
 });
 
 app.post('/api/doctor/failures/:failureId/diagnose', async (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'diagnose_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'diagnose_workflow');
+  if (!auth.ok) return;
   const useAiAssist = Boolean(req.body?.useAiAssist);
-  if (useAiAssist) {
-    await new Promise<void>((resolve) => {
-      requireVerifiedAuth(req, res, () => resolve());
-    });
-    if (res.headersSent) return;
-    const caller = getRequestCaller(req)!;
-    const membership = await verifyWorkspaceMembership(workspaceId, caller);
-    if (!membership.allowed) {
-      res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
-      return;
-    }
-  }
   const out = await diagnoseFailure({
     failureId: req.params.failureId,
     workspaceId,
     useAiAssist,
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
   });
   if (!out.ok) {
     res.status(out.statusCode || 400).json({ error: out.error });
@@ -4762,18 +4756,15 @@ app.post('/api/doctor/failures/:failureId/diagnose', async (req: Request, res: R
   });
 });
 
-app.post('/api/doctor/repairs/:suggestionId/request-approval', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'propose_repair');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/doctor/repairs/:suggestionId/request-approval', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'propose_repair');
+  if (!auth.ok) return;
   const out = requestRepairApproval({
     suggestionId: req.params.suggestionId,
     workspaceId,
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
   });
   if (!out.ok) {
     res.status(out.statusCode || 400).json({ error: out.error });
@@ -4783,25 +4774,22 @@ app.post('/api/doctor/repairs/:suggestionId/request-approval', (req: Request, re
 });
 
 app.post('/api/doctor/approvals/:approvalId/decide', async (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'approve_repair');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'approve_repair');
+  if (!auth.ok) return;
   const decision = req.body?.decision;
   if (decision !== 'Approved' && decision !== 'Rejected') {
     res.status(400).json({ error: 'Decision must be Approved or Rejected.' });
     return;
   }
-  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
   const out = await decideRepairApproval({
     approvalId: req.params.approvalId,
     workspaceId,
     decision,
     comment: safeText(req.body?.comment, 800),
     runControlledTest: Boolean(req.body?.runControlledTest),
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
   });
   if (!out.ok) {
     res.status(out.statusCode || 400).json({ error: out.error });
@@ -4814,18 +4802,15 @@ app.post('/api/doctor/approvals/:approvalId/decide', async (req: Request, res: R
   });
 });
 
-app.post('/api/doctor/approvals/:approvalId/rollback', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'rollback_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/doctor/approvals/:approvalId/rollback', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'rollback_workflow');
+  if (!auth.ok) return;
   const out = rollbackRepairApproval({
     approvalId: req.params.approvalId,
     workspaceId,
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
   });
   if (!out.ok) {
     res.status(out.statusCode || 400).json({ error: out.error });
@@ -4839,12 +4824,9 @@ app.post('/api/doctor/approvals/:approvalId/rollback', (req: Request, res: Respo
 });
 
 app.post('/api/doctor/failures/:failureId/recover', async (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'execute_workflow');
+  if (!auth.ok) return;
   const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
   const availableAgents = rawAgents.map(
     (a: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }) => ({
@@ -4860,8 +4842,8 @@ app.post('/api/doctor/failures/:failureId/recover', async (req: Request, res: Re
     failureId: req.params.failureId,
     workspaceId,
     recoveryType,
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
     availableAgents,
   });
   if (!out.ok) {
@@ -4875,18 +4857,15 @@ app.post('/api/doctor/failures/:failureId/recover', async (req: Request, res: Re
   });
 });
 
-app.post('/api/doctor/recoveries/:attemptId/cancel', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/doctor/recoveries/:attemptId/cancel', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'execute_workflow');
+  if (!auth.ok) return;
   const out = cancelRecoveryAttempt(
     req.params.attemptId,
     workspaceId,
-    safeText(req.body?.actorName, 80) || 'Owner',
-    authz.actorRole
+    auth.actorName,
+    auth.actorRole
   );
   if (!out.ok) {
     res.status(400).json({ error: out.error });
@@ -4895,13 +4874,10 @@ app.post('/api/doctor/recoveries/:attemptId/cancel', (req: Request, res: Respons
   res.json({ attempt: out.attempt, state: getWorkspaceDoctorState(workspaceId) });
 });
 
-app.post('/api/doctor/incidents', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_incidents');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/doctor/incidents', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_incidents');
+  if (!auth.ok) return;
   const title = safeText(req.body?.title, 160);
   if (title.length < 3) {
     res.status(400).json({ error: 'Incident title must be at least 3 characters.' });
@@ -4917,19 +4893,16 @@ app.post('/api/doctor/incidents', (req: Request, res: Response) => {
     failureId: safeText(req.body?.failureId, 80) || undefined,
     assignedReviewer: safeText(req.body?.assignedReviewer, 80) || undefined,
     diagnosis: safeText(req.body?.diagnosis, 1200) || 'Pending investigation.',
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
   });
   res.status(201).json({ incident: inc, state: getWorkspaceDoctorState(workspaceId) });
 });
 
-app.patch('/api/doctor/incidents/:incidentId', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_incidents');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.patch('/api/doctor/incidents/:incidentId', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_incidents');
+  if (!auth.ok) return;
   const validStatuses = ['Open', 'Investigating', 'Awaiting Approval', 'Recovering', 'Resolved', 'Closed'];
   const status = validStatuses.includes(req.body?.status) ? req.body.status : undefined;
   const out = updateIncident({
@@ -4939,8 +4912,8 @@ app.patch('/api/doctor/incidents/:incidentId', (req: Request, res: Response) => 
     assignedReviewer: typeof req.body?.assignedReviewer === 'string' ? safeText(req.body.assignedReviewer, 80) : undefined,
     resolutionNotes: typeof req.body?.resolutionNotes === 'string' ? safeText(req.body.resolutionNotes, 1500) : undefined,
     note: safeText(req.body?.note, 400) || undefined,
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
   });
   if (!out.ok) {
     res.status(404).json({ error: out.error });
@@ -4949,18 +4922,15 @@ app.patch('/api/doctor/incidents/:incidentId', (req: Request, res: Response) => 
   res.json({ incident: out.incident, state: getWorkspaceDoctorState(workspaceId) });
 });
 
-app.put('/api/doctor/settings', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_monitoring');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.put('/api/doctor/settings', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_monitoring');
+  if (!auth.ok) return;
   const settings = updateMonitoringSettings(
     workspaceId,
     req.body?.settings && typeof req.body.settings === 'object' ? req.body.settings : {},
-    safeText(req.body?.actorName, 80) || 'Owner',
-    authz.actorRole
+    auth.actorName,
+    auth.actorRole
   );
   res.json({ settings, state: getWorkspaceDoctorState(workspaceId) });
 });

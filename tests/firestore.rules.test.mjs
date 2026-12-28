@@ -325,6 +325,42 @@ async function runTests() {
     await assertFails(updateDoc(doc(memDb, 'notifications', 'ntf-a1'), { title: 'Spoofed' }));
   });
 
+  // 11. Guest role boundary (firestore.rules schema currently permits Owner/Admin/Manager/Member only)
+  await check('guest role cannot be assigned in workspace_members or invitations under current rules', async () => {
+    const ownerDb = testEnv.authenticatedContext('uid-owner', { email: 'owner@alpha.test', email_verified: true }).firestore();
+    await assertFails(setDoc(doc(ownerDb, 'workspace_members', 'ws-a_uid-guest'), {
+      workspaceId: 'ws-a',
+      userId: 'uid-guest',
+      displayName: 'Guest User',
+      email: 'guest@alpha.test',
+      title: 'Guest',
+      role: 'Guest',
+      status: 'Active',
+      canApproveExternal: false,
+      joinedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(ownerDb, 'invitations', 'inv_ws-a_guest'), {
+      id: 'inv_ws-a_guest',
+      workspaceId: 'ws-a',
+      email: 'guest@alpha.test',
+      name: 'Guest User',
+      role: 'Guest',
+      invitedBy: 'Owner',
+      invitedByUid: 'uid-owner',
+      status: 'Pending In-App',
+      deliveryMode: 'in_app_only',
+      emailSent: false,
+      resendCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+    // Unlisted guest account cannot read workspace documents
+    const guestDb = testEnv.authenticatedContext('uid-guest', { email: 'guest@alpha.test', email_verified: true }).firestore();
+    await assertFails(getDoc(doc(guestDb, 'workspaces', 'ws-a')));
+    await assertFails(getDoc(doc(guestDb, 'projects', 'prj-a1')));
+    await assertFails(getDoc(doc(guestDb, 'tasks', 'tsk-a1')));
+  });
+
   const failed = results.filter((r) => r.status === 'FAIL');
   console.log(`\nSummary: ${results.length - failed.length}/${results.length} passed.`);
   assert.equal(failed.length, 0, `${failed.length} security rule test(s) failed`);

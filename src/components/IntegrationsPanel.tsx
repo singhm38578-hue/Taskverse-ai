@@ -69,15 +69,21 @@ export function IntegrationsPanel({
       const authHeaders = getAuthHeaders ? await getAuthHeaders() : {};
       const [statusRes, hooksRes] = await Promise.all([
         fetch('/api/integrations/status', { headers: authHeaders }),
-        fetch(`/api/integrations/webhooks?workspaceId=${encodeURIComponent(workspaceId)}`),
+        authHeaders.Authorization
+          ? fetch(`/api/integrations/webhooks?workspaceId=${encodeURIComponent(workspaceId)}`, {
+              headers: authHeaders,
+            })
+          : Promise.resolve(null),
       ]);
       if (statusRes.ok) {
         const sData = await statusRes.json();
         setIntegrations(Array.isArray(sData.integrations) ? sData.integrations : []);
       }
-      if (hooksRes.ok) {
+      if (hooksRes && hooksRes.ok) {
         const hData = await hooksRes.json();
         setWebhooks(Array.isArray(hData.webhooks) ? hData.webhooks : []);
+      } else if (!hooksRes) {
+        setWebhooks([]);
       }
     } catch {
       setLoadError('Could not load integration status from server.');
@@ -109,9 +115,14 @@ export function IntegrationsPanel({
     setCreating(true);
     setHookError('');
     try {
+      const authHeaders = getAuthHeaders ? await getAuthHeaders() : {};
+      if (!authHeaders.Authorization) {
+        setHookError('Sign in to create signed inbound webhooks.');
+        return;
+      }
       const res = await fetch('/api/integrations/webhooks', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           workspaceId,
           actorRole,
@@ -144,9 +155,14 @@ export function IntegrationsPanel({
   const handleDeleteWebhook = async (hookId: string) => {
     setHookError('');
     try {
+      const authHeaders = getAuthHeaders ? await getAuthHeaders() : {};
+      if (!authHeaders.Authorization) {
+        setHookError('Sign in to delete webhooks.');
+        return;
+      }
       const res = await fetch(
-        `/api/integrations/webhooks/${encodeURIComponent(hookId)}?workspaceId=${encodeURIComponent(workspaceId)}&actorRole=${encodeURIComponent(actorRole)}`,
-        { method: 'DELETE' }
+        `/api/integrations/webhooks/${encodeURIComponent(hookId)}?workspaceId=${encodeURIComponent(workspaceId)}`,
+        { method: 'DELETE', headers: authHeaders }
       );
       const data = await res.json();
       if (!res.ok) {
