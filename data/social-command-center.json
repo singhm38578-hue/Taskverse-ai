@@ -1,0 +1,200 @@
+{
+  "accounts": [],
+  "posts": [
+    {
+      "id": "spost-1798470727288-c5716a",
+      "workspaceId": "ws-hub-1798470727220-63cd",
+      "platform": "linkedin",
+      "title": "Orig",
+      "content": "Test post",
+      "hashtags": [
+        "ok"
+      ],
+      "contentType": "post",
+      "status": "pending_approval",
+      "requiresApproval": true,
+      "approvalStatus": "Pending",
+      "idempotencyKey": "f349e7823b5377d5e8b54bb07f231ecf",
+      "retryCount": 0,
+      "maxRetries": 3,
+      "createdBy": "Orig Owner",
+      "createdAt": "2026-12-28T15:12:07.288Z",
+      "updatedAt": "2026-12-28T15:12:07.288Z"
+    },
+    {
+      "id": "spost-1798470358593-8f3f8e",
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "platform": "linkedin",
+      "title": "UserB Post",
+      "content": "Testing social isolation.",
+      "hashtags": [
+        "test"
+      ],
+      "contentType": "post",
+      "status": "cancelled",
+      "requiresApproval": true,
+      "approvalStatus": "Rejected",
+      "idempotencyKey": "15818eb9c4ed5164cd0e8836c1461b37",
+      "retryCount": 0,
+      "maxRetries": 3,
+      "createdBy": "User Beta",
+      "createdAt": "2026-12-28T15:05:58.593Z",
+      "updatedAt": "2026-12-28T15:05:58.596Z",
+      "approvalNote": "Cleanup test"
+    },
+    {
+      "id": "spost-1798470358475-10d077",
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "platform": "linkedin",
+      "title": "UserA Post",
+      "content": "Testing social isolation.",
+      "hashtags": [
+        "test"
+      ],
+      "contentType": "post",
+      "status": "cancelled",
+      "requiresApproval": true,
+      "approvalStatus": "Rejected",
+      "idempotencyKey": "1cceb997561f7d5fb7ef0251da12a1f2",
+      "retryCount": 0,
+      "maxRetries": 3,
+      "createdBy": "User Alpha",
+      "createdAt": "2026-12-28T15:05:58.475Z",
+      "updatedAt": "2026-12-28T15:05:58.482Z",
+      "approvalNote": "Cleanup test"
+    },
+    {
+      "id": "spost-1798469793864-d74449",
+      "workspaceId": "ws-crud2-1798469793673",
+      "platform": "linkedin",
+      "title": "Milestone",
+      "content": "Updated milestone update.",
+      "hashtags": [
+        "launch"
+      ],
+      "contentType": "post",
+      "status": "cancelled",
+      "requiresApproval": true,
+      "approvalStatus": "Rejected",
+      "idempotencyKey": "d8f5353d8c75726fe1b44827c3d9d36e",
+      "retryCount": 0,
+      "maxRetries": 3,
+      "createdBy": "Crud Owner",
+      "createdAt": "2026-12-28T14:56:33.864Z",
+      "updatedAt": "2026-12-28T14:56:33.876Z",
+      "approvalNote": "Rejected during human review."
+    },
+    {
+      "id": "spost-1798469746132-a00c06",
+      "workspaceId": "ws-probe-1798469745778",
+      "platform": "linkedin",
+      "title": "Probe Launch Post",
+      "content": "Excited to share our verified product milestone.",
+      "hashtags": [
+        "launch"
+      ],
+      "contentType": "post",
+      "status": "pending_approval",
+      "requiresApproval": true,
+      "approvalStatus": "Pending",
+      "idempotencyKey": "3e859a172406a142304dd6b5a71aa98c",
+      "retryCount": 0,
+      "maxRetries": 3,
+      "createdBy": "Probe Owner",
+      "createdAt": "2026-12-28T14:55:46.132Z",
+      "updatedAt": "2026-12-28T14:55:46.132Z"
+    }
+  ],
+  "recurringRules": [],
+  "analytics": [],
+  "logs": [
+    {
+      "id": "slog-1798470727289-9add0a",
+      "workspaceId": "ws-hub-1798470727220-63cd",
+      "level": "info",
+      "category": "schedule",
+      "platform": "linkedin",
+      "postId": "spost-1798470727288-c5716a",
+      "actor": "Orig Owner",
+      "message": "Created LinkedIn draft (pending_approval).",
+      "timestamp": "2026-12-28T15:12:07.289Z"
+    },
+    {
+      "id": "slog-1798470358597-c7332b",
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "level": "warning",
+      "category": "approval",
+      "platform": "linkedin",
+      "postId": "spost-1798470358593-8f3f8e",
+      "actor": "User Beta",
+      "message": "Rejected LinkedIn post during review.",
+      "timestamp": "2026-12-28T15:05:58.597Z"
+    },
+    {
+      "id": "slog-1798470358593-0a715a",
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "level": "info",
+      "category": "schedule",
+      "platform": "linkedin",
+      "postId": "spost-1798470358593-8f3f8e",
+      "actor": "User Beta",
+      "message": "Created LinkedIn draft (pending_approval).",
+      "timestamp": "2026-12-28T15:05:58.594Z"
+    },
+    {
+      "id": "slog-1798470358482-c6f27e",
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "level": "warning",
+      "category": "approval",
+      "platform": "linkedin",
+      "postId": "spost-1798470358475-10d077",
+      "actor": "User Alpha",
+      "message": "Rejected LinkedIn post during review.",
+      "timestamp": "2026-12-28T15:05:58.482Z"
+    },
+    {
+      "id": "slog-1798470358476-bfd25a",
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "level": "info",
+      "category": "schedule",
+      "platform": "linkedin",
+      "postId": "spost-1798470358475-10d077",
+      "actor": "User Alpha",
+      "message": "Created LinkedIn draft (pending_approval).",
+      "timestamp": "2026-12-28T15:05:58.476Z"
+    },
+    {
+      "id": "slog-1798469793876-9ec089",
+      "workspaceId": "ws-crud2-1798469793673",
+      "level": "warning",
+      "category": "approval",
+      "platform": "linkedin",
+      "postId": "spost-1798469793864-d74449",
+      "actor": "Crud Owner",
+      "message": "Rejected LinkedIn post during review.",
+      "timestamp": "2026-12-28T14:56:33.876Z"
+    },
+    {
+      "id": "slog-1798469793864-ece7b8",
+      "workspaceId": "ws-crud2-1798469793673",
+      "level": "info",
+      "category": "schedule",
+      "platform": "linkedin",
+      "postId": "spost-1798469793864-d74449",
+      "actor": "Crud Owner",
+      "message": "Created LinkedIn draft (pending_approval).",
+      "timestamp": "2026-12-28T14:56:33.864Z"
+    },
+    {
+      "id": "slog-1798469746133-5f8871",
+      "workspaceId": "ws-probe-1798469745778",
+      "level": "info",
+      "category": "schedule",
+      "platform": "linkedin",
+      "postId": "spost-1798469746132-a00c06",
+      "actor": "Probe Owner",
+      "message": "Created LinkedIn draft (pending_approval).",
+      "timestamp": "2026-12-28T14:55:46.133Z"
+    }
+  ]
+}

@@ -108,6 +108,9 @@ export function useVoiceSpeech({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const pausedBufferRef = useRef('');
   const pausingRef = useRef(false);
+  const abortingRef = useRef(false);
+  const permissionStateRef = useRef<MicPermissionState>('unknown');
+  permissionStateRef.current = permissionState;
   const onFinalRef = useRef(onFinalTranscript);
   onFinalRef.current = onFinalTranscript;
   const mutedRef = useRef(isMuted);
@@ -289,6 +292,9 @@ export function useVoiceSpeech({
       setError('Speech recognition is not supported in this browser. Use Chrome, Edge, or Safari, or type below.');
       return false;
     }
+    if (permissionStateRef.current === 'granted') {
+      return true;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setError('This browser does not expose MediaDevices microphone permissions. Try Chrome on Android or desktop, or use the text input below.');
       return false;
@@ -317,6 +323,24 @@ export function useVoiceSpeech({
       return false;
     }
   }, [isSecure, recognitionSupported]);
+
+  const abortListening = useCallback(() => {
+    abortingRef.current = true;
+    pausingRef.current = false;
+    pausedBufferRef.current = '';
+    setIsPaused(false);
+    setInterimTranscript('');
+    const rec = recognitionRef.current;
+    if (rec) {
+      try {
+        rec.abort();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  }, []);
 
   const stopListening = useCallback(() => {
     pausingRef.current = false;
@@ -373,16 +397,19 @@ export function useVoiceSpeech({
 
     stopSpeaking();
     pausingRef.current = false;
+    abortingRef.current = false;
     setIsPaused(false);
 
     // Abort any stale recognition instance before starting a new one
     if (recognitionRef.current) {
       try {
+        abortingRef.current = true;
         recognitionRef.current.abort();
       } catch {
         // ignore
       }
       recognitionRef.current = null;
+      abortingRef.current = false;
     }
 
     try {
@@ -447,6 +474,13 @@ export function useVoiceSpeech({
       rec.onend = () => {
         setIsListening(false);
         recognitionRef.current = null;
+        if (abortingRef.current) {
+          abortingRef.current = false;
+          pausingRef.current = false;
+          pausedBufferRef.current = '';
+          setInterimTranscript('');
+          return;
+        }
         if (pausingRef.current) {
           // Keep buffered text visible while paused so user can resume or edit
           pausingRef.current = false;
@@ -480,8 +514,11 @@ export function useVoiceSpeech({
   useEffect(() => {
     const handleBackground = () => {
       if (document.visibilityState === 'hidden') {
+        abortingRef.current = true;
         pausingRef.current = false;
+        pausedBufferRef.current = '';
         setIsPaused(false);
+        setInterimTranscript('');
         if (recognitionRef.current) {
           try {
             recognitionRef.current.abort();
@@ -502,6 +539,9 @@ export function useVoiceSpeech({
       }
     };
     const handlePageHide = () => {
+      abortingRef.current = true;
+      pausedBufferRef.current = '';
+      setInterimTranscript('');
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -541,6 +581,7 @@ export function useVoiceSpeech({
 
   useEffect(() => {
     return () => {
+      abortingRef.current = true;
       try {
         recognitionRef.current?.abort();
       } catch {
@@ -584,6 +625,7 @@ export function useVoiceSpeech({
     pauseListening,
     resumeListening,
     stopListening,
+    abortListening,
     speak,
     stopSpeaking,
   };

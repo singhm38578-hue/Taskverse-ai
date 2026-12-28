@@ -139,6 +139,10 @@ export function bindWorkspaceOwner(workspaceId: string, uid: string): boolean {
   return true;
 }
 
+export function isWorkspaceOwner(workspaceId: string, uid: string): boolean {
+  return workspaceOwners.get(workspaceId) === uid;
+}
+
 export function grantWorkspaceMember(workspaceId: string, actorUid: string, targetUid: string): boolean {
   if (workspaceOwners.get(workspaceId) !== actorUid) return false;
   let members = workspaceMembers.get(workspaceId);

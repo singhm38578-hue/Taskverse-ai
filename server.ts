@@ -19,6 +19,7 @@ import {
   extractBearerToken,
   getRequestCaller,
   grantWorkspaceMember,
+  isWorkspaceOwner,
   revokeUserFromAllWorkspaces,
   revokeWorkspaceMember,
   verifyFirebaseIdToken,
@@ -1110,20 +1111,35 @@ app.post('/api/execution/validate-output', (req: Request, res: Response) => {
 });
 
 // Phase 3: Server-Side RBAC & Collaboration Endpoints
-app.post('/api/collab/authorize', (req: Request, res: Response) => {
-  const { actorRole, action, targetRole } = req.body || {};
+app.post('/api/collab/authorize', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId || 'ws-northstar', 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ allowed: false, error: membership.reason });
+    return;
+  }
+  const { action, targetRole } = req.body || {};
   if (!isValidWorkspaceAction(action)) {
     res.status(400).json({ allowed: false, error: 'Unknown workspace action.' });
     return;
   }
-  const decision = authorizeWorkspaceAction(actorRole, action, targetRole);
+  const verifiedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const decision = authorizeWorkspaceAction(verifiedRole, action, targetRole);
   res.status(decision.allowed ? 200 : 403).json(decision);
 });
 
-app.post('/api/collab/invitations', (req: Request, res: Response) => {
-  const actorRole = req.body?.actorRole;
+app.post('/api/collab/invitations', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId || 'ws-northstar', 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const verifiedRole = resolveHubActorRole(req, workspaceId, caller.uid);
   const role = safeText(req.body?.role, 32) || 'Member';
-  const authz = authorizeWorkspaceAction(actorRole, 'invite_member', role);
+  const authz = authorizeWorkspaceAction(verifiedRole, 'invite_member', role);
   if (!authz.allowed) {
     res.status(403).json({ error: authz.reason });
     return;
@@ -1153,9 +1169,16 @@ app.post('/api/collab/invitations', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/collab/reviews', (req: Request, res: Response) => {
-  const actorRole = req.body?.actorRole;
-  const authz = authorizeWorkspaceAction(actorRole, 'review_work');
+app.post('/api/collab/reviews', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId || 'ws-northstar', 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const verifiedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(verifiedRole, 'review_work');
   if (!authz.allowed) {
     res.status(403).json({ error: authz.reason });
     return;
@@ -1183,9 +1206,16 @@ app.post('/api/collab/reviews', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/collab/messages', (req: Request, res: Response) => {
-  const actorRole = req.body?.actorRole;
-  const authz = authorizeWorkspaceAction(actorRole, 'send_message');
+app.post('/api/collab/messages', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId || 'ws-northstar', 80) || 'ws-northstar';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ error: membership.reason });
+    return;
+  }
+  const verifiedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(verifiedRole, 'send_message');
   if (!authz.allowed) {
     res.status(403).json({ error: authz.reason });
     return;
@@ -3827,7 +3857,7 @@ app.post('/api/command-center/export-csv', requireVerifiedAuth, async (req: Requ
     workspaceId,
     actorId: caller.uid,
     actorName: caller.name,
-    actorRole: safeText(req.body?.actorRole || caller.role || 'Member', 40),
+    actorRole: resolveHubActorRole(req, workspaceId, caller.uid),
     action: 'export_csv',
     targetType: 'report',
     targetId: dataset,
@@ -3836,6 +3866,7 @@ app.post('/api/command-center/export-csv', requireVerifiedAuth, async (req: Requ
   });
 
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', `attachment; filename="${built.filename}"`);
   res.send(built.csv);
 });
@@ -3843,10 +3874,9 @@ app.post('/api/command-center/export-csv', requireVerifiedAuth, async (req: Requ
 // ---------------------------------------------------------------------------
 // Global Collaboration Hub Routes (India-First, Global-Ready)
 // ---------------------------------------------------------------------------
-function resolveHubActorRole(req: Request, workspaceId: string, uid: string): ReturnType<typeof normalizeRole> {
-  const claimed = req.body?.actorRole || req.query?.actorRole;
-  // Server-stored hub membership role always takes precedence when present
-  const fallback = claimed ? normalizeRole(claimed) : 'Owner';
+function resolveHubActorRole(_req: Request, workspaceId: string, uid: string): ReturnType<typeof normalizeRole> {
+  // Server-stored hub membership role always takes precedence; never trust client-claimed roles
+  const fallback = isWorkspaceOwner(workspaceId, uid) ? 'Owner' : 'Member';
   return getHubRoleForUser(workspaceId, uid, fallback);
 }
 
@@ -3870,7 +3900,7 @@ app.get('/api/hub/state', requireVerifiedAuth, async (req: Request, res: Respons
     res.status(403).json({ error: membership.reason });
     return;
   }
-  const effectiveRole = getHubRoleForUser(workspaceId, caller.uid, 'Owner');
+  const effectiveRole = resolveHubActorRole(req, workspaceId, caller.uid);
   res.json({
     ...getHubState(workspaceId, caller.uid),
     effectiveRole,
@@ -4341,7 +4371,8 @@ app.get('/api/hub/files/:id/download', requireVerifiedAuth, async (req: Request,
   }
   res.setHeader('Content-Type', out.file.mimeType);
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Disposition', `attachment; filename="${out.file.originalName.replace(/"/g, '')}"`);
+  const safeFileName = out.file.originalName.replace(/[\r\n\x00-\x1f\x7f"\\;]/g, '_').slice(0, 120) || 'download';
+  res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
   res.sendFile(out.filePath);
 });
 
@@ -5273,6 +5304,29 @@ app.post('/api/voice/meeting-turn', requireVerifiedAuth, async (req: Request, re
       ? (req.body.activeAgent as Record<string, unknown>)
       : null;
 
+  const activeAgentIdForDedup = rawActive ? safeText(rawActive.id, 80) || 'agent' : 'manager';
+  const dedupKey = buildVoiceDedupKey({
+    workspaceId,
+    userId: caller.uid,
+    kind: `meeting:${turnKind}:${activeAgentIdForDedup}:${turnIndex}`,
+    text: `${objective}|${userFollowupText || ''}`,
+    requestId: req.body?.idempotencyKey ? safeText(req.body.idempotencyKey, 100) : undefined,
+  });
+  const lock = acquireVoiceDedupLock(dedupKey);
+  if (lock.duplicate) {
+    if (lock.inFlight) {
+      res.status(409).json({
+        code: 'DUPLICATE_IN_FLIGHT',
+        error: 'This meeting turn is already being processed. Please wait a moment.',
+      });
+      return;
+    }
+    if (lock.cachedResult && typeof lock.cachedResult === 'object') {
+      res.json({ ...(lock.cachedResult as Record<string, unknown>), deduplicated: true });
+      return;
+    }
+  }
+
   try {
     const activeId = rawActive ? safeText(rawActive.id, 80) || 'agent' : '';
     const savedActiveIdentity = activeId ? getAgentIdentity(workspaceId, activeId) : null;
@@ -5310,8 +5364,10 @@ app.post('/api/voice/meeting-turn', requireVerifiedAuth, async (req: Request, re
       userId: caller.uid,
       workspaceId,
     });
+    finishVoiceDedupLock(dedupKey, result, true);
     res.json(result);
   } catch (err) {
+    finishVoiceDedupLock(dedupKey, undefined, false);
     const e = err as { statusCode?: number; code?: string; message?: string; retryCount?: number; queueWaitMs?: number };
     if (e?.code === 'PARTICIPANT_LIMIT_EXCEEDED' || e?.code === 'MEETING_TURN_LIMIT') {
       res.status(e.statusCode || 400).json({ code: e.code, error: e.message });

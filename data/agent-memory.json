@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "mem-1798469793883-fc21ef",
+      "workspaceId": "ws-crud2-1798469793673",
+      "agentId": "ag-probe",
+      "category": "preference",
+      "content": "Prefers concise reports.",
+      "createdBy": "Crud Owner",
+      "createdAt": "2026-12-28T14:56:33.883Z"
+    }
+  ]
+}

@@ -1,5 +1,31 @@
 [
   {
+    "workspaceId": "ws-hub-sec-1798469322724",
+    "actorId": "usr_24e632cc1b67780f",
+    "actorName": "Hub Sec",
+    "actorRole": "Owner",
+    "action": "export_csv",
+    "targetType": "report",
+    "targetId": "tasks",
+    "outcome": "allowed",
+    "detail": "Exported tasks CSV (1 rows, range: 30d).",
+    "id": "ccaud-1798469322818-e37c",
+    "timestamp": "2026-12-28T14:48:42.818Z"
+  },
+  {
+    "workspaceId": "ws-sec-verify-1798469294944",
+    "actorId": "usr_dd347348accee828",
+    "actorName": "Verify Owner",
+    "actorRole": "Owner",
+    "action": "export_csv",
+    "targetType": "report",
+    "targetId": "tasks",
+    "outcome": "allowed",
+    "detail": "Exported tasks CSV (0 rows, range: 30d).",
+    "id": "ccaud-1798469295166-0673",
+    "timestamp": "2026-12-28T14:48:15.166Z"
+  },
+  {
     "workspaceId": "ws-hub-1798295543416-6d3d",
     "actorId": "usr_bba94085776369de",
     "actorName": "Sec Guest",

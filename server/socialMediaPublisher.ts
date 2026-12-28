@@ -38,20 +38,34 @@ function checkAndRecordRateLimit(workspaceId: string, platform: SocialPlatformId
   return true;
 }
 
-function isValidPublicHttpsUrl(raw: string | undefined): boolean {
+export function isValidPublicHttpsUrl(raw: string | undefined): boolean {
   if (!raw) return false;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const isBlockedIpv6 =
+      host.includes(':') &&
+      (host === '::1' ||
+        host === '::' ||
+        host.startsWith('fc') ||
+        host.startsWith('fd') ||
+        host.startsWith('fe80:') ||
+        host.startsWith('::ffff:'));
     if (
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host === '0.0.0.0' ||
+      isBlockedIpv6 ||
       host.startsWith('10.') ||
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
-      host.endsWith('.local')
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost') ||
+      host === 'metadata.google.internal'
     ) {
       return false;
     }

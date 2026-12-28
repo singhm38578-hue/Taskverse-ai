@@ -213,17 +213,37 @@ export async function evaluateWorkWithAI(input: {
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
-  const parsed = JSON.parse(cleaned) as {
-    score?: number;
+  let parsed: {
+    score?: number | string;
     missingItems?: string[];
     errorsFound?: string[];
     incompleteAspects?: string[];
     explanation?: string;
   };
+  try {
+    parsed = JSON.parse(cleaned) as {
+      score?: number | string;
+      missingItems?: string[];
+      errorsFound?: string[];
+      incompleteAspects?: string[];
+      explanation?: string;
+    };
+  } catch {
+    throw new Error('AI provider returned malformed evaluation output. Please try again.');
+  }
 
-  let score = Math.max(0, Math.min(100, Math.round(Number(parsed.score) || baseline.score)));
+  const parsedNum =
+    typeof parsed?.score === 'number'
+      ? parsed.score
+      : typeof parsed?.score === 'string' && parsed.score.trim() !== ''
+      ? Number(parsed.score)
+      : NaN;
+  let score = Math.max(
+    0,
+    Math.min(100, Math.round(Number.isFinite(parsedNum) ? parsedNum : baseline.score))
+  );
   if (baseline.isSimulatedOutput) score = Math.min(score, 60);
-  const errorsFound = Array.isArray(parsed.errorsFound)
+  const errorsFound = Array.isArray(parsed?.errorsFound)
     ? parsed.errorsFound.map((s) => String(s).slice(0, 220)).filter(Boolean).slice(0, 8)
     : baseline.errorsFound;
   const status: 'Passed' | 'Needs Review' | 'Failed' =

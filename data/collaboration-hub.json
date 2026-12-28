@@ -1,0 +1,325 @@
+{
+  "workspaces": [
+    {
+      "id": "ws-hub-1798470727220-63cd",
+      "name": "Orig WS",
+      "industry": "Technology",
+      "description": "",
+      "ownerId": "usr_f88c4937e33f29fd",
+      "ownerEmail": "orig-o-1798470727061@local.test",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T15:12:07.220Z",
+      "updatedAt": "2026-12-28T15:12:07.220Z"
+    },
+    {
+      "id": "ws-hub-1798470358567-11fb",
+      "name": "UserB Studio",
+      "industry": "Technology",
+      "description": "",
+      "ownerId": "usr_c4146710b793994a",
+      "ownerEmail": "beta-1798470358245@local.test",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T15:05:58.567Z",
+      "updatedAt": "2026-12-28T15:05:58.567Z"
+    },
+    {
+      "id": "ws-hub-1798470358399-8ddf",
+      "name": "UserA Studio",
+      "industry": "Technology",
+      "description": "",
+      "ownerId": "usr_e0e639f27d2e5380",
+      "ownerEmail": "alpha-1798470358245@local.test",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T15:05:58.399Z",
+      "updatedAt": "2026-12-28T15:05:58.399Z"
+    }
+  ],
+  "members": [
+    {
+      "id": "hmem-1798470358399-b7b9",
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "userId": "usr_e0e639f27d2e5380",
+      "name": "Deleted Account",
+      "email": "deleted@redacted.local",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Removed",
+      "joinedAt": "2026-12-28T15:05:58.399Z"
+    },
+    {
+      "id": "hmem-1798470358567-d916",
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "userId": "usr_c4146710b793994a",
+      "name": "Deleted Account",
+      "email": "deleted@redacted.local",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Removed",
+      "joinedAt": "2026-12-28T15:05:58.567Z"
+    },
+    {
+      "id": "hmem-1798470727220-dcfb",
+      "workspaceId": "ws-hub-1798470727220-63cd",
+      "userId": "usr_f88c4937e33f29fd",
+      "name": "Deleted Account",
+      "email": "deleted@redacted.local",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Removed",
+      "joinedAt": "2026-12-28T15:12:07.220Z"
+    }
+  ],
+  "invitations": [],
+  "projects": [
+    {
+      "id": "hproj-1798470727275-4bb0",
+      "workspaceId": "ws-hub-1798470727220-63cd",
+      "name": "Orig Proj",
+      "description": "",
+      "status": "Active",
+      "ownerName": "Orig Owner",
+      "memberIds": [],
+      "agentIds": [],
+      "createdAt": "2026-12-28T15:12:07.275Z",
+      "updatedAt": "2026-12-28T15:12:07.275Z"
+    },
+    {
+      "id": "hproj-1798470358573-353a",
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "name": "UserB Project",
+      "description": "Verify equal access",
+      "status": "Active",
+      "ownerName": "User Beta",
+      "memberIds": [],
+      "agentIds": [],
+      "createdAt": "2026-12-28T15:05:58.573Z",
+      "updatedAt": "2026-12-28T15:05:58.573Z"
+    },
+    {
+      "id": "hproj-1798470358408-0f6e",
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "name": "UserA Project",
+      "description": "Verify equal access",
+      "status": "Active",
+      "ownerName": "User Alpha",
+      "memberIds": [],
+      "agentIds": [],
+      "createdAt": "2026-12-28T15:05:58.408Z",
+      "updatedAt": "2026-12-28T15:05:58.408Z"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "htask-1798470358576-c8c0",
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "projectId": "hproj-1798470358573-353a",
+      "title": "UserB Task",
+      "description": "",
+      "assigneeType": "human",
+      "assigneeId": "usr_c4146710b793994a",
+      "assigneeName": "User Beta",
+      "priority": "Medium",
+      "status": "To Do",
+      "requiresApproval": false,
+      "createdBy": "User Beta",
+      "createdAt": "2026-12-28T15:05:58.576Z",
+      "updatedAt": "2026-12-28T15:05:58.576Z"
+    },
+    {
+      "id": "htask-1798470358413-f949",
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "projectId": "hproj-1798470358408-0f6e",
+      "title": "UserA Task",
+      "description": "",
+      "assigneeType": "human",
+      "assigneeId": "usr_e0e639f27d2e5380",
+      "assigneeName": "User Alpha",
+      "priority": "Medium",
+      "status": "To Do",
+      "requiresApproval": false,
+      "createdBy": "User Alpha",
+      "createdAt": "2026-12-28T15:05:58.413Z",
+      "updatedAt": "2026-12-28T15:05:58.413Z"
+    }
+  ],
+  "messages": [],
+  "comments": [],
+  "files": [],
+  "notifications": [
+    {
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "type": "task_assigned",
+      "title": "Task assigned to User Beta",
+      "detail": "\"UserB Task\" (Human) · Medium",
+      "targetId": "htask-1798470358576-c8c0",
+      "id": "hntf-1798470358576-ce7d",
+      "read": false,
+      "createdAt": "2026-12-28T15:05:58.576Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "type": "task_assigned",
+      "title": "Task assigned to User Alpha",
+      "detail": "\"UserA Task\" (Human) · Medium",
+      "targetId": "htask-1798470358413-f949",
+      "id": "hntf-1798470358413-6d45",
+      "read": false,
+      "createdAt": "2026-12-28T15:05:58.413Z"
+    }
+  ],
+  "activity": [
+    {
+      "workspaceId": "ws-hub-1798470727220-63cd",
+      "actorName": "Orig Owner",
+      "actorRole": "Owner",
+      "category": "project",
+      "action": "project_created",
+      "detail": "Created project \"Orig Proj\" with 0 human(s) and 0 AI agent(s).",
+      "id": "hact-1798470727275-8d15",
+      "timestamp": "2026-12-28T15:12:07.275Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470727220-63cd",
+      "actorName": "Orig Owner",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"Orig WS\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798470727220-dda5",
+      "timestamp": "2026-12-28T15:12:07.220Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "actorName": "User Beta",
+      "actorRole": "Owner",
+      "category": "task",
+      "action": "task_assigned",
+      "detail": "Assigned \"UserB Task\" to User Beta (human).",
+      "id": "hact-1798470358576-89b7",
+      "timestamp": "2026-12-28T15:05:58.576Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "actorName": "User Beta",
+      "actorRole": "Owner",
+      "category": "project",
+      "action": "project_created",
+      "detail": "Created project \"UserB Project\" with 0 human(s) and 0 AI agent(s).",
+      "id": "hact-1798470358573-4459",
+      "timestamp": "2026-12-28T15:05:58.573Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "actorName": "User Beta",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "preferences_updated",
+      "detail": "Locale updated to en-IN, timezone Asia/Kolkata, currency INR.",
+      "id": "hact-1798470358570-0746",
+      "timestamp": "2026-12-28T15:05:58.570Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "actorName": "User Beta",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"UserB Studio\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798470358567-9f42",
+      "timestamp": "2026-12-28T15:05:58.567Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "actorName": "User Alpha",
+      "actorRole": "Owner",
+      "category": "task",
+      "action": "task_assigned",
+      "detail": "Assigned \"UserA Task\" to User Alpha (human).",
+      "id": "hact-1798470358413-91de",
+      "timestamp": "2026-12-28T15:05:58.413Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "actorName": "User Alpha",
+      "actorRole": "Owner",
+      "category": "project",
+      "action": "project_created",
+      "detail": "Created project \"UserA Project\" with 0 human(s) and 0 AI agent(s).",
+      "id": "hact-1798470358408-ca28",
+      "timestamp": "2026-12-28T15:05:58.408Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "actorName": "User Alpha",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "preferences_updated",
+      "detail": "Locale updated to en-IN, timezone Asia/Kolkata, currency INR.",
+      "id": "hact-1798470358404-96cd",
+      "timestamp": "2026-12-28T15:05:58.404Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "actorName": "User Alpha",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"UserA Studio\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798470358399-dad0",
+      "timestamp": "2026-12-28T15:05:58.399Z"
+    },
+    {
+      "workspaceId": "ws-hub-sec-1798469380975",
+      "actorName": "Hub Sec",
+      "actorRole": "Owner",
+      "category": "file",
+      "action": "file_deleted",
+      "detail": "Deleted shared file \"evil_name _x_y.txt\".",
+      "id": "hact-1798469381124-2b29",
+      "timestamp": "2026-12-28T14:49:41.124Z"
+    },
+    {
+      "workspaceId": "ws-hub-sec-1798469380975",
+      "actorName": "Hub Sec",
+      "actorRole": "Owner",
+      "category": "file",
+      "action": "file_uploaded",
+      "detail": "Shared file \"evil_name _x_y.txt\" (15 bytes, text/plain).",
+      "id": "hact-1798469381105-8e29",
+      "timestamp": "2026-12-28T14:49:41.105Z"
+    }
+  ],
+  "preferences": [
+    {
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "language": "en-IN",
+      "timezone": "Asia/Kolkata",
+      "currency": "INR",
+      "country": "India",
+      "updatedAt": "2026-12-28T15:05:58.403Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "language": "en-IN",
+      "timezone": "Asia/Kolkata",
+      "currency": "INR",
+      "country": "India",
+      "updatedAt": "2026-12-28T15:05:58.569Z"
+    }
+  ]
+}

@@ -3481,11 +3481,12 @@ export default function App() {
       }
     }
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/collab/invitations', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
-          actorRole,
+          workspaceId: activeWorkspace.id,
           name: data.name,
           email: data.email,
           role: data.role,
@@ -3640,10 +3641,11 @@ export default function App() {
     body: string
   ): Promise<string | null> => {
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/collab/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actorRole, body }),
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({ workspaceId: activeWorkspace.id, body }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -3737,11 +3739,12 @@ export default function App() {
     revisionInstructions?: string;
   }): Promise<string | null> => {
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/collab/reviews', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
-          actorRole,
+          workspaceId: activeWorkspace.id,
           decision: data.decision,
           notes: data.notes,
           revisionInstructions: data.revisionInstructions,

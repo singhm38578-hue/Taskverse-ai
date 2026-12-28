@@ -102,8 +102,13 @@ export async function generateSocialContentWithAI(input: {
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
-  const parsed = JSON.parse(cleaned) as { items?: Record<string, unknown>[] };
-  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+  let parsed: { items?: Record<string, unknown>[] };
+  try {
+    parsed = JSON.parse(cleaned) as { items?: Record<string, unknown>[] };
+  } catch {
+    throw new Error('AI provider returned malformed social content output. Please try again.');
+  }
+  const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
   if (rawItems.length === 0) {
     throw new Error('Gemini returned no content items. Try refining your topic or brief.');
   }

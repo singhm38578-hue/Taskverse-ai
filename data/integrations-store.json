@@ -1,3 +1,16 @@
 {
-  "webhooks": []
+  "webhooks": [
+    {
+      "id": "wh-1798469746140-429464",
+      "workspaceId": "ws-probe-1798469745778",
+      "name": "Unsafe",
+      "eventType": "workspace_event",
+      "tokenHash": "bcadcc83ee64e9081cea5cca3051bb44bf8e4d562b8c5f612e2b7fabff95dc62",
+      "tokenHint": "tvwh_fk9...7qdw",
+      "active": true,
+      "createdBy": "probe-a-1798469745778@local.test",
+      "createdAt": "2026-12-28T14:55:46.140Z",
+      "triggerCount": 0
+    }
+  ]
 }

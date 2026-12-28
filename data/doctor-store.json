@@ -144,6 +144,35 @@
   ],
   "incidents": [
     {
+      "id": "inc-29a7694c",
+      "workspaceId": "ws-crud2-1798469793673",
+      "title": "Probe Incident",
+      "severity": "Medium",
+      "status": "Open",
+      "affectedWorkflowIds": [],
+      "affectedWorkflowNames": [],
+      "diagnosis": "Pending investigation.",
+      "resolutionNotes": "",
+      "history": [
+        {
+          "actor": "cruda-1798469793673@local.test",
+          "role": "Owner",
+          "action": "Added note",
+          "note": "",
+          "timestamp": "2026-12-28T14:56:33.900Z"
+        },
+        {
+          "actor": "cruda-1798469793673@local.test",
+          "role": "Owner",
+          "action": "Created incident",
+          "note": "Severity: Medium",
+          "timestamp": "2026-12-28T14:56:33.896Z"
+        }
+      ],
+      "createdAt": "2026-12-28T14:56:33.896Z",
+      "updatedAt": "2026-12-28T14:56:33.900Z"
+    },
+    {
       "id": "inc-27535a3b",
       "workspaceId": "ws-northstar",
       "title": "Blocked Email Node Incident",
@@ -223,6 +252,96 @@
       "notifyOnRepairApproval": true,
       "notifyOnRecoveryOutcome": true,
       "updatedAt": "2026-12-28T12:13:19.362Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-10003ed5",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T14:48:27.085Z"
+    },
+    {
+      "workspaceId": "ws-probe-1798469745778",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T14:55:46.059Z"
+    },
+    {
+      "workspaceId": "ws-crud2-1798469793673",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T14:56:33.896Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-fc34e422",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T14:59:07.193Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-cbc0bf09",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T15:05:51.367Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-b78822e2",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T15:12:03.838Z"
     }
   ],
   "doctor_notifications": [
@@ -252,6 +371,26 @@
     }
   ],
   "doctor_audit_log": [
+    {
+      "id": "daud-8d7f2639",
+      "workspaceId": "ws-crud2-1798469793673",
+      "actor": "cruda-1798469793673@local.test",
+      "actorRole": "Owner",
+      "action": "Updated incident",
+      "outcome": "Allowed",
+      "detail": "Probe Incident: ",
+      "timestamp": "2026-12-28T14:56:33.900Z"
+    },
+    {
+      "id": "daud-19879c4b",
+      "workspaceId": "ws-crud2-1798469793673",
+      "actor": "cruda-1798469793673@local.test",
+      "actorRole": "Owner",
+      "action": "Created incident",
+      "outcome": "Recorded",
+      "detail": "Probe Incident",
+      "timestamp": "2026-12-28T14:56:33.896Z"
+    },
     {
       "id": "daud-dc29c321",
       "workspaceId": "ws-northstar",
@@ -426,6 +565,8 @@
   "diagnostic_timestamps": {
     "ws-northstar": [
       1798026972756
-    ]
+    ],
+    "ws-probe-1798469745778": [],
+    "ws-crud2-1798469793673": []
   }
 }

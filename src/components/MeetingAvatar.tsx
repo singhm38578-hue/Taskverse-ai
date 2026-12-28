@@ -121,13 +121,17 @@ export const MeetingAvatar: React.FC<{
     <button
       type="button"
       onClick={onClick}
-      className={`group relative w-full text-left rounded-2xl border overflow-hidden transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-violet-500 ${
+      className={`group relative w-full text-left rounded-2xl border overflow-hidden transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060A14] ${
         isSpeaking
-          ? 'border-violet-400 shadow-[0_0_28px_-4px_rgba(139,92,246,0.65)] scale-[1.01]'
+          ? 'border-emerald-400 ring-2 ring-emerald-400/50 shadow-[0_0_28px_-4px_rgba(16,185,129,0.55)]'
           : isResponding
-          ? 'border-sky-400/90 shadow-[0_0_24px_-6px_rgba(56,189,248,0.65)]'
+          ? 'border-sky-400 ring-1 ring-sky-400/40 shadow-[0_0_22px_-6px_rgba(56,189,248,0.55)]'
+          : isThinking
+          ? 'border-violet-400 ring-1 ring-violet-400/40'
+          : isListening
+          ? 'border-cyan-400/70'
           : isSelectedTarget
-          ? 'border-violet-500/90 ring-1 ring-violet-500/60'
+          ? 'border-violet-500 ring-1 ring-violet-500/50'
           : isDisconnected
           ? 'border-dashed border-slate-700 grayscale opacity-65'
           : 'border-slate-800/90 hover:border-slate-600'
@@ -165,54 +169,52 @@ export const MeetingAvatar: React.FC<{
         }}
       />
 
-      {/* Top badges */}
+      {/* Top status text & optional role tag */}
       <div className="relative z-10 flex items-center justify-between gap-2 px-3 pt-2.5">
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide ${
+          className={`inline-flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap ${
             isSpeaking
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+              ? 'text-emerald-300'
               : isResponding
-              ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+              ? 'text-sky-200'
               : isThinking
-              ? 'bg-violet-500/20 text-violet-200 border border-violet-400/40'
+              ? 'text-violet-200'
               : isListening
-              ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+              ? 'text-cyan-200'
               : isMuted
-              ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+              ? 'text-amber-300'
               : isDisconnected
-              ? 'bg-slate-700/60 text-slate-300 border border-slate-600'
-              : 'bg-slate-900/60 text-slate-300 border border-slate-700/70'
+              ? 'text-slate-400'
+              : 'text-slate-300'
           }`}
         >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              isSpeaking
-                ? 'bg-emerald-400 animate-ping'
-                : isResponding
-                ? 'bg-sky-300 animate-pulse'
-                : isThinking
-                ? 'bg-violet-300 animate-pulse'
-                : isListening
-                ? 'bg-cyan-300 animate-pulse'
-                : isMuted
-                ? 'bg-amber-400'
-                : 'bg-slate-400'
-            }`}
-          />
+          {(isSpeaking || isResponding || isThinking || isListening) && (
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isSpeaking
+                  ? 'bg-emerald-400 motion-safe:animate-pulse'
+                  : isResponding
+                  ? 'bg-sky-300 motion-safe:animate-pulse'
+                  : isThinking
+                  ? 'bg-violet-300 motion-safe:animate-pulse'
+                  : 'bg-cyan-300'
+              }`}
+            />
+          )}
           {statusLabel}
         </span>
 
         {previewBadge ? (
-          <span className="rounded-full bg-white/10 border border-white/20 px-2 py-0.5 text-[10px] font-semibold text-slate-100">
+          <span className="text-[10px] font-medium text-slate-200 whitespace-nowrap">
             {previewBadge}
           </span>
         ) : isSelectedTarget ? (
-          <span className="rounded-full bg-violet-600/80 px-2 py-0.5 text-[10px] font-semibold text-white">
-            @Target
+          <span className="rounded-md bg-violet-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white whitespace-nowrap">
+            Selected
           </span>
         ) : isManager ? (
-          <span className="rounded-full bg-indigo-500/30 border border-indigo-400/40 px-2 py-0.5 text-[10px] font-semibold text-indigo-200">
-            Coordinator
+          <span className="text-[10px] font-medium text-indigo-200 whitespace-nowrap">
+            Lead Manager
           </span>
         ) : null}
       </div>

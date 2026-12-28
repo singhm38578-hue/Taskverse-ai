@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Camera,
   CameraOff,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Hand,
   History,
@@ -17,7 +20,6 @@ import {
   Plus,
   Send,
   Settings2,
-  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -92,6 +94,27 @@ function formatShortTime(iso: string): string {
   } catch {
     return '';
   }
+}
+
+function formatFriendlyMeetingError(raw: string): string {
+  const msg = raw.trim();
+  const lower = msg.toLowerCase();
+  if (lower.includes('429') || lower.includes('quota') || lower.includes('rate limit')) {
+    return 'The AI service has reached its current rate or daily quota limit. Please wait and try again later.';
+  }
+  if (lower.includes('504') || lower.includes('timeout') || lower.includes('timed out')) {
+    return 'The AI response took too long and timed out. Check your connection and try sending again.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('network error')) {
+    return 'Network connection issue. Make sure you are online and try again.';
+  }
+  if (lower.includes('notallowederror') || lower.includes('permission denied')) {
+    return 'Permission was denied. Allow microphone access in your browser settings, or type your message below.';
+  }
+  if (lower.includes('notfounderror') || lower.includes('no microphone')) {
+    return 'No microphone was found on this device. Connect a mic or headset, or use the message box below.';
+  }
+  return msg;
 }
 
 export function MeetingRoomPage({
@@ -175,6 +198,10 @@ export function MeetingRoomPage({
   // UI panels
   const [sideTab, setSideTab] = useState<'transcript' | 'agenda' | 'participants' | 'chat' | 'manager'>('transcript');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [showSetupOptions, setShowSetupOptions] = useState(false);
+  const [testingMic, setTestingMic] = useState(false);
+  const [micPeakDetected, setMicPeakDetected] = useState(false);
+  const [speakerTestStatus, setSpeakerTestStatus] = useState<'idle' | 'ok' | 'failed'>('idle');
   const [showDeviceModal, setShowDeviceModal] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
@@ -191,10 +218,27 @@ export function MeetingRoomPage({
 
   // Refs for anti-overlap & cancellation
   const abortTurnRef = useRef(0);
+  const activeFetchAbortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
+  const lastSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const meetingActiveRef = useRef(meetingActive);
+  meetingActiveRef.current = meetingActive;
+  const speakerOutputMutedRef = useRef(speakerOutputMuted);
+  speakerOutputMutedRef.current = speakerOutputMuted;
+  const mutedAgentIdsRef = useRef(mutedAgentIds);
+  mutedAgentIdsRef.current = mutedAgentIds;
+  const transcriptRef = useRef(transcript);
+  transcriptRef.current = transcript;
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const ownerVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const isMobileBrowser = useMemo(
+    () =>
+      typeof navigator !== 'undefined' &&
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''),
+    []
+  );
 
   const audio = useMeetingAudio();
 
@@ -395,7 +439,9 @@ export function MeetingRoomPage({
             return [data.meeting as MeetingRoomRecord, ...rest];
           });
         }
+        return true;
       }
+      return false;
     },
     [
       actionItems,
@@ -431,8 +477,9 @@ export function MeetingRoomPage({
       voiceName: string;
       style?: string;
       gen: number;
+      signal?: AbortSignal;
     }): Promise<MeetingAudioEngine> => {
-      if (speakerOutputMuted || mutedAgentIds.includes(opts.speakerId)) {
+      if (speakerOutputMutedRef.current || mutedAgentIdsRef.current.includes(opts.speakerId)) {
         return 'text_only';
       }
 
@@ -444,9 +491,11 @@ export function MeetingRoomPage({
         try {
           setRespondingSpeakerId(opts.speakerId);
           const hdrs = await getAuthHeaders();
+          if (abortTurnRef.current !== opts.gen || opts.signal?.aborted) return 'text_only';
           const ttsRes = await fetch('/api/meeting/tts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...hdrs },
+            signal: opts.signal,
             body: JSON.stringify({
               workspaceId: workspace.id,
               text: opts.text,
@@ -471,14 +520,22 @@ export function MeetingRoomPage({
               `Gemini TTS unavailable (${errBody?.code || ttsRes.status}) — playing via Browser Speech fallback.`
             );
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return 'text_only';
           // honest transparent fallback to Browser SpeechSynthesis
         } finally {
           setRespondingSpeakerId((prev) => (prev === opts.speakerId ? null : prev));
         }
       }
 
-      if (abortTurnRef.current !== opts.gen) return 'text_only';
+      if (
+        abortTurnRef.current !== opts.gen ||
+        opts.signal?.aborted ||
+        speakerOutputMutedRef.current ||
+        mutedAgentIdsRef.current.includes(opts.speakerId)
+      ) {
+        return 'text_only';
+      }
 
       await new Promise<void>((resolve) => {
         audio.enqueueSpeech({
@@ -502,7 +559,7 @@ export function MeetingRoomPage({
 
       return engineUsed;
     },
-    [audio, getAuthHeaders, language, mutedAgentIds, onNotify, preferEngine, speakerOutputMuted, workspace.id]
+    [audio, getAuthHeaders, language, onNotify, preferEngine, workspace.id]
   );
 
   // Append a turn to transcript & Firestore if signed in
@@ -529,9 +586,17 @@ export function MeetingRoomPage({
     [language, meetingId, workspace.id]
   );
 
-  // Interrupt active AI speaker immediately (barge-in)
+  // Interrupt active AI speaker and cancel in-flight meeting fetch immediately (barge-in)
   const handleInterrupt = useCallback(() => {
     abortTurnRef.current += 1;
+    if (activeFetchAbortRef.current) {
+      try {
+        activeFetchAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      activeFetchAbortRef.current = null;
+    }
     audio.interrupt();
     setThinkingSpeakerId(null);
     setRespondingSpeakerId(null);
@@ -551,17 +616,32 @@ export function MeetingRoomPage({
   const sendOwnerMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text || !meetingActive) return;
-      if (inFlightRef.current) {
+      if (!text || !meetingActiveRef.current) return;
+
+      // Block accidental duplicate sends (e.g. double-tap or duplicate speech onend)
+      const normalized = text.toLowerCase().replace(/\s+/g, ' ');
+      const now = Date.now();
+      if (lastSentRef.current.text === normalized && now - lastSentRef.current.at < 2500) {
+        return;
+      }
+      lastSentRef.current = { text: normalized, at: now };
+
+      // Unlock AudioContext inside user gesture before any async fetch (Android/Safari autoplay fix)
+      void audio.unlockAudio();
+
+      if (inFlightRef.current || audio.activeSpeakerId) {
         handleInterrupt();
       }
 
       setErrorMsg(null);
+      audio.clearPlaybackError();
       setChatInput('');
       setHandRaised(false);
       inFlightRef.current = true;
       setBusy(true);
       const gen = (abortTurnRef.current += 1);
+      const controller = new AbortController();
+      activeFetchAbortRef.current = controller;
 
       const userTurn: MeetingCaptionItem = {
         id: `mt-${Date.now()}-u`,
@@ -572,7 +652,7 @@ export function MeetingRoomPage({
         timestamp: new Date().toISOString(),
       };
       appendTurn(userTurn);
-      const currentTranscript = [...transcript, userTurn];
+      const currentTranscript = [...transcriptRef.current, userTurn];
 
       try {
         const hdrs = await getAuthHeaders();
@@ -597,6 +677,7 @@ export function MeetingRoomPage({
           const res = await fetch('/api/voice/meeting-turn', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...hdrs },
+            signal: controller.signal,
             body: JSON.stringify({
               workspaceId: workspace.id,
               turnKind: 'user_followup',
@@ -625,7 +706,7 @@ export function MeetingRoomPage({
           if (abortTurnRef.current !== gen) return;
           const data = await res.json();
           if (!res.ok) {
-            setErrorMsg(data?.error || 'Could not reach AI agent.');
+            setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI agent.'));
             return;
           }
           const voiceName = agIdentity.voiceName || pickDeterministicVoice(agent.id);
@@ -650,6 +731,7 @@ export function MeetingRoomPage({
             voiceName,
             style: agIdentity.speechStyleHint,
             gen,
+            signal: controller.signal,
           });
           return;
         }
@@ -659,6 +741,7 @@ export function MeetingRoomPage({
           const res = await fetch('/api/voice/meeting-turn', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...hdrs },
+            signal: controller.signal,
             body: JSON.stringify({
               workspaceId: workspace.id,
               turnKind: 'user_followup',
@@ -676,7 +759,7 @@ export function MeetingRoomPage({
           if (abortTurnRef.current !== gen) return;
           const data = await res.json();
           if (!res.ok) {
-            setErrorMsg(data?.error || 'Could not reach AI Team Manager.');
+            setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI Team Manager.'));
             return;
           }
           const mgrTurn: MeetingCaptionItem = {
@@ -698,6 +781,7 @@ export function MeetingRoomPage({
             text: mgrTurn.text,
             voiceName: 'Kore',
             gen,
+            signal: controller.signal,
           });
           return;
         }
@@ -707,6 +791,7 @@ export function MeetingRoomPage({
         const coordRes = await fetch('/api/meeting/coordinate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...hdrs },
+          signal: controller.signal,
           body: JSON.stringify({
             workspaceId: workspace.id,
             objective: objective.trim() || title.trim() || 'Team meeting',
@@ -726,7 +811,7 @@ export function MeetingRoomPage({
         if (abortTurnRef.current !== gen) return;
         const coord = await coordRes.json();
         if (!coordRes.ok) {
-          setErrorMsg(coord?.error || 'AI Team Manager coordination failed.');
+          setErrorMsg(formatFriendlyMeetingError(coord?.error || 'AI Team Manager could not coordinate this turn.'));
           return;
         }
 
@@ -752,6 +837,7 @@ export function MeetingRoomPage({
             text: mgrTurn.text,
             voiceName: 'Kore',
             gen,
+            signal: controller.signal,
           });
         }
 
@@ -767,6 +853,7 @@ export function MeetingRoomPage({
           const agRes = await fetch('/api/voice/meeting-turn', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...hdrs },
+            signal: controller.signal,
             body: JSON.stringify({
               workspaceId: workspace.id,
               turnKind: 'agent_turn',
@@ -799,7 +886,7 @@ export function MeetingRoomPage({
           if (abortTurnRef.current !== gen) return;
           const agData = await agRes.json();
           if (!agRes.ok) {
-            setErrorMsg(agData?.error || `${agIdentity.displayName} could not respond.`);
+            setErrorMsg(formatFriendlyMeetingError(agData?.error || `${agIdentity.displayName} could not respond.`));
             break;
           }
           const voiceName = agIdentity.voiceName || pickDeterministicVoice(ag.id);
@@ -825,6 +912,7 @@ export function MeetingRoomPage({
             voiceName,
             style: agIdentity.speechStyleHint,
             gen,
+            signal: controller.signal,
           });
         }
 
@@ -832,9 +920,13 @@ export function MeetingRoomPage({
           void saveMeetingToServer({ id: meetingId, status: 'live' }, rollingTranscript);
         }
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
         setThinkingSpeakerId(null);
-        setErrorMsg(err instanceof Error ? err.message : 'Network error during meeting turn.');
+        setErrorMsg(formatFriendlyMeetingError(err instanceof Error ? err.message : 'Network error during meeting turn.'));
       } finally {
+        if (activeFetchAbortRef.current === controller) {
+          activeFetchAbortRef.current = null;
+        }
         if (abortTurnRef.current === gen) {
           setBusy(false);
           inFlightRef.current = false;
@@ -844,20 +936,19 @@ export function MeetingRoomPage({
     [
       activeAgents,
       appendTurn,
+      audio,
       buildWorkspaceContext,
       disconnectedAgentIds,
       getAgentIdentity,
       getAuthHeaders,
       handleInterrupt,
       language,
-      meetingActive,
       meetingId,
       objective,
       saveMeetingToServer,
       speakAgentTurn,
       targetSpeaker,
       title,
-      transcript,
       user?.email,
       user?.name,
       workspace.id,
@@ -868,7 +959,7 @@ export function MeetingRoomPage({
     language,
     muted: true, // We handle playback via useMeetingAudio queue (never double-speak!)
     onFinalTranscript: (spoken) => {
-      if (meetingActive && spoken.trim().length >= 2) {
+      if (meetingActiveRef.current && spoken.trim().length >= 2) {
         audio.stopMicMeter();
         void sendOwnerMessage(spoken);
       }
@@ -876,24 +967,92 @@ export function MeetingRoomPage({
   });
   speechRef.current = speech;
 
+  // Detect real audio input during pre-meeting mic test
+  useEffect(() => {
+    if (testingMic && audio.micLevel > 0.08) {
+      setMicPeakDetected(true);
+    }
+  }, [audio.micLevel, testingMic]);
+
+  // Keep mic hardware meter strictly synced during live meeting so it NEVER leaks when recognition stops or errors
+  useEffect(() => {
+    if (meetingActive && !speech.isListening) {
+      audio.stopMicMeter();
+    }
+  }, [audio.stopMicMeter, meetingActive, speech.isListening]);
+
+  const stopMicTest = useCallback(() => {
+    setTestingMic(false);
+    audio.stopMicMeter();
+  }, [audio.stopMicMeter]);
+
+  const handleToggleMicTest = async () => {
+    audio.clearMicError();
+    if (testingMic) {
+      stopMicTest();
+      return;
+    }
+    setMicPeakDetected(false);
+    const ok = await audio.startMicMeter();
+    if (ok) {
+      setTestingMic(true);
+      void audio.refreshDevices();
+    }
+  };
+
+  const handleTestSpeaker = async () => {
+    const ok = await audio.playTestChime();
+    setSpeakerTestStatus(ok ? 'ok' : 'failed');
+  };
+
+  // Reset targetSpeaker if targeted agent is disconnected or removed
+  useEffect(() => {
+    if (targetSpeaker === 'all' || targetSpeaker === 'manager') return;
+    const stillActive =
+      selectedAgentIds.includes(targetSpeaker) && !disconnectedAgentIds.includes(targetSpeaker);
+    if (!stillActive) setTargetSpeaker('all');
+  }, [disconnectedAgentIds, selectedAgentIds, targetSpeaker]);
+
+  // Cancel in-flight fetches and abort recognition on route unmount
+  useEffect(() => {
+    return () => {
+      abortTurnRef.current += 1;
+      if (activeFetchAbortRef.current) {
+        try {
+          activeFetchAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+        activeFetchAbortRef.current = null;
+      }
+      speechRef.current?.abortListening();
+    };
+  }, []);
+
   const handleToggleMic = async () => {
     if (speech.isListening) {
       speech.stopListening();
       audio.stopMicMeter();
       return;
     }
+    // Unlock audio inside user gesture so subsequent AI TTS playback works on mobile/Safari
+    void audio.unlockAudio();
     // Barge-in if an AI agent is speaking when owner turns on mic!
-    if (audio.activeSpeakerId) {
+    if (audio.activeSpeakerId || inFlightRef.current) {
       handleInterrupt();
     }
     const ok = await speech.requestMicPermission();
     if (!ok) return;
-    void audio.startMicMeter();
-    speech.startListening();
+    const started = speech.startListening();
+    // Avoid dual getUserMedia + SpeechRecognition mic lock on Android/mobile browsers
+    if (started && !isMobileBrowser) {
+      void audio.startMicMeter();
+    }
   };
 
   // Start meeting & trigger AI Team Manager welcome
   const handleStartMeeting = async () => {
+    if (inFlightRef.current || meetingActiveRef.current) return;
     if (!canManage) {
       setErrorMsg('Only Owner, Admin, or Manager can start a meeting room.');
       return;
@@ -907,7 +1066,15 @@ export function MeetingRoomPage({
       return;
     }
 
+    // Release any active pre-meeting mic test stream before joining (prevents Android dual-stream mic lock)
+    stopMicTest();
+
+    // Unlock audio immediately inside user click gesture
+    void audio.unlockAudio();
+
     setErrorMsg(null);
+    audio.clearPlaybackError();
+    audio.clearMicError();
     const id = `mtg-${Date.now()}`;
     const startIso = new Date().toISOString();
     setMeetingId(id);
@@ -919,7 +1086,10 @@ export function MeetingRoomPage({
     setSummary('');
     setMutedAgentIds([]);
     setDisconnectedAgentIds([]);
+    setTargetSpeaker('all');
+    setHandRaised(false);
     setConfirmEnd(false);
+    lastSentRef.current = { text: '', at: 0 };
 
     // Save Firestore conversation stub if signed in (honest, non-blocking)
     void saveVoiceConversationDoc({
@@ -935,6 +1105,8 @@ export function MeetingRoomPage({
     inFlightRef.current = true;
     setBusy(true);
     const gen = (abortTurnRef.current += 1);
+    const controller = new AbortController();
+    activeFetchAbortRef.current = controller;
     setThinkingSpeakerId('manager');
 
     try {
@@ -942,6 +1114,7 @@ export function MeetingRoomPage({
       const res = await fetch('/api/voice/meeting-turn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...hdrs },
+        signal: controller.signal,
         body: JSON.stringify({
           workspaceId: workspace.id,
           turnKind: 'manager_intro',
@@ -958,7 +1131,12 @@ export function MeetingRoomPage({
       if (abortTurnRef.current !== gen) return;
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(data?.error || 'Could not start AI Team Manager greeting.');
+        setErrorMsg(
+          formatFriendlyMeetingError(
+            data?.error ||
+              'Could not start AI Team Manager greeting. You can still speak or type below, or leave and retry.'
+          )
+        );
         return;
       }
       const welcomeTurn: MeetingCaptionItem = {
@@ -981,11 +1159,16 @@ export function MeetingRoomPage({
         text: welcomeTurn.text,
         voiceName: 'Kore',
         gen,
+        signal: controller.signal,
       });
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       setThinkingSpeakerId(null);
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to reach meeting server.');
+      setErrorMsg(formatFriendlyMeetingError(err instanceof Error ? err.message : 'Unable to reach meeting server.'));
     } finally {
+      if (activeFetchAbortRef.current === controller) {
+        activeFetchAbortRef.current = null;
+      }
       if (abortTurnRef.current === gen) {
         setBusy(false);
         inFlightRef.current = false;
@@ -1072,10 +1255,14 @@ export function MeetingRoomPage({
 
   // End meeting -> extract summary & decisions -> persist to server & Firestore
   const handleEndMeeting = async () => {
-    if (!meetingId) return;
+    if (!meetingId) {
+      setMeetingActive(false);
+      setConfirmEnd(false);
+      return;
+    }
     setEnding(true);
     handleInterrupt();
-    speech.stopListening();
+    speech.abortListening();
     audio.stopMicMeter();
     audio.stopCamera();
     audio.stopScreenShare();
@@ -1083,70 +1270,90 @@ export function MeetingRoomPage({
     let finalSummary = summary;
     let finalDecisions = decisions;
     let finalItems = actionItems;
+    let savedOk = false;
 
-    if (transcript.length >= 2) {
-      try {
-        const hdrs = await getAuthHeaders();
-        const res = await fetch('/api/meeting/extract-intelligence', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...hdrs },
-          body: JSON.stringify({
-            workspaceId: workspace.id,
-            objective: objective.trim() || title.trim() || 'Team meeting',
-            language,
-            transcript: transcript.map((t) => ({
-              speakerType: t.speakerType,
-              speakerName: t.speakerName,
-              agentRole: t.agentRole,
-              text: t.text,
-            })),
-            workspaceContext: buildWorkspaceContext(),
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.summary) finalSummary = String(data.summary);
-          if (Array.isArray(data.decisions)) finalDecisions = data.decisions as MeetingDecisionItem[];
-          if (Array.isArray(data.actionItems)) finalItems = data.actionItems as MeetingActionItem[];
+    try {
+      if (transcript.length >= 2) {
+        try {
+          const hdrs = await getAuthHeaders();
+          const res = await fetch('/api/meeting/extract-intelligence', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...hdrs },
+            body: JSON.stringify({
+              workspaceId: workspace.id,
+              objective: objective.trim() || title.trim() || 'Team meeting',
+              language,
+              transcript: transcript.map((t) => ({
+                speakerType: t.speakerType,
+                speakerName: t.speakerName,
+                agentRole: t.agentRole,
+                text: t.text,
+              })),
+              workspaceContext: buildWorkspaceContext(),
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.summary) finalSummary = String(data.summary);
+            if (Array.isArray(data.decisions)) finalDecisions = data.decisions as MeetingDecisionItem[];
+            if (Array.isArray(data.actionItems)) finalItems = data.actionItems as MeetingActionItem[];
+          }
+        } catch {
+          // save transcript even if summary extraction fails
         }
-      } catch {
-        // save transcript even if summary extraction fails
       }
-    }
 
-    setSummary(finalSummary);
-    setDecisions(finalDecisions);
-    setActionItems(finalItems);
+      setSummary(finalSummary);
+      setDecisions(finalDecisions);
+      setActionItems(finalItems);
 
-    await saveMeetingToServer(
-      {
+      try {
+        savedOk = await saveMeetingToServer(
+          {
+            id: meetingId,
+            status: 'completed',
+            summary: finalSummary,
+            decisions: finalDecisions,
+            actionItems: finalItems,
+          },
+          transcript
+        );
+      } catch {
+        savedOk = false;
+      }
+
+      void saveVoiceMeetingDoc({
         id: meetingId,
+        conversationId: meetingId,
+        workspaceId: workspace.id,
+        objective: objective.trim() || title.trim() || 'AI Team Meeting',
+        language,
+        participantAgentIds: selectedAgentIds,
+        summary: finalSummary || 'Meeting ended without summary.',
         status: 'completed',
-        summary: finalSummary,
-        decisions: finalDecisions,
-        actionItems: finalItems,
-      },
-      transcript
-    );
-
-    void saveVoiceMeetingDoc({
-      id: meetingId,
-      conversationId: meetingId,
-      workspaceId: workspace.id,
-      objective: objective.trim() || title.trim() || 'AI Team Meeting',
-      language,
-      participantAgentIds: selectedAgentIds,
-      summary: finalSummary || 'Meeting ended without summary.',
-      status: 'completed',
-      turnCount: Math.min(10, transcript.filter((t) => t.speakerType !== 'system').length),
-      totalEstimatedTokens: 0,
-    }).catch(() => undefined);
-
-    setEnding(false);
-    setMeetingActive(false);
-    setConfirmEnd(false);
-    onNotify('success', 'Meeting ended and transcript saved to workspace history.');
-    void loadHistory();
+        turnCount: Math.min(10, transcript.filter((t) => t.speakerType !== 'system').length),
+        totalEstimatedTokens: 0,
+      }).catch(() => undefined);
+    } finally {
+      setEnding(false);
+      setMeetingActive(false);
+      setConfirmEnd(false);
+      setTargetSpeaker('all');
+      setHandRaised(false);
+      setThinkingSpeakerId(null);
+      setRespondingSpeakerId(null);
+      setBusy(false);
+      setErrorMsg(null);
+      audio.clearPlaybackError();
+      inFlightRef.current = false;
+      lastSentRef.current = { text: '', at: 0 };
+      if (savedOk) {
+        onNotify('success', 'Meeting ended and transcript saved to workspace history.');
+      } else {
+        onNotify('warning', 'Meeting ended. Could not persist transcript to server history.');
+      }
+      void loadHistory();
+    }
   };
 
   const handleDeleteHistory = async (id: string) => {
@@ -1240,67 +1447,47 @@ export function MeetingRoomPage({
   // PRE-MEETING LOBBY
   // -------------------------------------------------------------------------
   if (!meetingActive) {
-    return (
-      <div className="space-y-6">
-        <div className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-gradient-to-br from-[#0B1120] via-[#131B36] to-[#1E1442] text-white p-6 sm:p-8 shadow-lg">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-            <div className="space-y-2 max-w-2xl">
-              <div className="inline-flex items-center gap-2 rounded-full bg-violet-500/20 border border-violet-400/40 px-3 py-1 text-xs font-semibold text-violet-200">
-                <Video className="h-3.5 w-3.5" />
-                Immersive AI Avatar Voice Meeting Room
-              </div>
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">
-                Meet Your AI Team Face-to-Face
-              </h1>
-              <p className="text-sm text-slate-300 leading-relaxed">
-                Start a live voice &amp; camera meeting with animated AI agent avatars coordinated by the AI Team Manager. Real Gemini TTS speech drives audio-amplitude mouth animations, live captions, barge-in interruption, decisions, and workspace tasks.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => onNavigate('voice-command')}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 hover:bg-white/15 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
-              >
-                <Mic className="h-3.5 w-3.5" />
-                Voice Command 2.0
-              </button>
-              <button
-                type="button"
-                disabled={!canManage || busy || objective.trim().length < 3 || selectedAgentIds.length === 0}
-                onClick={() => void handleStartMeeting()}
-                className="inline-flex items-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-900/50 cursor-pointer"
-              >
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Video className="h-4 w-4" />}
-                Start Meeting Room
-              </button>
-            </div>
-          </div>
+    const micPermLabel =
+      speech.permissionState === 'granted'
+        ? 'Allowed'
+        : speech.permissionState === 'blocked'
+        ? 'Blocked in browser'
+        : speech.permissionState === 'denied'
+        ? 'Denied'
+        : speech.permissionState === 'unavailable'
+        ? 'No microphone detected'
+        : speech.permissionState === 'unsupported'
+        ? 'Speech recognition unsupported'
+        : speech.permissionState === 'insecure_context'
+        ? 'Requires HTTPS'
+        : 'Not checked yet';
 
-          {/* Honest architecture & privacy notice strip */}
-          <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-3 text-[11px] text-slate-300">
-            <div className="rounded-xl bg-white/5 border border-white/10 px-3.5 py-2.5 flex items-start gap-2">
-              <Volume2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-              <span>
-                <strong className="text-white">Real AI Voice:</strong>{' '}
-                Gemini TTS ({statusInfo?.ttsModel || 'gemini-3.8-flash-lite-tts'}) with transparent Browser Speech fallback. Audio-amplitude mouth sync (not phoneme visemes).
-              </span>
-            </div>
-            <div className="rounded-xl bg-white/5 border border-white/10 px-3.5 py-2.5 flex items-start gap-2">
-              <Wifi className="h-4 w-4 text-cyan-400 shrink-0 mt-0.5" />
-              <span>
-                <strong className="text-white">WebRTC Note:</strong>{' '}
-                Local owner mic/camera + AI avatars run live. Multi-human remote WebRTC calls require signaling + STUN/TURN infrastructure.
-              </span>
-            </div>
-            <div className="rounded-xl bg-white/5 border border-white/10 px-3.5 py-2.5 flex items-start gap-2">
-              <ShieldCheck className="h-4 w-4 text-violet-300 shrink-0 mt-0.5" />
-              <span>
-                <strong className="text-white">Privacy First:</strong>{' '}
-                No audio or video is recorded. Only text transcripts, decisions, and tasks are saved to your workspace.
-              </span>
-            </div>
+    const joinDisabled =
+      !canManage || busy || objective.trim().length < 3 || selectedAgentIds.length === 0;
+
+    return (
+      <div className="space-y-6 pb-8">
+        {/* Clean Pre-Meeting Header */}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 dark:border-[#1E2942] pb-4">
+          <div className="space-y-1 max-w-2xl">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+              AI Team Meeting
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Meet with your AI Manager and selected team using voice or text. Only text transcripts and decisions are saved.
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Voice: Gemini TTS ({statusInfo?.ttsModel || 'gemini-3.8-flash-lite-tts'}) with Browser Speech fallback · Multi-human remote video requires WebRTC signaling infrastructure.
+            </p>
           </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('voice-command')}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#0D1426] hover:bg-slate-50 dark:hover:bg-[#17223B] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Mic className="h-4 w-4" />
+            Voice Command
+          </button>
         </div>
 
         {!canManage && (
@@ -1309,151 +1496,203 @@ export function MeetingRoomPage({
           </div>
         )}
 
-        {errorMsg && (
-          <div role="alert" className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-900 dark:text-rose-200">
-            {errorMsg}
+        {(errorMsg || speech.error || audio.micError || audio.playbackError) && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-900 dark:text-rose-200 flex items-start justify-between gap-3"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{errorMsg || speech.error || audio.micError || audio.playbackError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMsg(null);
+                speech.clearError();
+                audio.clearMicError();
+                audio.clearPlaybackError();
+              }}
+              aria-label="Dismiss alert"
+              className="p-1 text-rose-700 dark:text-rose-300 hover:opacity-80 cursor-pointer shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Setup Form */}
-          <div className="lg:col-span-7 space-y-5">
-            <div className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-5 space-y-4">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-violet-600 dark:text-violet-400" />
-                Configure Meeting Session
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Main Pre-Meeting Flow */}
+          <div className="lg:col-span-7 xl:col-span-8 space-y-5">
+            {/* Step 1: Meeting Topic & Optional Settings */}
+            <section className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-5 space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  1. What do you want to discuss?
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Give your AI team a short goal so they can prepare and stay focused.
+                </p>
+              </div>
+
+              <div className="space-y-3">
                 <div>
-                  <label htmlFor="mtg-title" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Meeting Title
+                  <label htmlFor="mtg-obj" className="sr-only">
+                    Meeting objective
                   </label>
-                  <input
-                    id="mtg-title"
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. Q1 Product Launch Sync"
-                    className="w-full rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                  <textarea
+                    id="mtg-obj"
+                    rows={2}
+                    value={objective}
+                    onChange={(e) => setObjective(e.target.value)}
+                    placeholder="e.g. Plan our product launch tasks for next week"
+                    className="w-full rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label htmlFor="mtg-lang" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <label htmlFor="mtg-lang-quick" className="font-medium whitespace-nowrap">
                       Language
                     </label>
                     <select
-                      id="mtg-lang"
+                      id="mtg-lang-quick"
                       value={language}
                       onChange={(e) => setLanguage(e.target.value as VoiceLanguageCode)}
-                      className="w-full rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-2.5 py-2 text-sm text-slate-900 dark:text-white"
+                      className="min-h-[40px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                     >
                       {LANGUAGE_OPTIONS.map((l) => (
-                        <option key={l.code} value={l.code}>{l.label}</option>
+                        <option key={l.code} value={l.code}>
+                          {l.label}
+                        </option>
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label htmlFor="mtg-tts" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      Voice Engine
-                    </label>
-                    <select
-                      id="mtg-tts"
-                      value={preferEngine}
-                      onChange={(e) => setPreferEngine(e.target.value === 'browser_tts' ? 'browser_tts' : 'gemini_tts')}
-                      className="w-full rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-2.5 py-2 text-sm text-slate-900 dark:text-white"
-                    >
-                      <option value="gemini_tts">Gemini TTS</option>
-                      <option value="browser_tts">Browser Speech</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
 
-              <div>
-                <label htmlFor="mtg-obj" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Meeting Objective (Required)
-                </label>
-                <textarea
-                  id="mtg-obj"
-                  rows={2}
-                  value={objective}
-                  onChange={(e) => setObjective(e.target.value)}
-                  placeholder="What should the AI team align on and decide during this meeting?"
-                  className="w-full rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-3 py-2 text-sm text-slate-900 dark:text-white"
-                />
-              </div>
-
-              {/* Agenda Builder */}
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-                  <ListChecks className="h-3.5 w-3.5" />
-                  Agenda Items
-                </div>
-                <div className="space-y-1.5">
-                  {agenda.map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200"
-                    >
-                      <span>{item.title}</span>
-                      <button
-                        type="button"
-                        onClick={() => setAgenda((prev) => prev.filter((a) => a.id !== item.id))}
-                        className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                        aria-label="Remove agenda item"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={agendaInput}
-                    onChange={(e) => setAgendaInput(e.target.value)}
-                    placeholder="Add agenda item..."
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && agendaInput.trim()) {
-                        e.preventDefault();
-                        setAgenda((prev) => [
-                          ...prev,
-                          { id: `ag-${Date.now()}`, title: agendaInput.trim(), completed: false },
-                        ]);
-                        setAgendaInput('');
-                      }
-                    }}
-                    className="flex-1 rounded-lg border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-3 py-1.5 text-xs text-slate-900 dark:text-white"
-                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      if (!agendaInput.trim()) return;
-                      setAgenda((prev) => [
-                        ...prev,
-                        { id: `ag-${Date.now()}`, title: agendaInput.trim(), completed: false },
-                      ]);
-                      setAgendaInput('');
-                    }}
-                    className="rounded-lg border border-slate-300 dark:border-[#23314F] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17223B] cursor-pointer"
+                    onClick={() => setShowSetupOptions((v) => !v)}
+                    className="inline-flex items-center gap-1 min-h-[40px] px-2.5 text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline whitespace-nowrap cursor-pointer"
                   >
-                    Add
+                    {showSetupOptions ? (
+                      <>
+                        Hide details <ChevronUp className="h-3.5 w-3.5" />
+                      </>
+                    ) : (
+                      <>
+                        Title, agenda &amp; voice <ChevronDown className="h-3.5 w-3.5" />
+                      </>
+                    )}
                   </button>
                 </div>
-              </div>
-            </div>
 
-            {/* AI Agent Avatar Roster Picker */}
-            <div className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Users className="h-4 w-4 text-violet-600 dark:text-violet-400" />
-                  Select AI Agent Avatars ({selectedAgentIds.length}/{maxParticipants})
-                </h2>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  AI Team Manager joins automatically
-                </span>
+                {showSetupOptions && (
+                  <div className="pt-3 border-t border-slate-200 dark:border-[#1E2942] space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="mtg-title" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          Meeting Title (optional)
+                        </label>
+                        <input
+                          id="mtg-title"
+                          type="text"
+                          value={title}
+                          onChange={(e) => setTitle(e.target.value)}
+                          placeholder="e.g. Weekly Team Sync"
+                          className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-3 py-2 text-sm text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="mtg-tts" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          Voice Engine
+                        </label>
+                        <select
+                          id="mtg-tts"
+                          value={preferEngine}
+                          onChange={(e) =>
+                            setPreferEngine(e.target.value === 'browser_tts' ? 'browser_tts' : 'gemini_tts')
+                          }
+                          className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-2.5 py-2 text-sm text-slate-900 dark:text-white"
+                        >
+                          <option value="gemini_tts">Gemini TTS</option>
+                          <option value="browser_tts">Browser Speech</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-xs font-medium text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                        <ListChecks className="h-3.5 w-3.5" />
+                        Agenda Items
+                      </div>
+                      <div className="space-y-1.5">
+                        {agenda.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] px-3 py-2 text-xs text-slate-800 dark:text-slate-200"
+                          >
+                            <span>{item.title}</span>
+                            <button
+                              type="button"
+                              onClick={() => setAgenda((prev) => prev.filter((a) => a.id !== item.id))}
+                              className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                              aria-label="Remove agenda item"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={agendaInput}
+                          onChange={(e) => setAgendaInput(e.target.value)}
+                          placeholder="Add agenda item..."
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && agendaInput.trim()) {
+                              e.preventDefault();
+                              setAgenda((prev) => [
+                                ...prev,
+                                { id: `ag-${Date.now()}`, title: agendaInput.trim(), completed: false },
+                              ]);
+                              setAgendaInput('');
+                            }
+                          }}
+                          className="flex-1 min-h-[42px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-3 py-2 text-xs text-slate-900 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!agendaInput.trim()) return;
+                            setAgenda((prev) => [
+                              ...prev,
+                              { id: `ag-${Date.now()}`, title: agendaInput.trim(), completed: false },
+                            ]);
+                            setAgendaInput('');
+                          }}
+                          className="min-h-[42px] rounded-xl border border-slate-300 dark:border-[#23314F] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#17223B] whitespace-nowrap cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Step 2: AI Manager & AI Team Selection */}
+            <section className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    2. Your AI Team ({selectedAgentIds.length}/{maxParticipants})
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    AI Team Manager leads automatically. Tap any team member to include or remove them.
+                  </p>
+                </div>
               </div>
 
               {agents.length === 0 ? (
@@ -1469,7 +1708,19 @@ export function MeetingRoomPage({
                   first.
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                  {/* Lead Manager Preview */}
+                  <MeetingAvatar
+                    agentKey="manager"
+                    name="AI Team Manager"
+                    role="Meeting Coordinator"
+                    isManager
+                    voiceName="Kore"
+                    state="idle"
+                    compact
+                    previewBadge="Always joins"
+                  />
+
                   {agents.map((ag) => {
                     const selected = selectedAgentIds.includes(ag.id);
                     const toggle = () => {
@@ -1494,6 +1745,7 @@ export function MeetingRoomPage({
                         avatarConfig={idt.avatarConfig}
                         state={selected ? 'idle' : 'muted'}
                         isSelectedTarget={selected}
+                        previewBadge={selected ? 'Joined' : 'Tap to add'}
                         compact
                         onClick={toggle}
                       />
@@ -1501,68 +1753,154 @@ export function MeetingRoomPage({
                   })}
                 </div>
               )}
+            </section>
+
+            {/* Step 3: Microphone Permission & Test + Speaker Test */}
+            <section className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    3. Test Microphone &amp; Audio
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Optional — you can also type messages inside the meeting if you have no mic.
+                  </p>
+                </div>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Mic permission: <strong>{micPermLabel}</strong>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleMicTest()}
+                  className={`inline-flex items-center justify-center gap-2 min-h-[44px] rounded-xl px-4 py-2.5 text-sm font-semibold whitespace-nowrap cursor-pointer ${
+                    testingMic
+                      ? 'bg-cyan-600 hover:bg-cyan-500 text-white'
+                      : 'border border-slate-300 dark:border-[#23314F] bg-slate-50 dark:bg-[#090E1C] hover:bg-slate-100 dark:hover:bg-[#17223B] text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  {testingMic ? <Square className="h-4 w-4 fill-current" /> : <Mic className="h-4 w-4" />}
+                  {testingMic ? 'Stop Mic Test' : 'Test Microphone'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleTestSpeaker()}
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-slate-50 dark:bg-[#090E1C] hover:bg-slate-100 dark:hover:bg-[#17223B] px-4 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap cursor-pointer"
+                >
+                  <Volume2 className="h-4 w-4" />
+                  Test Speaker
+                </button>
+
+                {speakerTestStatus === 'ok' && (
+                  <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    Test chime played
+                  </span>
+                )}
+              </div>
+
+              {testingMic && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                    <span>
+                      {micPeakDetected
+                        ? 'Microphone input detected — you are ready.'
+                        : 'Speak a few words to check your microphone level.'}
+                    </span>
+                    <span className="font-mono tabular-nums">{Math.round(audio.micLevel * 100)}%</span>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-75 ${
+                        micPeakDetected ? 'bg-emerald-500' : 'bg-cyan-500'
+                      }`}
+                      style={{ width: `${Math.max(2, Math.round(audio.micLevel * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {(speech.permissionState === 'blocked' || speech.permissionState === 'denied') && (
+                <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+                  On Android Chrome: tap the lock or tune icon in the address bar → Permissions → Microphone → Allow, then reload. You can still join and type to your AI team.
+                </p>
+              )}
+            </section>
+
+            {/* Primary Single Join CTA */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <button
+                type="button"
+                disabled={joinDisabled}
+                onClick={() => void handleStartMeeting()}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-8 py-3 text-base font-semibold text-white shadow-lg shadow-violet-900/30 whitespace-nowrap cursor-pointer"
+              >
+                {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Video className="h-5 w-5" />}
+                Join Meeting
+              </button>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {objective.trim().length < 3
+                  ? 'Enter a short discussion topic above to join.'
+                  : selectedAgentIds.length === 0
+                  ? 'Select at least one AI team member to join.'
+                  : `${selectedAgentIds.length + 1} AI participants ready (including AI Team Manager).`}
+              </span>
             </div>
           </div>
 
-          {/* Right Column: Meeting History */}
-          <div className="lg:col-span-5 space-y-5">
+          {/* Right Column: Saved Meetings */}
+          <div className="lg:col-span-5 xl:col-span-4 space-y-4">
             <div className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                  <History className="h-4 w-4 text-violet-600 dark:text-violet-400" />
-                  Saved Workspace Meetings ({history.length})
-                </h2>
-              </div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <History className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+                Saved Meetings ({history.length})
+              </h2>
 
               {history.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400 py-8 text-center">
-                  Meetings you start and end appear here with full transcripts, decisions, and extracted tasks.
+                  Past meetings appear here with transcripts, decisions, and tasks.
                 </p>
               ) : (
-                <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
+                <div className="divide-y divide-slate-200 dark:divide-[#1E2942] max-h-[540px] overflow-y-auto pr-1">
                   {history.map((m) => (
-                    <div
-                      key={m.id}
-                      className="rounded-xl border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] p-3.5 space-y-2"
-                    >
+                    <div key={m.id} className="py-3.5 first:pt-1 last:pb-1 space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                             {m.title}
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {new Date(m.startedAt).toLocaleString()} · {m.turnCount} turns · {m.language}
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {new Date(m.startedAt).toLocaleDateString()} · {m.turnCount} turns · {m.status}
                           </div>
                         </div>
-                        <span className="rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[10px] font-semibold shrink-0">
-                          {m.status}
-                        </span>
                       </div>
                       {m.summary && (
                         <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{m.summary}</p>
                       )}
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
                         <button
                           type="button"
                           onClick={() => setViewingHistory(m)}
                           className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
                         >
-                          View Transcript &amp; Summary
+                          View Transcript
                         </button>
                         {canManage && (
                           confirmDeleteId === m.id ? (
-                            <span className="ml-auto inline-flex items-center gap-1.5">
+                            <span className="ml-auto inline-flex items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteHistory(m.id)}
-                                className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                                className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
                               >
                                 Confirm
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteId(null)}
-                                className="text-[11px] text-slate-500 hover:underline cursor-pointer"
+                                className="text-xs text-slate-500 hover:underline cursor-pointer"
                               >
                                 Cancel
                               </button>
@@ -1571,7 +1909,7 @@ export function MeetingRoomPage({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(m.id)}
-                              className="ml-auto text-slate-400 hover:text-rose-500 cursor-pointer"
+                              className="ml-auto p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
                               aria-label={`Delete ${m.title}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1586,6 +1924,7 @@ export function MeetingRoomPage({
             </div>
           </div>
         </div>
+
 
         {/* Saved Meeting Detail Modal */}
         {viewingHistory && (
@@ -2018,33 +2357,67 @@ export function MeetingRoomPage({
     </div>
   );
 
+  const activeSpeakerLabel = (() => {
+    if (ending) return { text: 'Saving summary and leaving meeting…', tone: 'neutral' as const };
+    if (audio.activeSpeakerId) {
+      const name =
+        audio.activeSpeakerId === 'manager'
+          ? 'AI Team Manager'
+          : activeAgents.find((a) => a.id === audio.activeSpeakerId)
+          ? getAgentIdentity(activeAgents.find((a) => a.id === audio.activeSpeakerId)!).displayName
+          : 'AI Agent';
+      return { text: `${name} is speaking`, tone: 'speaking' as const };
+    }
+    if (respondingSpeakerId) {
+      const name =
+        respondingSpeakerId === 'manager'
+          ? 'AI Team Manager'
+          : activeAgents.find((a) => a.id === respondingSpeakerId)
+          ? getAgentIdentity(activeAgents.find((a) => a.id === respondingSpeakerId)!).displayName
+          : 'AI Agent';
+      return { text: `${name} is preparing voice reply…`, tone: 'responding' as const };
+    }
+    if (thinkingSpeakerId) {
+      const name =
+        thinkingSpeakerId === 'manager'
+          ? 'AI Team Manager'
+          : activeAgents.find((a) => a.id === thinkingSpeakerId)
+          ? getAgentIdentity(activeAgents.find((a) => a.id === thinkingSpeakerId)!).displayName
+          : 'AI Agent';
+      return { text: `${name} is thinking…`, tone: 'thinking' as const };
+    }
+    if (speech.isListening) return { text: 'Listening to you…', tone: 'listening' as const };
+    if (speakerOutputMuted) return { text: 'AI audio is muted — text replies only', tone: 'muted' as const };
+    return { text: 'Ready — tap Mic ON or type a message below', tone: 'neutral' as const };
+  })();
+
   return (
-    <div className="rounded-2xl border border-slate-800 bg-[#060A14] text-white overflow-hidden shadow-2xl flex flex-col min-h-[78vh]">
+    <div className="rounded-2xl border border-slate-800 bg-[#060A14] text-white overflow-hidden shadow-2xl flex flex-col min-h-[78vh] max-w-full">
       {/* Top Studio Header */}
-      <div className="px-4 sm:px-5 py-3 border-b border-slate-800/90 bg-[#0A1020] flex flex-wrap items-center justify-between gap-2">
+      <div className="px-3 sm:px-5 py-3 border-b border-slate-800/90 bg-[#0A1020] flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
             <h1 className="text-sm sm:text-base font-bold truncate">
-              {title.trim() || objective.trim() || 'AI Avatar Meeting Room'}
+              {title.trim() || objective.trim() || 'AI Team Meeting'}
             </h1>
-            <span className="font-mono text-xs text-slate-400 shrink-0">{formatDuration(elapsedSec)}</span>
+            <span className="font-mono tabular-nums text-xs text-slate-400 shrink-0">
+              {formatDuration(elapsedSec)}
+            </span>
           </div>
           <p className="text-[11px] text-slate-400 truncate max-w-xl">{objective}</p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+        <div className="flex items-center gap-2 shrink-0 text-xs">
           <span
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold ${
-              speech.isOnline
-                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+            className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${
+              speech.isOnline ? 'text-emerald-300' : 'text-rose-300'
             }`}
           >
-            {speech.isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-            {speech.isOnline ? 'Connected' : 'Offline'}
+            {speech.isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">{speech.isOnline ? 'Online' : 'Offline'}</span>
           </span>
-          <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-slate-200 font-medium">
+          <span className="hidden md:inline text-slate-500">·</span>
+          <span className="hidden md:inline text-slate-300 whitespace-nowrap">
             {audio.activeEngineUsed === 'gemini_tts' || preferEngine === 'gemini_tts'
               ? 'Gemini TTS'
               : 'Browser Speech'}
@@ -2052,29 +2425,93 @@ export function MeetingRoomPage({
           <button
             type="button"
             onClick={() => setMobileDrawerOpen((v) => !v)}
-            className="lg:hidden rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            className="lg:hidden min-h-[40px] rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
           >
-            Panel
+            Transcript
           </button>
         </div>
       </div>
 
       {/* Inline errors */}
-      {(errorMsg || speech.error || audio.cameraError || audio.screenError) && (
-        <div className="px-4 py-2 bg-rose-950/60 border-b border-rose-800/70 text-xs text-rose-200 flex items-center justify-between gap-2">
-          <span>{errorMsg || speech.error || audio.cameraError || audio.screenError}</span>
+      {(errorMsg || speech.error || audio.micError || audio.playbackError || audio.cameraError || audio.screenError) && (
+        <div
+          role="alert"
+          className="px-4 py-2.5 bg-rose-950/70 border-b border-rose-800/70 text-xs sm:text-sm text-rose-100 flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-300" />
+            <span>
+              {errorMsg ||
+                speech.error ||
+                audio.micError ||
+                audio.playbackError ||
+                audio.cameraError ||
+                audio.screenError}
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => {
               setErrorMsg(null);
               speech.clearError();
+              audio.clearMicError();
+              audio.clearPlaybackError();
             }}
-            className="text-rose-300 hover:text-white cursor-pointer"
+            aria-label="Dismiss error"
+            className="p-1 text-rose-300 hover:text-white cursor-pointer shrink-0"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
+
+      {/* Prominent Current Speaker & Activity Indicator */}
+      <div
+        className={`px-3 sm:px-5 py-2 border-b text-xs sm:text-sm flex items-center justify-between gap-3 ${
+          activeSpeakerLabel.tone === 'speaking'
+            ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+            : activeSpeakerLabel.tone === 'responding'
+            ? 'bg-sky-950/50 border-sky-500/40 text-sky-200'
+            : activeSpeakerLabel.tone === 'thinking'
+            ? 'bg-violet-950/50 border-violet-500/40 text-violet-200'
+            : activeSpeakerLabel.tone === 'listening'
+            ? 'bg-cyan-950/50 border-cyan-500/40 text-cyan-200'
+            : activeSpeakerLabel.tone === 'muted'
+            ? 'bg-amber-950/40 border-amber-500/30 text-amber-200'
+            : 'bg-[#080E1C] border-slate-800/80 text-slate-300'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0 font-medium">
+          {(activeSpeakerLabel.tone === 'speaking' ||
+            activeSpeakerLabel.tone === 'responding' ||
+            activeSpeakerLabel.tone === 'thinking' ||
+            activeSpeakerLabel.tone === 'listening') && (
+            <span
+              className={`h-2 w-2 rounded-full shrink-0 ${
+                activeSpeakerLabel.tone === 'speaking'
+                  ? 'bg-emerald-400 motion-safe:animate-pulse'
+                  : activeSpeakerLabel.tone === 'responding'
+                  ? 'bg-sky-300 motion-safe:animate-pulse'
+                  : activeSpeakerLabel.tone === 'thinking'
+                  ? 'bg-violet-300 motion-safe:animate-pulse'
+                  : 'bg-cyan-300'
+              }`}
+            />
+          )}
+          <span className="truncate">{activeSpeakerLabel.text}</span>
+        </div>
+
+        {(audio.activeSpeakerId || busy) && (
+          <button
+            type="button"
+            onClick={handleInterrupt}
+            className="inline-flex items-center gap-1 min-h-[32px] rounded-lg bg-amber-600 hover:bg-amber-500 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Square className="h-3 w-3 fill-current" />
+            Stop AI
+          </button>
+        )}
+      </div>
 
       {/* Main Stage + Side Panel */}
       <div className="flex-1 flex min-h-0 relative">
@@ -2083,14 +2520,14 @@ export function MeetingRoomPage({
           {audio.screenSharing && (
             <div className="relative rounded-2xl border border-cyan-500/40 bg-black overflow-hidden aspect-video max-h-72">
               <video ref={screenVideoRef} autoPlay playsInline muted className="w-full h-full object-contain" />
-              <span className="absolute top-2 left-2 rounded-full bg-cyan-600/90 px-2.5 py-0.5 text-[10px] font-semibold text-white">
+              <span className="absolute top-2 left-2 rounded-md bg-cyan-700/90 px-2.5 py-0.5 text-[11px] font-semibold text-white">
                 Sharing Your Screen
               </span>
             </div>
           )}
 
           {/* Avatar + Human Owner Grid */}
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 flex-1 content-start">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 flex-1 content-start">
             {/* Human Owner Tile */}
             <div
               className={`relative rounded-2xl border overflow-hidden flex flex-col justify-between bg-gradient-to-br from-slate-900 to-[#0B1120] min-h-[190px] ${
@@ -2190,28 +2627,26 @@ export function MeetingRoomPage({
 
           {/* Live Captions Bar */}
           <div className="rounded-xl border border-slate-800 bg-[#0A1020] px-4 py-3 min-h-[60px] flex items-center gap-3">
-            <div className="shrink-0">
-              {audio.activeSpeakerId || thinkingSpeakerId ? (
-                <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400 animate-ping" />
-              ) : (
-                <span className="inline-flex h-2.5 w-2.5 rounded-full bg-slate-600" />
-              )}
-            </div>
             <div className="min-w-0 flex-1">
               {latestCaption ? (
                 <>
-                  <div className="text-[11px] font-semibold text-violet-300 flex items-center gap-2">
+                  <div className="text-[11px] font-semibold text-violet-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <span>{latestCaption.speakerName}</span>
-                    <span className="text-slate-500 font-normal">· {latestCaption.role}</span>
+                    <span className="text-slate-400 font-normal">· {latestCaption.role}</span>
+                    {latestCaption.engine && (
+                      <span className="text-slate-500 font-normal">
+                        · {latestCaption.engine === 'gemini_tts' ? 'Gemini TTS' : latestCaption.engine === 'browser_tts' ? 'Browser Speech' : 'Text only'}
+                      </span>
+                    )}
                     {audio.queueLength > 0 && (
                       <span className="text-amber-300 font-normal">({audio.queueLength} queued)</span>
                     )}
                   </div>
-                  <p className="text-xs sm:text-sm text-slate-100 line-clamp-2">{latestCaption.text}</p>
+                  <p className="text-xs sm:text-sm text-slate-100 leading-relaxed line-clamp-3">{latestCaption.text}</p>
                 </>
               ) : (
                 <p className="text-xs text-slate-400">
-                  Live captions will appear here as you and your AI avatars speak.
+                  Live captions appear here as you and your AI team speak.
                 </p>
               )}
             </div>
@@ -2224,13 +2659,13 @@ export function MeetingRoomPage({
               if (!chatInput.trim()) return;
               void sendOwnerMessage(chatInput);
             }}
-            className="flex items-center gap-2"
+            className="flex flex-col sm:flex-row sm:items-center gap-2"
           >
             <select
               aria-label="Select speaker target"
               value={targetSpeaker}
               onChange={(e) => setTargetSpeaker(e.target.value)}
-              className="rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2.5 text-xs text-white max-w-[140px]"
+              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs sm:text-sm text-white sm:max-w-[155px]"
             >
               <option value="all">@All Team</option>
               <option value="manager">@AI Manager</option>
@@ -2238,21 +2673,23 @@ export function MeetingRoomPage({
                 <option key={a.id} value={a.id}>@{a.name}</option>
               ))}
             </select>
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Ask a question or give direction (or tap Mic below)..."
-              className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder-slate-500"
-            />
-            <button
-              type="submit"
-              disabled={busy || !chatInput.trim()}
-              className="rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-4 py-2.5 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">Send</span>
-            </button>
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Type a message or tap Mic below…"
+                className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-white placeholder-slate-400"
+              />
+              <button
+                type="submit"
+                disabled={busy || !chatInput.trim()}
+                className="min-h-[44px] rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-4 py-2.5 text-sm font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                <span>Send</span>
+              </button>
+            </div>
           </form>
         </div>
 
@@ -2286,10 +2723,10 @@ export function MeetingRoomPage({
         <button
           type="button"
           onClick={() => void handleToggleMic()}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold cursor-pointer ${
+          className={`inline-flex items-center justify-center gap-2 min-h-[44px] rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer ${
             speech.isListening
               ? 'bg-cyan-600 hover:bg-cyan-500 text-white'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+              : 'bg-slate-800 hover:bg-slate-700 text-white'
           }`}
         >
           {speech.isListening ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
@@ -2300,21 +2737,39 @@ export function MeetingRoomPage({
           <button
             type="button"
             onClick={handleInterrupt}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 px-3.5 py-2.5 text-xs font-semibold text-white cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl bg-amber-600 hover:bg-amber-500 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white whitespace-nowrap cursor-pointer"
           >
             <Square className="h-3.5 w-3.5 fill-current" />
-            Interrupt
+            Stop AI
           </button>
         )}
 
         <button
           type="button"
+          onClick={() => {
+            if (!speakerOutputMuted) audio.interrupt();
+            setSpeakerOutputMuted((v) => !v);
+          }}
+          className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer ${
+            speakerOutputMuted
+              ? 'bg-amber-700 hover:bg-amber-600 text-white'
+              : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+          }`}
+          aria-label="Toggle AI voice output"
+        >
+          {speakerOutputMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          <span>{speakerOutputMuted ? 'Audio Muted' : 'Mute AI'}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => void audio.toggleCamera()}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold cursor-pointer ${
+          className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] rounded-xl px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
             audio.cameraOn
               ? 'bg-violet-600 hover:bg-violet-500 text-white'
               : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
           }`}
+          aria-label={audio.cameraOn ? 'Turn camera off' : 'Turn camera on'}
         >
           {audio.cameraOn ? <Camera className="h-4 w-4" /> : <CameraOff className="h-4 w-4" />}
           <span className="hidden sm:inline">{audio.cameraOn ? 'Cam ON' : 'Cam OFF'}</span>
@@ -2324,11 +2779,12 @@ export function MeetingRoomPage({
           <button
             type="button"
             onClick={() => void audio.toggleScreenShare()}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] rounded-xl px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
               audio.screenSharing
                 ? 'bg-cyan-600 hover:bg-cyan-500 text-white'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
             }`}
+            aria-label={audio.screenSharing ? 'Stop sharing screen' : 'Share screen'}
           >
             {audio.screenSharing ? <MonitorOff className="h-4 w-4" /> : <Monitor className="h-4 w-4" />}
             <span className="hidden sm:inline">{audio.screenSharing ? 'Stop Share' : 'Share'}</span>
@@ -2338,7 +2794,7 @@ export function MeetingRoomPage({
         <button
           type="button"
           onClick={() => setHandRaised((v) => !v)}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold cursor-pointer ${
+          className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] rounded-xl px-3 py-2.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
             handRaised
               ? 'bg-amber-500 text-black'
               : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
@@ -2348,27 +2804,12 @@ export function MeetingRoomPage({
           <Hand className="h-4 w-4" />
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (!speakerOutputMuted) audio.interrupt();
-            setSpeakerOutputMuted((v) => !v);
-          }}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold cursor-pointer ${
-            speakerOutputMuted
-              ? 'bg-amber-700 text-white'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-          }`}
-          aria-label="Toggle AI voice output"
-        >
-          {speakerOutputMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-        </button>
-
         {uninvitedAgents.length > 0 && selectedAgentIds.length < maxParticipants && (
           <button
             type="button"
             onClick={() => setShowInviteModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-200 whitespace-nowrap cursor-pointer"
+            aria-label="Invite AI agent"
           >
             <UserPlus className="h-4 w-4" />
             <span className="hidden sm:inline">Invite AI</span>
@@ -2378,27 +2819,28 @@ export function MeetingRoomPage({
         <button
           type="button"
           onClick={() => setShowDeviceModal(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-200 whitespace-nowrap cursor-pointer"
           aria-label="Audio & device settings"
         >
           <Settings2 className="h-4 w-4" />
+          <span className="hidden sm:inline">Audio</span>
         </button>
 
         {confirmEnd ? (
-          <div className="inline-flex items-center gap-1.5 ml-2">
+          <div className="inline-flex items-center gap-1.5 sm:ml-2">
             <button
               type="button"
               disabled={ending}
               onClick={() => void handleEndMeeting()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-xs font-semibold text-white cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white whitespace-nowrap cursor-pointer"
             >
-              {ending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PhoneOff className="h-4 w-4" />}
-              {ending ? 'Saving Summary...' : 'Confirm End'}
+              {ending ? <Loader2 className="h-4 w-4 animate-spin" /> : <PhoneOff className="h-4 w-4" />}
+              {ending ? 'Saving…' : 'Confirm Leave'}
             </button>
             <button
               type="button"
               onClick={() => setConfirmEnd(false)}
-              className="rounded-xl bg-slate-800 px-3 py-2.5 text-xs text-slate-300 cursor-pointer"
+              className="min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 px-3.5 py-2.5 text-xs sm:text-sm text-slate-200 whitespace-nowrap cursor-pointer"
             >
               Cancel
             </button>
@@ -2407,10 +2849,10 @@ export function MeetingRoomPage({
           <button
             type="button"
             onClick={() => setConfirmEnd(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-xs font-semibold text-white ml-2 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white sm:ml-2 whitespace-nowrap cursor-pointer"
           >
             <PhoneOff className="h-4 w-4" />
-            End Meeting
+            Leave Meeting
           </button>
         )}
       </div>

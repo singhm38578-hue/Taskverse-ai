@@ -1,6 +1,41 @@
 {
   "agents": [
     {
+      "id": "mkt-custom-1798469793854-320a7f",
+      "name": "QA Bot (Copy)",
+      "role": "QA Engineer",
+      "category": "Business",
+      "description": "Updated description text.",
+      "instructions": "Inspect inputs carefully and produce clear test reports.",
+      "capabilities": [
+        "Test planning"
+      ],
+      "supportedTasks": [],
+      "skillIds": [],
+      "inputRequirement": "Provide clear task instructions and relevant context.",
+      "outputRequirement": "Structured Markdown deliverable ready for human review.",
+      "permissions": [
+        "draft_content",
+        "require_human_approval"
+      ],
+      "dailyTaskLimit": 20,
+      "monthlyCreditCap": 250,
+      "visibility": "private",
+      "isOfficial": false,
+      "ownerId": "usr_82bc464d63ea6791",
+      "ownerDisplayName": "Crud Owner",
+      "authorizedWorkspaceIds": [
+        "ws-crud2-1798469793673"
+      ],
+      "verifiedExecutionStatus": "unverified",
+      "executionCount": 0,
+      "installCount": 0,
+      "ratings": [],
+      "reports": [],
+      "createdAt": "2026-12-28T14:56:33.854Z",
+      "updatedAt": "2026-12-28T14:56:33.854Z"
+    },
+    {
       "id": "mkt-official-business-ops",
       "name": "Business Operations Manager",
       "role": "Operations Coordinator",

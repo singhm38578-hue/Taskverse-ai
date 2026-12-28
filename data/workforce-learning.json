@@ -1,0 +1,84 @@
+{
+  "evaluations": [
+    {
+      "id": "eval-1798469746148-011881",
+      "workspaceId": "ws-probe-1798469745778",
+      "taskId": "t-probe-1",
+      "taskTitle": "Write release notes",
+      "agentId": "ag-dev",
+      "agentName": "Developer",
+      "agentRole": "Specialist",
+      "requirements": "Write release notes",
+      "outputSnippet": "## Release Notes\n- Fixed authentication checks across API endpoints.\n- Verified build and TypeScript cleanly.\n- All regression tests passed.",
+      "mode": "deterministic",
+      "isSimulatedOutput": false,
+      "score": 100,
+      "status": "Passed",
+      "checks": [
+        {
+          "id": "length",
+          "label": "Substantive content length",
+          "passed": true,
+          "detail": "140 characters returned."
+        },
+        {
+          "id": "no_placeholders",
+          "label": "No unresolved placeholders or stubs",
+          "passed": true,
+          "detail": "No TODO/TBD/template placeholders detected."
+        },
+        {
+          "id": "no_false_external_actions",
+          "label": "Safe external-action boundaries",
+          "passed": true,
+          "detail": "Does not falsely claim emails, payments, posts, or Slack calls were executed."
+        },
+        {
+          "id": "structure",
+          "label": "Readable structured output",
+          "passed": true,
+          "detail": "4 non-empty line(s) formatted for review."
+        },
+        {
+          "id": "relevance",
+          "label": "Objective keyword coverage",
+          "passed": true,
+          "detail": "Matched 2/3 key terms (67%)."
+        },
+        {
+          "id": "honesty_label",
+          "label": "Execution provenance check",
+          "passed": true,
+          "detail": "Output originates from a live execution response."
+        },
+        {
+          "id": "requirement_clauses",
+          "label": "Original requirement coverage",
+          "passed": true,
+          "detail": "Covered 1/1 requirement line(s)."
+        }
+      ],
+      "missingItems": [],
+      "errorsFound": [],
+      "incompleteAspects": [],
+      "explanation": "Deterministic check scored 100/100 (7/7 checks passed). All extracted requirement checks passed.",
+      "evaluatedBy": "Probe Owner",
+      "createdAt": "2026-12-28T14:55:46.148Z"
+    }
+  ],
+  "feedback": [],
+  "proposals": [],
+  "weeklyReports": [],
+  "activityLogs": [
+    {
+      "id": "lalog-1798469746149-ea5374",
+      "workspaceId": "ws-probe-1798469745778",
+      "actor": "Probe Owner",
+      "actorRole": "Owner",
+      "action": "Evaluated \"Write release notes\" (100/100)",
+      "category": "evaluation",
+      "detail": "Deterministic audit · Status: Passed · Agent: Developer",
+      "timestamp": "2026-12-28T14:55:46.149Z"
+    }
+  ]
+}

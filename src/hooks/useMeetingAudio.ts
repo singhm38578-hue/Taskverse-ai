@@ -46,15 +46,19 @@ export function useMeetingAudio() {
   const [screenSupported, setScreenSupported] = useState(false);
 
   const [micLevel, setMicLevel] = useState(0);
+  const [micError, setMicError] = useState<string | null>(null);
   const [outputLevel, setOutputLevel] = useState(0);
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
   const [activeEngineUsed, setActiveEngineUsed] = useState<MeetingAudioEngine | null>(null);
   const [queueLength, setQueueLength] = useState(0);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const activeAudioElRef = useRef<HTMLAudioElement | null>(null);
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
+  const activeWatchdogRef = useRef<number | null>(null);
+  const activeResolveRef = useRef<(() => void) | null>(null);
   const rafOutputRef = useRef<number | null>(null);
   const queueRef = useRef<PlaybackRequest[]>([]);
   const playingRef = useRef(false);
@@ -108,8 +112,22 @@ export function useMeetingAudio() {
 
   const cleanupCurrentPlaybackNodes = useCallback(() => {
     stopOutputMeter();
+    if (activeWatchdogRef.current !== null) {
+      window.clearTimeout(activeWatchdogRef.current);
+      activeWatchdogRef.current = null;
+    }
+    if (activeResolveRef.current) {
+      const done = activeResolveRef.current;
+      activeResolveRef.current = null;
+      try {
+        done();
+      } catch {
+        // ignore
+      }
+    }
     if (activeSourceRef.current) {
       try {
+        activeSourceRef.current.onended = null;
         activeSourceRef.current.stop();
         activeSourceRef.current.disconnect();
       } catch {
@@ -119,6 +137,9 @@ export function useMeetingAudio() {
     }
     if (activeAudioElRef.current) {
       try {
+        activeAudioElRef.current.onplay = null;
+        activeAudioElRef.current.onended = null;
+        activeAudioElRef.current.onerror = null;
         activeAudioElRef.current.pause();
         activeAudioElRef.current.src = '';
       } catch {
@@ -156,7 +177,7 @@ export function useMeetingAudio() {
     setActiveEngineUsed(null);
   }, [cleanupCurrentPlaybackNodes]);
 
-  const ensureAudioContext = useCallback(() => {
+  const ensureAudioContext = useCallback((): AudioContext | null => {
     if (typeof window === 'undefined') return null;
     const Ctor =
       window.AudioContext ||
@@ -165,115 +186,290 @@ export function useMeetingAudio() {
     if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
       audioCtxRef.current = new Ctor();
     }
-    if (audioCtxRef.current.state === 'suspended') {
-      audioCtxRef.current.resume().catch(() => undefined);
-    }
     return audioCtxRef.current;
   }, []);
 
+  /**
+   * Must be called inside a direct user gesture (Start Meeting / Send / Mic ON)
+   * so Android Chrome and iOS Safari allow later async Gemini TTS playback.
+   */
+  const unlockAudio = useCallback(async (): Promise<boolean> => {
+    setPlaybackError(null);
+    const ctx = ensureAudioContext();
+    if (!ctx) return false;
+    if (ctx.state === 'running') return true;
+    try {
+      await Promise.race([
+        ctx.resume(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
+      ]);
+      // Play a silent 1-sample buffer to unlock iOS/Android Web Audio reliably
+      if ((ctx.state as AudioContextState) === 'running') {
+        const silent = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, [ensureAudioContext]);
+
+  /**
+   * Plays a short, gentle Web Audio tone inside a user click gesture so the user
+   * can confirm their speaker/headset output works before joining the meeting.
+   */
+  const playTestChime = useCallback(async (): Promise<boolean> => {
+    setPlaybackError(null);
+    const ctx = ensureAudioContext();
+    if (!ctx) {
+      setPlaybackError('Audio output is not supported in this browser.');
+      return false;
+    }
+    try {
+      if ((ctx.state as AudioContextState) !== 'running') {
+        await Promise.race([
+          ctx.resume(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
+        ]);
+      }
+      if ((ctx.state as AudioContextState) !== 'running') {
+        setPlaybackError('Browser blocked audio output. Tap the button again or check sound settings.');
+        return false;
+      }
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(523.25, now); // C5
+      osc.frequency.exponentialRampToValueAtTime(659.25, now + 0.14); // E5
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.36);
+      return true;
+    } catch {
+      setPlaybackError('Could not play test tone. Check your device volume and output device.');
+      return false;
+    }
+  }, [ensureAudioContext]);
+
   const playNextRef = useRef<() => void>(() => undefined);
+
+  const playViaHtmlAudio = useCallback(
+    async (req: PlaybackRequest, buffer: ArrayBuffer, mime: string, gen: number): Promise<boolean> => {
+      const blob = new Blob([buffer], { type: mime });
+      const url = URL.createObjectURL(blob);
+      activeObjectUrlRef.current = url;
+      const el = new Audio(url);
+      el.preload = 'auto';
+      activeAudioElRef.current = el;
+
+      if (selectedOutputId && sinkIdSupported) {
+        try {
+          const sinkEl = el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+          if (sinkEl.setSinkId) await sinkEl.setSinkId(selectedOutputId);
+        } catch {
+          // fallback cleanly to default output device
+        }
+      }
+
+      // Approximate cadence meter when playing plain HTMLAudioElement (no MediaElementSource deadlock)
+      let phase = 0;
+      const startCadence = () => {
+        const tick = () => {
+          if (cancelledGenRef.current !== gen) return;
+          phase += 0.3;
+          const wave = Math.max(0.1, Math.min(0.85, 0.42 + Math.sin(phase) * 0.28 + Math.sin(phase * 2.1) * 0.14));
+          setOutputLevel(wave);
+          rafOutputRef.current = requestAnimationFrame(tick);
+        };
+        rafOutputRef.current = requestAnimationFrame(tick);
+      };
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            activeResolveRef.current = null;
+            if (activeWatchdogRef.current !== null) {
+              window.clearTimeout(activeWatchdogRef.current);
+              activeWatchdogRef.current = null;
+            }
+            resolve();
+          };
+          activeResolveRef.current = finish;
+          activeWatchdogRef.current = window.setTimeout(finish, 45_000);
+
+          el.onplay = () => {
+            if (cancelledGenRef.current !== gen) return finish();
+            setPlaybackError(null);
+            setActiveSpeakerId(req.speakerId);
+            setActiveEngineUsed('gemini_tts');
+            req.onStart?.('gemini_tts');
+            startCadence();
+          };
+          el.onloadedmetadata = () => {
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              if (activeWatchdogRef.current !== null) window.clearTimeout(activeWatchdogRef.current);
+              activeWatchdogRef.current = window.setTimeout(
+                finish,
+                Math.max(4000, Math.ceil(el.duration * 1000) + 2000)
+              );
+            }
+          };
+          el.onended = finish;
+          el.onerror = () => {
+            if (settled) return;
+            settled = true;
+            activeResolveRef.current = null;
+            reject(new Error('Audio element playback failed'));
+          };
+          el.play().catch((err) => {
+            if (settled) return;
+            settled = true;
+            activeResolveRef.current = null;
+            reject(err);
+          });
+        });
+        stopOutputMeter();
+        return true;
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'NotAllowedError') {
+          setPlaybackError('Audio playback was blocked by your browser. Tap Send or Enable Audio to allow speaker output.');
+        }
+        stopOutputMeter();
+        if (activeAudioElRef.current) {
+          try {
+            activeAudioElRef.current.pause();
+            activeAudioElRef.current.src = '';
+          } catch {
+            // ignore
+          }
+          activeAudioElRef.current = null;
+        }
+        if (activeObjectUrlRef.current) {
+          try {
+            URL.revokeObjectURL(activeObjectUrlRef.current);
+          } catch {
+            // ignore
+          }
+          activeObjectUrlRef.current = null;
+        }
+        return false;
+      }
+    },
+    [selectedOutputId, sinkIdSupported, stopOutputMeter]
+  );
 
   const playGeminiWav = useCallback(
     async (req: PlaybackRequest, gen: number): Promise<boolean> => {
       if (!req.audioBase64) return false;
       const mime = req.mimeType || 'audio/wav';
-      const buffer = base64ToArrayBuffer(req.audioBase64);
+      let buffer: ArrayBuffer;
+      try {
+        buffer = base64ToArrayBuffer(req.audioBase64);
+      } catch {
+        setPlaybackError('Received invalid audio data from speech synthesis.');
+        return false;
+      }
 
-      // Prefer HTMLAudioElement + Web Audio Analyser when user picked a custom speaker device via setSinkId
-      const ctx = ensureAudioContext();
-      if (!ctx) return false;
-
+      // If user explicitly chose an output speaker device via setSinkId, use HTMLAudioElement
       if (selectedOutputId && sinkIdSupported) {
-        try {
-          const blob = new Blob([buffer], { type: mime });
-          const url = URL.createObjectURL(blob);
-          activeObjectUrlRef.current = url;
-          const el = new Audio(url);
-          activeAudioElRef.current = el;
-          const sinkEl = el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
-          if (sinkEl.setSinkId) {
-            await sinkEl.setSinkId(selectedOutputId);
+        const ok = await playViaHtmlAudio(req, buffer, mime, gen);
+        if (ok || cancelledGenRef.current !== gen) return true;
+      }
+
+      const ctx = ensureAudioContext();
+      if (ctx) {
+        if (ctx.state === 'suspended') {
+          try {
+            await Promise.race([
+              ctx.resume(),
+              new Promise<void>((resolve) => window.setTimeout(resolve, 1000)),
+            ]);
+          } catch {
+            // will fall back to HTMLAudioElement below
           }
+        }
 
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 256;
-          const srcNode = ctx.createMediaElementSource(el);
-          srcNode.connect(analyser);
-          analyser.connect(ctx.destination);
-          const data = new Uint8Array(analyser.fftSize);
+        // Only play via Web Audio when AudioContext is genuinely running (prevents infinite silent hang!)
+        if (ctx.state === 'running' && cancelledGenRef.current === gen) {
+          try {
+            const decoded = await ctx.decodeAudioData(buffer.slice(0));
+            if (cancelledGenRef.current !== gen) return true;
 
-          const tick = () => {
-            if (cancelledGenRef.current !== gen) return;
-            analyser.getByteTimeDomainData(data);
-            let sum = 0;
-            for (let i = 0; i < data.length; i += 1) {
-              const v = (data[i] - 128) / 128;
-              sum += v * v;
-            }
-            const rms = Math.min(1, Math.sqrt(sum / data.length) * 3.4);
-            setOutputLevel(rms);
-            rafOutputRef.current = requestAnimationFrame(tick);
-          };
+            const source = ctx.createBufferSource();
+            source.buffer = decoded;
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            source.connect(analyser);
+            analyser.connect(ctx.destination);
+            activeSourceRef.current = source;
 
-          await new Promise<void>((resolve, reject) => {
-            el.onplay = () => {
-              if (cancelledGenRef.current !== gen) return resolve();
+            const data = new Uint8Array(analyser.fftSize);
+            const tick = () => {
+              if (cancelledGenRef.current !== gen) return;
+              analyser.getByteTimeDomainData(data);
+              let sum = 0;
+              for (let i = 0; i < data.length; i += 1) {
+                const v = (data[i] - 128) / 128;
+                sum += v * v;
+              }
+              const rms = Math.min(1, Math.sqrt(sum / data.length) * 3.8);
+              setOutputLevel(rms);
+              rafOutputRef.current = requestAnimationFrame(tick);
+            };
+
+            const maxMs = Math.max(4000, Math.ceil((decoded.duration || 10) * 1000) + 2000);
+            await new Promise<void>((resolve) => {
+              let settled = false;
+              const finish = () => {
+                if (settled) return;
+                settled = true;
+                activeResolveRef.current = null;
+                if (activeWatchdogRef.current !== null) {
+                  window.clearTimeout(activeWatchdogRef.current);
+                  activeWatchdogRef.current = null;
+                }
+                resolve();
+              };
+              activeResolveRef.current = finish;
+              activeWatchdogRef.current = window.setTimeout(finish, maxMs);
+              source.onended = finish;
+
+              setPlaybackError(null);
               setActiveSpeakerId(req.speakerId);
               setActiveEngineUsed('gemini_tts');
               req.onStart?.('gemini_tts');
+              source.start(0);
               rafOutputRef.current = requestAnimationFrame(tick);
-            };
-            el.onended = () => resolve();
-            el.onerror = () => reject(new Error('Audio element playback failed'));
-            el.play().catch(reject);
-          });
-          stopOutputMeter();
-          return true;
-        } catch {
-          cleanupCurrentPlaybackNodes();
-          // fall through to AudioBufferSourceNode playback
+            });
+            stopOutputMeter();
+            activeSourceRef.current = null;
+            return true;
+          } catch {
+            stopOutputMeter();
+            activeSourceRef.current = null;
+            // fall through to HTMLAudioElement
+          }
         }
       }
 
-      // Default path: decode WAV into AudioBuffer + AnalyserNode for sample-accurate RMS amplitude sync
-      const decoded = await ctx.decodeAudioData(buffer.slice(0));
       if (cancelledGenRef.current !== gen) return true;
-
-      const source = ctx.createBufferSource();
-      source.buffer = decoded;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      analyser.connect(ctx.destination);
-      activeSourceRef.current = source;
-
-      const data = new Uint8Array(analyser.fftSize);
-      const tick = () => {
-        if (cancelledGenRef.current !== gen) return;
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i += 1) {
-          const v = (data[i] - 128) / 128;
-          sum += v * v;
-        }
-        const rms = Math.min(1, Math.sqrt(sum / data.length) * 3.8);
-        setOutputLevel(rms);
-        rafOutputRef.current = requestAnimationFrame(tick);
-      };
-
-      await new Promise<void>((resolve) => {
-        source.onended = () => resolve();
-        setActiveSpeakerId(req.speakerId);
-        setActiveEngineUsed('gemini_tts');
-        req.onStart?.('gemini_tts');
-        source.start(0);
-        rafOutputRef.current = requestAnimationFrame(tick);
-      });
-      stopOutputMeter();
-      activeSourceRef.current = null;
-      return true;
+      // Fallback: HTMLAudioElement works reliably even when Web Audio decode/context fails
+      return playViaHtmlAudio(req, buffer, mime, gen);
     },
-    [cleanupCurrentPlaybackNodes, ensureAudioContext, selectedOutputId, sinkIdSupported, stopOutputMeter]
+    [ensureAudioContext, playViaHtmlAudio, selectedOutputId, sinkIdSupported, stopOutputMeter]
   );
 
   const playBrowserSpeech = useCallback(
@@ -302,9 +498,29 @@ export function useMeetingAudio() {
         rafOutputRef.current = requestAnimationFrame(tick);
       };
 
+      const maxMs = Math.max(6000, Math.min(45_000, clean.length * 110 + 4000));
+      let didPlay = false;
+
       await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          activeResolveRef.current = null;
+          if (activeWatchdogRef.current !== null) {
+            window.clearTimeout(activeWatchdogRef.current);
+            activeWatchdogRef.current = null;
+          }
+          resolve();
+        };
+        activeResolveRef.current = finish;
+        activeWatchdogRef.current = window.setTimeout(finish, maxMs);
+
         try {
           window.speechSynthesis.cancel();
+          if (window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
           const utter = new SpeechSynthesisUtterance(clean);
           const locale = resolveSpeechLocale(req.language);
           utter.lang = locale;
@@ -325,22 +541,28 @@ export function useMeetingAudio() {
           utter.rate = 1.0;
 
           utter.onstart = () => {
-            if (cancelledGenRef.current !== gen) return resolve();
+            if (cancelledGenRef.current !== gen) return finish();
+            didPlay = true;
             setActiveSpeakerId(req.speakerId);
             setActiveEngineUsed('browser_tts');
             req.onStart?.('browser_tts');
             startCadence();
           };
-          utter.onend = () => resolve();
-          utter.onerror = () => resolve();
+          utter.onend = finish;
+          utter.onerror = (evt) => {
+            if (evt.error === 'not-allowed') {
+              setPlaybackError('Speaker playback blocked by browser. Click inside the page and try again.');
+            }
+            finish();
+          };
           window.speechSynthesis.speak(utter);
         } catch {
-          resolve();
+          finish();
         }
       });
 
       stopOutputMeter();
-      return true;
+      return didPlay;
     },
     [stopOutputMeter]
   );
@@ -400,18 +622,34 @@ export function useMeetingAudio() {
     }
   }, []);
 
-  // Real microphone VU meter (runs only while mic is actively ON in the meeting room)
+  // Real microphone VU meter (runs only while mic is actively ON or during pre-meeting mic test)
   const startMicMeter = useCallback(async () => {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return false;
+    setMicError(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMicError('This browser cannot access your microphone. Use Chrome, Edge, or Safari, or type your messages instead.');
+      return false;
+    }
     try {
       if (micStreamRef.current) {
         micStreamRef.current.getTracks().forEach((t) => t.stop());
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: selectedInputId
-          ? { deviceId: { exact: selectedInputId }, echoCancellation: true, noiseSuppression: true }
-          : { echoCancellation: true, noiseSuppression: true },
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: selectedInputId
+            ? { deviceId: { exact: selectedInputId }, echoCancellation: true, noiseSuppression: true }
+            : { echoCancellation: true, noiseSuppression: true },
+        });
+      } catch (exactErr) {
+        const errName = exactErr instanceof Error ? exactErr.name : '';
+        if (selectedInputId && (errName === 'OverconstrainedError' || errName === 'NotFoundError')) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true },
+          });
+        } else {
+          throw exactErr;
+        }
+      }
       micStreamRef.current = stream;
       await refreshDevices();
 
@@ -420,6 +658,9 @@ export function useMeetingAudio() {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Ctor) return true;
       const ctx = new Ctor();
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => undefined);
+      }
       micCtxRef.current = ctx;
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -439,7 +680,19 @@ export function useMeetingAudio() {
       };
       rafMicRef.current = requestAnimationFrame(tick);
       return true;
-    } catch {
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setMicError(
+          'Microphone permission was denied. Allow Microphone access in your browser settings (on Android Chrome: tap the lock/tune icon in the address bar → Permissions → Microphone → Allow).'
+        );
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setMicError('No microphone was found on this device. Connect a microphone or headset, or use text chat.');
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        setMicError('Your microphone is being used by another app. Close other calls/recorders and try again.');
+      } else {
+        setMicError(`Could not access microphone (${name || 'error'}). Check browser permissions and try again.`);
+      }
       return false;
     }
   }, [refreshDevices, selectedInputId]);
@@ -589,12 +842,18 @@ export function useMeetingAudio() {
     toggleScreenShare,
     stopScreenShare,
     micLevel,
+    micError,
+    clearMicError: () => setMicError(null),
     startMicMeter,
     stopMicMeter,
     outputLevel,
     activeSpeakerId,
     activeEngineUsed,
     queueLength,
+    playbackError,
+    clearPlaybackError: () => setPlaybackError(null),
+    unlockAudio,
+    playTestChime,
     enqueueSpeech,
     interrupt,
   };

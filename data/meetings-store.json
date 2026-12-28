@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "meetings": [
+    {
+      "id": "mtg-1a903efc-434",
+      "workspaceId": "ws-hub-1798470727220-63cd",
+      "createdByUid": "usr_f88c4937e33f29fd",
+      "createdByName": "Orig Owner",
+      "createdByRole": "Owner",
+      "title": "Orig Meeting",
+      "objective": "Team alignment",
+      "language": "en-US",
+      "participantAgentIds": [],
+      "participantNames": [],
+      "agenda": [],
+      "transcript": [
+        {
+          "id": "mt-8aa93436",
+          "speakerType": "system",
+          "speakerName": "Participant",
+          "text": "Hi",
+          "language": "en-US",
+          "timestamp": "2026-12-28T15:12:07.282Z"
+        }
+      ],
+      "decisions": [],
+      "actionItems": [],
+      "summary": "",
+      "status": "completed",
+      "startedAt": "2026-12-28T15:12:07.282Z",
+      "endedAt": "2026-12-28T15:12:07.282Z",
+      "updatedAt": "2026-12-28T15:12:07.282Z",
+      "turnCount": 0
+    },
+    {
+      "id": "mtg-168a5f18-8e3",
+      "workspaceId": "ws-mr-verify-70e53b83",
+      "createdByUid": "usr_4fa17bcf23d2abf8",
+      "createdByName": "MR owner",
+      "createdByRole": "Owner",
+      "title": "AI Team Meeting",
+      "objective": "Team alignment",
+      "language": "en-US",
+      "participantAgentIds": [],
+      "participantNames": [],
+      "agenda": [],
+      "transcript": [],
+      "decisions": [],
+      "actionItems": [],
+      "summary": "",
+      "status": "completed",
+      "startedAt": "2026-12-28T12:55:28.748Z",
+      "endedAt": "2026-12-28T12:55:28.748Z",
+      "updatedAt": "2026-12-28T12:55:28.748Z",
+      "turnCount": 0
+    }
+  ]
+}

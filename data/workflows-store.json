@@ -131,6 +131,54 @@
   ],
   "workflow_versions": [
     {
+      "id": "wv_e5309375f8",
+      "workflowId": "wf_ea93c03c7a",
+      "workspaceId": "ws-hub-1798470358567-11fb",
+      "version": 1,
+      "name": "UserB WF",
+      "nodesCount": 3,
+      "edgesCount": 2,
+      "savedBy": "beta-1798470358245@local.test",
+      "snapshotSummary": "Validated v1 (3 nodes, 2 connections)",
+      "createdAt": "2026-12-28T15:05:58.579Z"
+    },
+    {
+      "id": "wv_0c0a54ace6",
+      "workflowId": "wf_6fe7e45cbd",
+      "workspaceId": "ws-hub-1798470358399-8ddf",
+      "version": 1,
+      "name": "UserA WF",
+      "nodesCount": 3,
+      "edgesCount": 2,
+      "savedBy": "alpha-1798470358245@local.test",
+      "snapshotSummary": "Validated v1 (3 nodes, 2 connections)",
+      "createdAt": "2026-12-28T15:05:58.417Z"
+    },
+    {
+      "id": "wv_f7c5c980b9",
+      "workflowId": "wf_b221a96d5e",
+      "workspaceId": "ws-probe-1798469745778",
+      "version": 1,
+      "name": "Probe WF (Copy)",
+      "nodesCount": 3,
+      "edgesCount": 2,
+      "savedBy": "probe-a-1798469745778@local.test",
+      "snapshotSummary": "Validated v1 (3 nodes, 2 connections)",
+      "createdAt": "2026-12-28T14:55:46.118Z"
+    },
+    {
+      "id": "wv_fc770294c6",
+      "workflowId": "wf_71cc38971b",
+      "workspaceId": "ws-probe-1798469745778",
+      "version": 1,
+      "name": "Probe WF",
+      "nodesCount": 3,
+      "edgesCount": 2,
+      "savedBy": "probe-a-1798469745778@local.test",
+      "snapshotSummary": "Validated v1 (3 nodes, 2 connections)",
+      "createdAt": "2026-12-28T14:55:46.101Z"
+    },
+    {
       "id": "wv_1937ae7df4",
       "workflowId": "wf_d34c3dbc83",
       "workspaceId": "ws-northstar",
