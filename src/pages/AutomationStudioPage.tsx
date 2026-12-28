@@ -181,6 +181,7 @@ export function AutomationStudioPage({
   initialWorkflowId,
   onSaveWorkflow,
   onDuplicateWorkflow,
+  onDeleteWorkflow,
   onToggleActive,
   onExecuteWorkflow,
   onRecordValidation,
@@ -195,6 +196,7 @@ export function AutomationStudioPage({
   initialWorkflowId?: string | null;
   onSaveWorkflow: (wf: WorkflowDraft) => Promise<WorkflowDraft | null>;
   onDuplicateWorkflow: (id: string) => Promise<WorkflowDraft | null>;
+  onDeleteWorkflow?: (id: string) => Promise<string | null>;
   onToggleActive: (id: string, active: boolean) => Promise<string | null>;
   onExecuteWorkflow: (
     id: string,
@@ -222,6 +224,9 @@ export function AutomationStudioPage({
   const [edges, setEdges] = useState<WorkflowEdge[]>(starter?.edges || []);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(starter?.nodes[0]?.id || null);
   const [maxRetries, setMaxRetries] = useState<number>(starter?.maxRetries ?? 2);
+  const [timeoutSeconds, setTimeoutSeconds] = useState<number>(starter?.timeoutSeconds ?? 55);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [execMode, setExecMode] = useState<ExecutionMode>(
     starter?.executionMode || (providerStatus?.configured ? 'live' : 'demo_simulated')
   );
@@ -261,6 +266,8 @@ export function AutomationStudioPage({
     setEdges(wf.edges.length > 0 ? wf.edges : rebuildSequentialEdges(wf.nodes));
     setSelectedNodeId(wf.nodes[0]?.id || null);
     setMaxRetries(wf.maxRetries ?? 2);
+    setTimeoutSeconds(wf.timeoutSeconds ?? 55);
+    setConfirmDelete(false);
     setExecMode(wf.executionMode || 'demo_simulated');
     setExecutionStrategy(wf.executionStrategy || 'sequential');
     setValidationResult(null);
@@ -388,7 +395,7 @@ export function AutomationStudioPage({
           ? 'scheduled'
           : triggerNode?.triggerType || 'manual',
       maxRetries,
-      timeoutSeconds: 30,
+      timeoutSeconds: Math.max(5, Math.min(90, Number(timeoutSeconds) || 55)),
       executionMode: execMode,
       executionStrategy,
       nodes,
@@ -398,6 +405,15 @@ export function AutomationStudioPage({
   };
 
   const handleSave = async () => {
+    const trimmed = name.trim();
+    if (trimmed.length < 2) {
+      setErrorMsg('Workflow name must be at least 2 characters before saving.');
+      return;
+    }
+    if (nodes.length === 0) {
+      setErrorMsg('Add at least one Trigger or Schedule node before saving.');
+      return;
+    }
     setSaving(true);
     setErrorMsg('');
     const saved = await onSaveWorkflow(buildDraftPayload());
@@ -406,6 +422,22 @@ export function AutomationStudioPage({
       setSelectedId(saved.id);
       setStatus(saved.status);
     }
+  };
+
+  const handleDeleteCurrent = async () => {
+    if (!onDeleteWorkflow || selectedId.startsWith('new')) return;
+    setDeleting(true);
+    setErrorMsg('');
+    const err = await onDeleteWorkflow(selectedId);
+    setDeleting(false);
+    setConfirmDelete(false);
+    if (err) {
+      setErrorMsg(err);
+      return;
+    }
+    const remaining = workflows.filter((w) => w.id !== selectedId);
+    if (remaining[0]) loadWorkflow(remaining[0]);
+    else createNewDraft();
   };
 
   const handleValidate = async () => {
@@ -580,6 +612,37 @@ export function AutomationStudioPage({
                 Duplicate
               </button>
             )}
+            {!selectedId.startsWith('new') && onDeleteWorkflow && (
+              confirmDelete ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={handleDeleteCurrent}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs sm:text-sm font-medium text-white hover:bg-rose-500 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    {deleting ? 'Deleting...' : 'Confirm Delete'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className={secondaryButtonClass()}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className={secondaryButtonClass()}
+                >
+                  <Trash2 className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+                  Delete
+                </button>
+              )
+            )}
             <button type="button" disabled={saving} onClick={handleSave} className={secondaryButtonClass()}>
               <Save className="h-4 w-4" />
               {saving ? 'Saving...' : 'Save'}
@@ -740,7 +803,7 @@ export function AutomationStudioPage({
           />
         </div>
 
-        <div className="lg:col-span-12 pt-1 flex flex-wrap items-center gap-3 border-t border-slate-100 dark:border-[#1E2942]">
+        <div className="lg:col-span-12 pt-2 flex flex-wrap items-center gap-3 border-t border-slate-100 dark:border-[#1E2942]">
           <label htmlFor="wf-strategy" className="text-xs font-medium text-slate-600 dark:text-slate-400">
             Execution Strategy
           </label>
@@ -753,6 +816,18 @@ export function AutomationStudioPage({
             <option value="sequential">Sequential (one node at a time)</option>
             <option value="parallel">Parallel Waves (independent nodes run concurrently)</option>
           </select>
+          <label htmlFor="wf-timeout" className="text-xs font-medium text-slate-600 dark:text-slate-400 ml-2">
+            Timeout (s)
+          </label>
+          <input
+            id="wf-timeout"
+            type="number"
+            min={5}
+            max={90}
+            value={timeoutSeconds}
+            onChange={(e) => setTimeoutSeconds(Math.max(5, Math.min(90, Number(e.target.value) || 55)))}
+            className={`${inputClass()} w-20 text-xs`}
+          />
           <span className="text-xs text-slate-500 dark:text-slate-400">
             {executionStrategy === 'parallel'
               ? 'Nodes at the same DAG depth run together via Promise.all.'

@@ -270,6 +270,49 @@ function resolveClientForUser(userId?: string): { client: GoogleGenAI; keySource
   return { client: cachedPlatformClient, keySource: 'platform' };
 }
 
+let cachedPlatformAudioClient: GoogleGenAI | null = null;
+let cachedPlatformAudioKey: string | null = null;
+
+/**
+ * Dedicated v1beta Gemini client for TTS / audio endpoints (`gemini-3.8-flash-lite-tts`).
+ * Reuses the exact same server-side GEMINI_API_KEY or user BYOK key without exposing it.
+ */
+export function resolveAudioClientForUser(userId?: string): { client: GoogleGenAI; keySource: 'platform' | 'byok' } {
+  if (userId) {
+    const byokKey = getDecryptedBYOKForUser(userId);
+    if (byokKey) {
+      return {
+        client: new GoogleGenAI({
+          apiKey: byokKey,
+          apiVersion: 'v1beta',
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        }),
+        keySource: 'byok',
+      };
+    }
+  }
+
+  const platformKey = getGeminiApiKey();
+  if (!platformKey) {
+    const err = new Error(
+      'GEMINI_API_KEY is not configured on the server and no personal BYOK key is connected.'
+    ) as Error & { statusCode?: number; code?: string };
+    err.statusCode = 503;
+    err.code = 'AI_PROVIDER_NOT_CONFIGURED';
+    throw err;
+  }
+
+  if (!cachedPlatformAudioClient || cachedPlatformAudioKey !== platformKey) {
+    cachedPlatformAudioClient = new GoogleGenAI({
+      apiKey: platformKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cachedPlatformAudioKey = platformKey;
+  }
+  return { client: cachedPlatformAudioClient, keySource: 'platform' };
+}
+
 export function getProviderStatus(userId?: string): ProviderStatus {
   const platformKey = getGeminiApiKey();
   const byok = userId ? getBYOKStatusForUser(userId) : null;

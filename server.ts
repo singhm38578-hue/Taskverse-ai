@@ -97,6 +97,28 @@ import {
   listAgentMemory,
 } from './server/agentMemoryStore.ts';
 import {
+  deleteAgentIdentity,
+  formatAgentIdentityPrompt,
+  getAgentIdentity,
+  listWorkspaceAgentIdentities,
+  upsertAgentIdentity,
+} from './server/avatarIdentityStore.ts';
+import {
+  appendLearningActivity,
+  buildWeeklyLearningReport,
+  computeAgentPerformance,
+  decideImprovementProposal,
+  formatWorkforceLearningContext,
+  generatePendingProposalsFromEvidence,
+  listWorkspaceLearningData,
+  saveFeedbackEntry,
+  saveQualityEvaluation,
+} from './server/workforceLearningStore.ts';
+import {
+  evaluateWorkDeterministic,
+  evaluateWorkWithAI,
+} from './server/workforceLearningEngine.ts';
+import {
   createWebhook,
   deleteWebhook,
   getIntegrationsStatus,
@@ -132,11 +154,23 @@ import {
   MAX_MEETING_TURNS,
   type VoiceTranscriptTurn,
   type VoiceWorkspaceContext,
+  acquireVoiceDedupLock,
+  buildVoiceDedupKey,
+  coordinateMeetingSpeaker,
+  extractMeetingActionItems,
+  extractMeetingIntelligence,
+  finishVoiceDedupLock,
   getVoiceStatus,
   processIndividualAgentTurn,
   processVoiceCommandOrManagerTurn,
   runTeamMeetingTurn,
+  synthesizeAgentSpeech,
 } from './server/voiceEngine.ts';
+import {
+  deleteWorkspaceMeeting,
+  listWorkspaceMeetings,
+  upsertWorkspaceMeeting,
+} from './server/meetingStore.ts';
 import {
   executeAgentSkill,
   getAgentSkillById,
@@ -969,7 +1003,9 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
   const agentCapabilities = Array.isArray(rawCaps)
     ? rawCaps.filter((c): c is string => typeof c === 'string').slice(0, 12).map((c) => safeText(c, 80))
     : ['Structured analysis', 'Draft deliverable generation'];
-  const agentMemoryContext = agentId ? formatAgentMemoryContext(workspaceId, agentId) : '';
+  const rawMemoryContext = agentId ? formatAgentMemoryContext(workspaceId, agentId) : '';
+  const learningContext = agentId ? formatWorkforceLearningContext(workspaceId, agentId) : '';
+  const agentMemoryContext = [rawMemoryContext, learningContext].filter(Boolean).join('\n\n');
 
   try {
     const result = await executeAgentTask({
@@ -1164,13 +1200,44 @@ app.post('/api/workflows/validate', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/workflows/save', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_workflows');
+async function authorizeWorkflowRoute(
+  req: Request,
+  res: Response,
+  workspaceId: string,
+  action: Parameters<typeof authorizeWorkspaceAction>[1]
+): Promise<{ ok: true; uid: string; actorRole: ReturnType<typeof resolveHubActorRole>; actorName: string } | { ok: false }> {
+  await new Promise<void>((resolve) => {
+    requireVerifiedAuth(req, res, () => resolve());
+  });
+  if (res.headersSent) return { ok: false };
+  const caller = getRequestCaller(req);
+  if (!caller) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return { ok: false };
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return { ok: false };
+  }
+  const verifiedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const authz = authorizeWorkspaceAction(verifiedRole, action);
   if (!authz.allowed) {
     res.status(403).json({ error: authz.reason });
-    return;
+    return { ok: false };
   }
+  return {
+    ok: true,
+    uid: caller.uid,
+    actorRole: verifiedRole,
+    actorName: safeText(req.body?.actorName, 80) || caller.email || 'Member',
+  };
+}
+
+app.post('/api/workflows/save', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_workflows');
+  if (!auth.ok) return;
   const name = safeText(req.body?.name, 120);
   if (name.length < 2) {
     res.status(400).json({ error: 'Workflow name must be at least 2 characters.' });
@@ -1185,29 +1252,22 @@ app.post('/api/workflows/save', (req: Request, res: Response) => {
     description: safeText(req.body?.description, 400),
     triggerType: req.body?.triggerType,
     maxRetries: Number(req.body?.maxRetries ?? 2),
-    timeoutSeconds: Number(req.body?.timeoutSeconds ?? 30),
+    timeoutSeconds: Number(req.body?.timeoutSeconds ?? 55),
     executionMode: req.body?.executionMode === 'live' ? 'live' : 'demo_simulated',
     executionStrategy: req.body?.executionStrategy === 'parallel' ? 'parallel' : 'sequential',
     nodes,
     edges,
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
+    actorName: auth.actorName,
     templateId: safeText(req.body?.templateId, 80) || undefined,
   });
   res.status(201).json({ workflow: saved, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
-app.post('/api/workflows/:id/duplicate', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_workflows');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/workflows/:id/duplicate', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
-  const copy = duplicateWorkflowRecord(
-    req.params.id,
-    workspaceId,
-    safeText(req.body?.actorName, 80) || 'Owner'
-  );
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_workflows');
+  if (!auth.ok) return;
+  const copy = duplicateWorkflowRecord(req.params.id, workspaceId, auth.actorName);
   if (!copy) {
     res.status(404).json({ error: 'Workflow not found.' });
     return;
@@ -1215,13 +1275,10 @@ app.post('/api/workflows/:id/duplicate', (req: Request, res: Response) => {
   res.status(201).json({ workflow: copy, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
-app.post('/api/workflows/:id/activate', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'activate_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/workflows/:id/activate', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'activate_workflow');
+  if (!auth.ok) return;
   const out = setWorkflowActiveState(req.params.id, workspaceId, true);
   if (!out.ok) {
     res.status(400).json({ error: out.error });
@@ -1230,13 +1287,10 @@ app.post('/api/workflows/:id/activate', (req: Request, res: Response) => {
   res.json({ workflow: out.workflow, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
-app.post('/api/workflows/:id/deactivate', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'activate_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/workflows/:id/deactivate', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'activate_workflow');
+  if (!auth.ok) return;
   const out = setWorkflowActiveState(req.params.id, workspaceId, false);
   if (!out.ok) {
     res.status(400).json({ error: out.error });
@@ -1245,13 +1299,10 @@ app.post('/api/workflows/:id/deactivate', (req: Request, res: Response) => {
   res.json({ workflow: out.workflow, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
-app.delete('/api/workflows/:id', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole || req.query.actorRole, 'activate_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.delete('/api/workflows/:id', async (req: Request, res: Response) => {
   const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80);
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'activate_workflow');
+  if (!auth.ok) return;
   const removed = deleteWorkflowRecord(req.params.id, workspaceId);
   if (!removed) {
     res.status(404).json({ error: 'Workflow not found.' });
@@ -1261,25 +1312,10 @@ app.delete('/api/workflows/:id', (req: Request, res: Response) => {
 });
 
 app.post('/api/workflows/:id/execute', async (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'execute_workflow');
+  if (!auth.ok) return;
   const mode = req.body?.mode === 'live' ? 'live' : 'demo_simulated';
-  if (mode === 'live') {
-    await new Promise<void>((resolve) => {
-      requireVerifiedAuth(req, res, () => resolve());
-    });
-    if (res.headersSent) return;
-    const caller = getRequestCaller(req)!;
-    const membership = await verifyWorkspaceMembership(workspaceId, caller);
-    if (!membership.allowed) {
-      res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
-      return;
-    }
-  }
   const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
   const availableAgents = rawAgents.map(
     (a: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }) => ({
@@ -1298,9 +1334,9 @@ app.post('/api/workflows/:id/execute', async (req: Request, res: Response) => {
     payload: req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {},
     idempotencyKey: safeText(req.body?.idempotencyKey, 120) || undefined,
     mode,
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
-    userId: mode === 'live' ? getRequestCaller(req)?.uid : undefined,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
+    userId: auth.uid,
     availableAgents,
   });
 
@@ -1317,6 +1353,8 @@ app.post('/api/workflows/:id/execute', async (req: Request, res: Response) => {
 
 app.post('/api/workflows/events/emit', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'execute_workflow');
+  if (!auth.ok) return;
   const eventType = req.body?.eventType || 'workspace_event';
   const idempotencyKey = safeText(req.body?.idempotencyKey, 160) || `${workspaceId}-${eventType}-${Date.now()}`;
   const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
@@ -1336,20 +1374,17 @@ app.post('/api/workflows/events/emit', async (req: Request, res: Response) => {
     idempotencyKey,
     summary: safeText(req.body?.summary, 240) || `Event: ${eventType}`,
     payload: req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {},
-    actorName: safeText(req.body?.actorName, 80) || 'System',
-    actorRole: safeText(req.body?.actorRole, 40) || 'Owner',
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
     availableAgents,
   });
   res.json({ ...result, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
 app.post('/api/workflows/executions/:execId/retry', async (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'execute_workflow');
+  if (!auth.ok) return;
   const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
   const availableAgents = rawAgents.map(
     (a: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }) => ({
@@ -1361,27 +1396,10 @@ app.post('/api/workflows/executions/:execId/retry', async (req: Request, res: Re
     })
   );
 
-  const wsStateForRetry = getWorkspaceWorkflowState(workspaceId);
-  const execForRetry = wsStateForRetry.workflow_executions.find((e) => e.id === req.params.execId);
-  let retryUserId: string | undefined;
-  if (execForRetry?.executionMode === 'live') {
-    await new Promise<void>((resolve) => {
-      requireVerifiedAuth(req, res, () => resolve());
-    });
-    if (res.headersSent) return;
-    const caller = getRequestCaller(req)!;
-    const membership = await verifyWorkspaceMembership(workspaceId, caller);
-    if (!membership.allowed) {
-      res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
-      return;
-    }
-    retryUserId = caller.uid;
-  }
-
   const out = await retryFailedExecution({
     executionId: req.params.execId,
     workspaceId,
-    userId: retryUserId,
+    userId: auth.uid,
     availableAgents,
   });
   if (!out.ok) {
@@ -1391,13 +1409,10 @@ app.post('/api/workflows/executions/:execId/retry', async (req: Request, res: Re
   res.json({ execution: out.execution, steps: out.steps, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
-app.post('/api/workflows/executions/:execId/cancel', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/workflows/executions/:execId/cancel', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'execute_workflow');
+  if (!auth.ok) return;
   const out = cancelWorkflowExecution(req.params.execId, workspaceId);
   if (!out.ok) {
     res.status(400).json({ error: out.error });
@@ -1406,13 +1421,10 @@ app.post('/api/workflows/executions/:execId/cancel', (req: Request, res: Respons
   res.json({ execution: out.execution, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
-app.post('/api/workflows/executions/:execId/pause', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/workflows/executions/:execId/pause', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'execute_workflow');
+  if (!auth.ok) return;
   const out = pauseWorkflowExecution(req.params.execId, workspaceId);
   if (!out.ok) {
     res.status(out.statusCode || 400).json({ error: out.error });
@@ -1422,28 +1434,9 @@ app.post('/api/workflows/executions/:execId/pause', (req: Request, res: Response
 });
 
 app.post('/api/workflows/executions/:execId/resume', async (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'execute_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
-  const wsStateForResume = getWorkspaceWorkflowState(workspaceId);
-  const execForResume = wsStateForResume.workflow_executions.find((e) => e.id === req.params.execId);
-  let resumeUserId: string | undefined;
-  if (execForResume?.executionMode === 'live') {
-    await new Promise<void>((resolve) => {
-      requireVerifiedAuth(req, res, () => resolve());
-    });
-    if (res.headersSent) return;
-    const caller = getRequestCaller(req)!;
-    const membership = await verifyWorkspaceMembership(workspaceId, caller);
-    if (!membership.allowed) {
-      res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
-      return;
-    }
-    resumeUserId = caller.uid;
-  }
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'execute_workflow');
+  if (!auth.ok) return;
   const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
   const availableAgents = rawAgents.map(
     (a: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }) => ({
@@ -1457,7 +1450,7 @@ app.post('/api/workflows/executions/:execId/resume', async (req: Request, res: R
   const out = await resumeWorkflowExecution({
     executionId: req.params.execId,
     workspaceId,
-    userId: resumeUserId,
+    userId: auth.uid,
     availableAgents,
   });
   if (!out.ok) {
@@ -1468,17 +1461,14 @@ app.post('/api/workflows/executions/:execId/resume', async (req: Request, res: R
 });
 
 app.post('/api/workflows/approvals/:approvalId/decide', async (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'approve_workflow');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'approve_workflow');
+  if (!auth.ok) return;
   const decision = req.body?.decision;
   if (!['Approved', 'Rejected', 'Changes Requested'].includes(decision)) {
     res.status(400).json({ error: 'Decision must be Approved, Rejected, or Changes Requested.' });
     return;
   }
-  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
   const rawAgents = Array.isArray(req.body?.availableAgents) ? req.body.availableAgents : [];
   const availableAgents = rawAgents.map(
     (a: { id: string; name: string; role: string; instructions?: string; capabilities?: string[] }) => ({
@@ -1490,36 +1480,14 @@ app.post('/api/workflows/approvals/:approvalId/decide', async (req: Request, res
     })
   );
 
-  let approveUserId: string | undefined;
-  if (decision === 'Approved') {
-    const wsStateForApprove = getWorkspaceWorkflowState(workspaceId);
-    const apForApprove = wsStateForApprove.workflow_approvals.find((a) => a.id === req.params.approvalId);
-    const execForApprove = apForApprove
-      ? wsStateForApprove.workflow_executions.find((e) => e.id === apForApprove.executionId)
-      : undefined;
-    if (execForApprove?.executionMode === 'live') {
-      await new Promise<void>((resolve) => {
-        requireVerifiedAuth(req, res, () => resolve());
-      });
-      if (res.headersSent) return;
-      const caller = getRequestCaller(req)!;
-      const membership = await verifyWorkspaceMembership(workspaceId, caller);
-      if (!membership.allowed) {
-        res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
-        return;
-      }
-      approveUserId = caller.uid;
-    }
-  }
-
   const out = await decideWorkflowApproval({
     approvalId: req.params.approvalId,
     workspaceId,
     decision,
     comment: safeText(req.body?.comment, 800),
-    actorName: safeText(req.body?.actorName, 80) || 'Owner',
-    actorRole: authz.actorRole,
-    userId: approveUserId,
+    actorName: auth.actorName,
+    actorRole: auth.actorRole,
+    userId: auth.uid,
     availableAgents,
   });
   if (!out.ok) {
@@ -1534,13 +1502,10 @@ app.post('/api/workflows/approvals/:approvalId/decide', async (req: Request, res
   });
 });
 
-app.post('/api/workflows/schedules', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_workflows');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/workflows/schedules', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_workflows');
+  if (!auth.ok) return;
   const workflowId = safeText(req.body?.workflowId, 80);
   if (!workflowId) {
     res.status(400).json({ error: 'workflowId is required.' });
@@ -1560,13 +1525,10 @@ app.post('/api/workflows/schedules', (req: Request, res: Response) => {
   res.status(201).json({ schedule, state: getWorkspaceWorkflowState(workspaceId) });
 });
 
-app.post('/api/workflows/secrets-metadata', (req: Request, res: Response) => {
-  const authz = authorizeWorkspaceAction(req.body?.actorRole, 'manage_security');
-  if (!authz.allowed) {
-    res.status(403).json({ error: authz.reason });
-    return;
-  }
+app.post('/api/workflows/secrets-metadata', async (req: Request, res: Response) => {
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+  const auth = await authorizeWorkflowRoute(req, res, workspaceId, 'manage_security');
+  if (!auth.ok) return;
   const name = safeText(req.body?.name, 64);
   if (!name) {
     res.status(400).json({ error: 'Secret name is required.' });
@@ -1637,25 +1599,138 @@ app.post('/api/workflows/generate-from-prompt', async (req: Request, res: Respon
 });
 
 // ---------------------------------------------------------------------------
-// Agent Memory & Context Management Routes
+// Agent Avatar Identity & Personality Routes (Auth + Workspace Isolated)
 // ---------------------------------------------------------------------------
-app.get('/api/agents/:agentId/memory', (req: Request, res: Response) => {
-  const workspaceId = safeText(String(req.query.workspaceId || 'ws-northstar'), 80) || 'ws-northstar';
+app.get('/api/agents/identities', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || ''), 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  res.json({ identities: listWorkspaceAgentIdentities(workspaceId) });
+});
+
+app.put('/api/agents/:agentId/identity', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
   const agentId = safeText(req.params.agentId, 80);
-  if (!agentId) {
-    res.status(400).json({ error: 'agentId is required.' });
+  if (!workspaceId || !agentId) {
+    res.status(400).json({ error: 'workspaceId and agentId are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageMeetingRole(derivedRole)) {
+    res.status(403).json({
+      code: 'INSUFFICIENT_ROLE',
+      error: 'Only Owner, Admin, or Manager can customize AI agent identities.',
+    });
+    return;
+  }
+
+  const result = upsertAgentIdentity({
+    workspaceId,
+    agentId,
+    displayName: req.body?.displayName,
+    roleTitle: req.body?.roleTitle,
+    personalityPresetId: req.body?.personalityPresetId,
+    personalityTraits: req.body?.personalityTraits,
+    communicationStyle: req.body?.communicationStyle,
+    personalityInstructions: req.body?.personalityInstructions,
+    voiceName: req.body?.voiceName,
+    preferredLanguage: req.body?.preferredLanguage,
+    avatarConfig: req.body?.avatarConfig,
+    updatedBy: caller.name || caller.email || 'Workspace Member',
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({
+    identity: result.identity,
+    identities: listWorkspaceAgentIdentities(workspaceId),
+  });
+});
+
+app.delete('/api/agents/:agentId/identity', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || ''), 80);
+  const agentId = safeText(req.params.agentId, 80);
+  if (!workspaceId || !agentId) {
+    res.status(400).json({ error: 'workspaceId and agentId are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageMeetingRole(derivedRole)) {
+    res.status(403).json({
+      code: 'INSUFFICIENT_ROLE',
+      error: 'Only Owner, Admin, or Manager can reset AI agent identities.',
+    });
+    return;
+  }
+  const deleted = deleteAgentIdentity(workspaceId, agentId);
+  res.json({ ok: true, reset: deleted, identities: listWorkspaceAgentIdentities(workspaceId) });
+});
+
+// ---------------------------------------------------------------------------
+// Agent Memory & Context Management Routes (Auth + Workspace Isolated)
+// ---------------------------------------------------------------------------
+app.get('/api/agents/:agentId/memory', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || ''), 80);
+  const agentId = safeText(req.params.agentId, 80);
+  if (!workspaceId || !agentId) {
+    res.status(400).json({ error: 'workspaceId and agentId are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
     return;
   }
   res.json({ entries: listAgentMemory(workspaceId, agentId) });
 });
 
-app.post('/api/agents/:agentId/memory', (req: Request, res: Response) => {
-  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-northstar';
+app.post('/api/agents/:agentId/memory', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
   const agentId = safeText(req.params.agentId, 80);
   const category = safeText(req.body?.category, 24) || 'fact';
   const content = safeText(req.body?.content, 600);
-  const createdBy = safeText(req.body?.createdBy, 80) || 'Workspace Member';
+  if (!workspaceId || !agentId) {
+    res.status(400).json({ error: 'workspaceId and agentId are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (derivedRole === 'Guest' || derivedRole === 'Viewer') {
+    res.status(403).json({
+      code: 'INSUFFICIENT_ROLE',
+      error: 'Guests and Viewers cannot add agent memory.',
+    });
+    return;
+  }
 
+  const createdBy = caller.name || caller.email || 'Workspace Member';
   const result = addAgentMemory({ workspaceId, agentId, category, content, createdBy });
   if (!result.ok) {
     res.status(400).json({ error: result.error });
@@ -1664,16 +1739,370 @@ app.post('/api/agents/:agentId/memory', (req: Request, res: Response) => {
   res.status(201).json({ entry: result.entry, entries: listAgentMemory(workspaceId, agentId) });
 });
 
-app.delete('/api/agents/:agentId/memory/:memoryId', (req: Request, res: Response) => {
-  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || 'ws-northstar'), 80);
+app.delete('/api/agents/:agentId/memory/:memoryId', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.body?.workspaceId || req.query.workspaceId || ''), 80);
   const agentId = safeText(req.params.agentId, 80);
   const memoryId = safeText(req.params.memoryId, 80);
+  if (!workspaceId || !agentId || !memoryId) {
+    res.status(400).json({ error: 'workspaceId, agentId, and memoryId are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageMeetingRole(derivedRole)) {
+    res.status(403).json({
+      code: 'INSUFFICIENT_ROLE',
+      error: 'Only Owner, Admin, or Manager can delete agent memory.',
+    });
+    return;
+  }
   const deleted = deleteAgentMemory(workspaceId, agentId, memoryId);
   if (!deleted) {
     res.status(404).json({ error: 'Memory entry not found.' });
     return;
   }
   res.json({ ok: true, entries: listAgentMemory(workspaceId, agentId) });
+});
+
+// ---------------------------------------------------------------------------
+// Self-Improving AI Workforce Routes (Auth + Workspace Isolated)
+// ---------------------------------------------------------------------------
+app.get('/api/workforce-learning/state', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || ''), 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const data = listWorkspaceLearningData(workspaceId);
+  const agentPerformance = computeAgentPerformance(workspaceId);
+  res.json({
+    workspaceId,
+    ...data,
+    agentPerformance,
+    disclaimer:
+      'Metrics come strictly from recorded workspace evaluations and human feedback. Configuration changes require explicit Owner, Admin, or Manager approval. No automatic model retraining or hidden background tasks run.',
+  });
+});
+
+app.post('/api/workforce-learning/evaluate', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  const taskId = safeText(req.body?.taskId, 100);
+  const taskTitle = safeText(req.body?.taskTitle, 200);
+  const agentId = safeText(req.body?.agentId, 80);
+  const agentName = safeText(req.body?.agentName, 80) || 'AI Agent';
+  const agentRole = safeText(req.body?.agentRole, 80) || 'Specialist';
+  const requirements = typeof req.body?.requirements === 'string' ? req.body.requirements.trim().slice(0, 2000) : '';
+  const outputText = typeof req.body?.outputText === 'string' ? req.body.outputText.trim().slice(0, 30000) : '';
+  const isSimulatedOutput = Boolean(req.body?.isSimulatedOutput);
+  const requestedMode = req.body?.mode === 'ai_assisted' ? 'ai_assisted' : 'deterministic';
+
+  if (!workspaceId || !taskTitle || !outputText) {
+    res.status(400).json({ error: 'workspaceId, taskTitle, and outputText are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (derivedRole === 'Guest' || derivedRole === 'Viewer') {
+    res.status(403).json({ code: 'INSUFFICIENT_ROLE', error: 'Guests and Viewers cannot run quality evaluations.' });
+    return;
+  }
+
+  try {
+    const evalResult =
+      requestedMode === 'ai_assisted'
+        ? await evaluateWorkWithAI({
+            workspaceId,
+            userId: caller.uid,
+            agentName,
+            taskTitle,
+            requirements: requirements || taskTitle,
+            outputText,
+            isSimulatedOutput,
+          })
+        : evaluateWorkDeterministic({
+            taskTitle,
+            requirements: requirements || taskTitle,
+            outputText,
+            isSimulatedOutput,
+          });
+
+    const record = saveQualityEvaluation({
+      workspaceId,
+      taskId: taskId || `task-${Date.now()}`,
+      taskTitle,
+      agentId: agentId || agentName,
+      agentName,
+      agentRole,
+      requirements: requirements || taskTitle,
+      outputSnippet: outputText.slice(0, 600),
+      ...evalResult,
+      evaluatedBy: caller.name || caller.email || 'Member',
+    });
+
+    appendLearningActivity({
+      workspaceId,
+      actor: caller.name || caller.email || 'Member',
+      actorRole: derivedRole,
+      category: 'evaluation',
+      action: `Evaluated "${taskTitle}" (${record.score}/100)`,
+      detail: `${record.mode === 'ai_assisted' ? 'Gemini-assisted' : 'Deterministic'} audit · Status: ${record.status} · Agent: ${agentName}`,
+    });
+
+    res.status(201).json({ evaluation: record });
+  } catch (err) {
+    const mapped = mapUpstreamError(err);
+    res.status(mapped.status).json({
+      code: mapped.code,
+      error: mapped.message || (err instanceof Error ? err.message : 'Quality evaluation failed.'),
+    });
+  }
+});
+
+app.post('/api/workforce-learning/feedback', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  const taskId = safeText(req.body?.taskId, 100);
+  const taskTitle = safeText(req.body?.taskTitle, 200);
+  const agentId = safeText(req.body?.agentId, 80);
+  const agentName = safeText(req.body?.agentName, 80) || 'AI Agent';
+  const rawDecision = safeText(req.body?.decision, 32);
+  const notes = safeText(req.body?.notes, 1000);
+  const revisionInstructions = safeText(req.body?.revisionInstructions, 1200);
+  const aiConclusion = safeText(req.body?.aiConclusion, 800);
+  const correctedConclusion = safeText(req.body?.correctedConclusion, 800);
+  const pinToMemory = Boolean(req.body?.pinToMemory);
+
+  if (!workspaceId || !taskTitle) {
+    res.status(400).json({ error: 'workspaceId and taskTitle are required.' });
+    return;
+  }
+  const allowedDecisions = ['Approved', 'Rejected', 'Changes Requested', 'Correction'];
+  if (!allowedDecisions.includes(rawDecision)) {
+    res.status(400).json({ error: 'Decision must be Approved, Rejected, Changes Requested, or Correction.' });
+    return;
+  }
+  if (rawDecision === 'Correction' && correctedConclusion.length < 3) {
+    res.status(400).json({ error: 'Provide the corrected conclusion (at least 3 characters).' });
+    return;
+  }
+  if ((rawDecision === 'Rejected' || rawDecision === 'Changes Requested') && notes.length < 3 && revisionInstructions.length < 3) {
+    res.status(400).json({ error: 'Provide notes or revision instructions for rejection or change requests.' });
+    return;
+  }
+
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (derivedRole === 'Guest' || derivedRole === 'Viewer') {
+    res.status(403).json({ code: 'INSUFFICIENT_ROLE', error: 'Guests and Viewers cannot submit learning feedback.' });
+    return;
+  }
+
+  const reviewerName = caller.name || caller.email || 'Member';
+  let memoryEntryId: string | undefined;
+  let actuallyPinned = false;
+
+  if (pinToMemory && agentId) {
+    const lessonText =
+      rawDecision === 'Correction'
+        ? `Correction on "${taskTitle}": Avoid "${(aiConclusion || 'previous conclusion').slice(0, 140)}". Use: "${correctedConclusion.slice(0, 260)}".`
+        : `${rawDecision} feedback on "${taskTitle}": ${(revisionInstructions || notes).slice(0, 320)}`;
+    const memRes = addAgentMemory({
+      workspaceId,
+      agentId,
+      category: 'task_context',
+      content: lessonText.slice(0, 600),
+      createdBy: reviewerName,
+    });
+    if (memRes.ok) {
+      memoryEntryId = memRes.entry.id;
+      actuallyPinned = true;
+    }
+  }
+
+  const entry = saveFeedbackEntry({
+    workspaceId,
+    taskId: taskId || `task-${Date.now()}`,
+    taskTitle,
+    agentId: agentId || agentName,
+    agentName,
+    decision: rawDecision as 'Approved' | 'Rejected' | 'Changes Requested' | 'Correction',
+    notes: notes || (rawDecision === 'Correction' ? `Corrected conclusion for "${taskTitle}".` : `${rawDecision} by ${reviewerName}.`),
+    revisionInstructions: revisionInstructions || undefined,
+    aiConclusion: aiConclusion || undefined,
+    correctedConclusion: correctedConclusion || undefined,
+    pinnedToMemory: actuallyPinned,
+    memoryEntryId,
+    reviewerName,
+    reviewerRole: derivedRole,
+  });
+
+  appendLearningActivity({
+    workspaceId,
+    actor: reviewerName,
+    actorRole: derivedRole,
+    category: rawDecision === 'Correction' ? 'correction' : 'feedback',
+    action: `${rawDecision}: "${taskTitle}"`,
+    detail: `Agent: ${agentName}${actuallyPinned ? ' · Pinned to agent memory' : ''}`,
+  });
+
+  res.status(201).json({ feedback: entry });
+});
+
+app.post('/api/workforce-learning/proposals/generate', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageMeetingRole(derivedRole)) {
+    res.status(403).json({
+      code: 'INSUFFICIENT_ROLE',
+      error: 'Only Owner, Admin, or Manager can generate improvement recommendations.',
+    });
+    return;
+  }
+
+  const created = generatePendingProposalsFromEvidence(workspaceId, caller.name || caller.email || 'Member');
+  appendLearningActivity({
+    workspaceId,
+    actor: caller.name || caller.email || 'Member',
+    actorRole: derivedRole,
+    category: 'proposal',
+    action: `Generated ${created.length} improvement recommendation(s)`,
+    detail:
+      created.length > 0
+        ? `Awaiting approval: ${created.map((c) => c.title).join('; ').slice(0, 260)}`
+        : 'No new recurring failure thresholds reached.',
+  });
+
+  res.json({ created, proposals: listWorkspaceLearningData(workspaceId).proposals });
+});
+
+app.post('/api/workforce-learning/proposals/:proposalId/decide', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  const proposalId = safeText(req.params.proposalId, 80);
+  const decision = req.body?.decision === 'approve' ? 'approve' : req.body?.decision === 'reject' ? 'reject' : null;
+  const decisionNote = safeText(req.body?.decisionNote, 400);
+
+  if (!workspaceId || !proposalId || !decision) {
+    res.status(400).json({ error: 'workspaceId, proposalId, and decision (approve|reject) are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageMeetingRole(derivedRole)) {
+    res.status(403).json({
+      code: 'INSUFFICIENT_ROLE',
+      error: 'Only Owner, Admin, or Manager can approve or reject workforce improvement changes.',
+    });
+    return;
+  }
+
+  const existing = listWorkspaceLearningData(workspaceId).proposals.find((p) => p.id === proposalId);
+  if (!existing) {
+    res.status(404).json({ error: 'Recommendation not found in this workspace.' });
+    return;
+  }
+  if (existing.status !== 'Pending Approval') {
+    res.status(409).json({ error: `Recommendation already resolved (${existing.status}).` });
+    return;
+  }
+
+  const actor = caller.name || caller.email || 'Owner';
+  let appliedMemoryId: string | undefined;
+  if (decision === 'approve' && existing.proposedInstruction) {
+    const mem = addAgentMemory({
+      workspaceId,
+      agentId: existing.targetAgentId,
+      category: 'rule',
+      content: existing.proposedInstruction.slice(0, 600),
+      createdBy: actor,
+    });
+    if (mem.ok) {
+      appliedMemoryId = mem.entry.id;
+    }
+  }
+
+  const updated = decideImprovementProposal({
+    workspaceId,
+    proposalId,
+    decision,
+    decidedBy: actor,
+    decidedRole: derivedRole,
+    decisionNote,
+    appliedMemoryId,
+  });
+
+  appendLearningActivity({
+    workspaceId,
+    actor,
+    actorRole: derivedRole,
+    category: 'approval',
+    action: `${decision === 'approve' ? 'Approved & applied' : 'Rejected'} recommendation: "${existing.title}"`,
+    detail:
+      decision === 'approve'
+        ? `Target agent: ${existing.targetAgentName}${appliedMemoryId ? ' · Added rule to agent memory' : ''}`
+        : `Target agent: ${existing.targetAgentName}${decisionNote ? ` · Note: ${decisionNote}` : ''}`,
+  });
+
+  res.json({ proposal: updated });
+});
+
+app.post('/api/workforce-learning/reports/weekly', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  const report = buildWeeklyLearningReport(workspaceId, caller.name || caller.email || 'Member');
+  appendLearningActivity({
+    workspaceId,
+    actor: caller.name || caller.email || 'Member',
+    actorRole: derivedRole,
+    category: 'report',
+    action: 'Generated Weekly AI Team Learning Report',
+    detail: `${report.totalEvaluated} evaluation(s) · Avg score: ${report.averageScore ?? 'N/A'}`,
+  });
+  res.status(201).json({ report });
 });
 
 // ---------------------------------------------------------------------------
@@ -3755,6 +4184,7 @@ function sanitizeVoiceContext(raw: unknown): VoiceWorkspaceContext {
           id: safeText(a.id, 80) || 'agent',
           name: safeText(a.name, 80) || 'Agent',
           role: safeText(a.role, 80) || 'Specialist',
+          status: safeText(a.status, 32) || undefined,
           description: safeText(a.description, 200),
           capabilities: Array.isArray(a.capabilities)
             ? a.capabilities.slice(0, 10).map((c) => safeText(c, 60)).filter(Boolean)
@@ -3769,6 +4199,17 @@ function sanitizeVoiceContext(raw: unknown): VoiceWorkspaceContext {
           id: safeText(m.id, 80) || 'member',
           name: safeText(m.name, 80) || 'Member',
           role: safeText(m.role, 40) || 'Member',
+        };
+      }),
+    teams: arr(ctx.teams)
+      .slice(0, 12)
+      .map((item) => {
+        const tm = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+        return {
+          id: safeText(tm.id, 80) || 'team',
+          name: safeText(tm.name, 100) || 'Team',
+          category: safeText(tm.category, 60) || undefined,
+          memberCount: Math.max(0, Math.min(100, Number(tm.memberCount) || 0)),
         };
       }),
     projects: arr(ctx.projects)
@@ -3801,6 +4242,23 @@ function sanitizeVoiceContext(raw: unknown): VoiceWorkspaceContext {
           id: safeText(w.id, 80) || 'wf',
           name: safeText(w.name, 120) || 'Workflow',
           isActive: Boolean(w.isActive),
+          status: safeText(w.status, 32) || undefined,
+          lastStatus: safeText(w.lastStatus, 32) || undefined,
+          failedRuns: typeof w.failedRuns === 'number' ? Math.max(0, Math.min(1000, Math.round(w.failedRuns))) : undefined,
+          runCount: typeof w.runCount === 'number' ? Math.max(0, Math.min(10000, Math.round(w.runCount))) : undefined,
+        };
+      }),
+    failedExecutions: arr(ctx.failedExecutions)
+      .slice(0, 8)
+      .map((item) => {
+        const f = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+        return {
+          id: safeText(f.id, 100) || 'exec',
+          workflowId: safeText(f.workflowId, 80) || undefined,
+          workflowName: safeText(f.workflowName, 120) || 'Workflow',
+          error: safeText(f.error, 200) || undefined,
+          status: safeText(f.status, 32) || 'Failed',
+          retryable: Boolean(f.retryable),
         };
       }),
   };
@@ -3853,6 +4311,28 @@ app.post('/api/voice/command', requireVerifiedAuth, async (req: Request, res: Re
     return;
   }
 
+  const dedupKey = buildVoiceDedupKey({
+    workspaceId,
+    userId: caller.uid,
+    kind: mode,
+    text: userText,
+    requestId: req.body?.idempotencyKey ? safeText(req.body.idempotencyKey, 100) : undefined,
+  });
+  const lock = acquireVoiceDedupLock(dedupKey);
+  if (lock.duplicate) {
+    if (lock.inFlight) {
+      res.status(409).json({
+        code: 'DUPLICATE_IN_FLIGHT',
+        error: 'This exact voice command is already being processed. Please wait a moment.',
+      });
+      return;
+    }
+    if (lock.cachedResult && typeof lock.cachedResult === 'object') {
+      res.json({ ...(lock.cachedResult as Record<string, unknown>), deduplicated: true });
+      return;
+    }
+  }
+
   try {
     const result = await processVoiceCommandOrManagerTurn({
       mode,
@@ -3864,8 +4344,10 @@ app.post('/api/voice/command', requireVerifiedAuth, async (req: Request, res: Re
       userId: caller.uid,
       workspaceId,
     });
+    finishVoiceDedupLock(dedupKey, result, true);
     res.json(result);
   } catch (err) {
+    finishVoiceDedupLock(dedupKey, undefined, false);
     const mapped = mapUpstreamError(err);
     const meta = err as { retryCount?: number; queueWaitMs?: number };
     if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
@@ -3903,16 +4385,46 @@ app.post('/api/voice/agent-turn', requireVerifiedAuth, async (req: Request, res:
     return;
   }
 
+  const dedupKey = buildVoiceDedupKey({
+    workspaceId,
+    userId: caller.uid,
+    kind: `agent:${safeText(rawAgent.id, 80) || 'agent'}`,
+    text: userText,
+    requestId: req.body?.idempotencyKey ? safeText(req.body.idempotencyKey, 100) : undefined,
+  });
+  const lock = acquireVoiceDedupLock(dedupKey);
+  if (lock.duplicate) {
+    if (lock.inFlight) {
+      res.status(409).json({
+        code: 'DUPLICATE_IN_FLIGHT',
+        error: 'This exact message to the agent is already in progress. Please wait a moment.',
+      });
+      return;
+    }
+    if (lock.cachedResult && typeof lock.cachedResult === 'object') {
+      res.json({ ...(lock.cachedResult as Record<string, unknown>), deduplicated: true });
+      return;
+    }
+  }
+
   try {
+    const resolvedAgentId = safeText(rawAgent.id, 80) || 'agent';
+    const savedIdentity = getAgentIdentity(workspaceId, resolvedAgentId);
+    const personalityContext = formatAgentIdentityPrompt(savedIdentity) ||
+      (typeof rawAgent.personalityContext === 'string' ? rawAgent.personalityContext.slice(0, 1200) : '');
+    const memoryContext = formatAgentMemoryContext(workspaceId, resolvedAgentId);
+
     const result = await processIndividualAgentTurn({
       agent: {
-        id: safeText(rawAgent.id, 80) || 'agent',
-        name: safeText(rawAgent.name, 80) || 'Agent',
-        role: safeText(rawAgent.role, 80) || 'Specialist Agent',
+        id: resolvedAgentId,
+        name: savedIdentity?.displayName || safeText(rawAgent.name, 80) || 'Agent',
+        role: savedIdentity?.roleTitle || safeText(rawAgent.role, 80) || 'Specialist Agent',
         instructions: typeof rawAgent.instructions === 'string' ? rawAgent.instructions.slice(0, 800) : '',
         capabilities: Array.isArray(rawAgent.capabilities)
           ? rawAgent.capabilities.slice(0, 10).map((c) => safeText(c, 60)).filter(Boolean)
           : [],
+        personalityContext: personalityContext || undefined,
+        memoryContext: memoryContext || undefined,
       },
       userText,
       language,
@@ -3922,8 +4434,10 @@ app.post('/api/voice/agent-turn', requireVerifiedAuth, async (req: Request, res:
       userId: caller.uid,
       workspaceId,
     });
+    finishVoiceDedupLock(dedupKey, result, true);
     res.json(result);
   } catch (err) {
+    finishVoiceDedupLock(dedupKey, undefined, false);
     const mapped = mapUpstreamError(err);
     const meta = err as { retryCount?: number; queueWaitMs?: number };
     if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
@@ -3945,12 +4459,17 @@ app.post('/api/voice/meeting-turn', requireVerifiedAuth, async (req: Request, re
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
   const requestId = safeText(req.body?.requestId || req.body?.commandId, 100) || undefined;
   const kindRaw = String(req.body?.turnKind || '');
-  const turnKind: 'manager_intro' | 'agent_turn' | 'manager_summary' =
-    kindRaw === 'manager_intro' || kindRaw === 'agent_turn' || kindRaw === 'manager_summary'
+  const turnKind: 'manager_intro' | 'agent_turn' | 'user_followup' | 'manager_summary' =
+    kindRaw === 'manager_intro' ||
+    kindRaw === 'agent_turn' ||
+    kindRaw === 'user_followup' ||
+    kindRaw === 'manager_summary'
       ? kindRaw
       : 'manager_intro';
-  const turnIndex = Math.max(1, Math.min(MAX_MEETING_TURNS + 1, Number(req.body?.turnIndex) || 1));
-  const maxTurns = Math.max(2, Math.min(MAX_MEETING_TURNS, Number(req.body?.maxTurns) || MAX_MEETING_TURNS));
+  const userFollowupText =
+    typeof req.body?.userFollowupText === 'string' ? req.body.userFollowupText.trim().slice(0, 600) : undefined;
+  const turnIndex = Math.max(1, Math.min(MAX_MEETING_TURNS + 4, Number(req.body?.turnIndex) || 1));
+  const maxTurns = Math.max(2, Math.min(MAX_MEETING_TURNS + 4, Number(req.body?.maxTurns) || MAX_MEETING_TURNS));
 
   if (objective.length < 3) {
     res.status(400).json({ error: 'Provide a meeting objective (at least 3 characters).' });
@@ -3986,22 +4505,34 @@ app.post('/api/voice/meeting-turn', requireVerifiedAuth, async (req: Request, re
       : null;
 
   try {
+    const activeId = rawActive ? safeText(rawActive.id, 80) || 'agent' : '';
+    const savedActiveIdentity = activeId ? getAgentIdentity(workspaceId, activeId) : null;
+    const activePersonalityContext =
+      formatAgentIdentityPrompt(savedActiveIdentity) ||
+      (rawActive && typeof rawActive.personalityContext === 'string'
+        ? rawActive.personalityContext.slice(0, 1200)
+        : '');
+    const activeMemoryContext = activeId ? formatAgentMemoryContext(workspaceId, activeId) : '';
+
     const result = await runTeamMeetingTurn({
       turnKind,
       objective,
+      userFollowupText,
       language,
       turnIndex,
       maxTurns,
       participants,
       activeAgent: rawActive
         ? {
-            id: safeText(rawActive.id, 80) || 'agent',
-            name: safeText(rawActive.name, 80) || 'Agent',
-            role: safeText(rawActive.role, 80) || 'Specialist',
+            id: activeId,
+            name: savedActiveIdentity?.displayName || safeText(rawActive.name, 80) || 'Agent',
+            role: savedActiveIdentity?.roleTitle || safeText(rawActive.role, 80) || 'Specialist',
             instructions: typeof rawActive.instructions === 'string' ? rawActive.instructions.slice(0, 800) : '',
             capabilities: Array.isArray(rawActive.capabilities)
               ? rawActive.capabilities.slice(0, 10).map((c) => safeText(c, 60)).filter(Boolean)
               : [],
+            personalityContext: activePersonalityContext || undefined,
+            memoryContext: activeMemoryContext || undefined,
           }
         : undefined,
       transcript: sanitizeVoiceHistory(req.body?.transcript),
@@ -4028,6 +4559,295 @@ app.post('/api/voice/meeting-turn', requireVerifiedAuth, async (req: Request, re
       queueWaitMs: e?.queueWaitMs ?? 0,
     });
   }
+});
+
+app.post('/api/voice/meeting-action-items', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim().slice(0, 800) : '';
+  const language = safeText(req.body?.language, 16) || 'en-US';
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const requestId = safeText(req.body?.requestId, 100) || undefined;
+  const transcript = sanitizeVoiceHistory(req.body?.transcript);
+
+  if (objective.length < 3) {
+    res.status(400).json({ error: 'Provide a meeting objective.' });
+    return;
+  }
+  if (transcript.length === 0) {
+    res.status(400).json({ code: 'EMPTY_TRANSCRIPT', error: 'No meeting transcript available to extract tasks from.' });
+    return;
+  }
+
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+
+  try {
+    const result = await extractMeetingActionItems({
+      objective,
+      language,
+      transcript,
+      workspaceContext: sanitizeVoiceContext(req.body?.workspaceContext),
+      requestId,
+      userId: caller.uid,
+      workspaceId,
+    });
+    res.json(result);
+  } catch (err) {
+    const e = err as { statusCode?: number; code?: string; message?: string; retryCount?: number; queueWaitMs?: number };
+    if (e?.code === 'EMPTY_TRANSCRIPT') {
+      res.status(400).json({ code: e.code, error: e.message });
+      return;
+    }
+    const mapped = mapUpstreamError(err);
+    if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
+    res.status(mapped.status).json({
+      blocked: mapped.code === 'AI_PROVIDER_NOT_CONFIGURED',
+      code: mapped.code,
+      error: mapped.message,
+      retryAfterSeconds: mapped.retryAfterSeconds,
+      retryCount: e?.retryCount ?? 0,
+      queueWaitMs: e?.queueWaitMs ?? 0,
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Immersive AI Avatar Voice Meeting Room API
+// ---------------------------------------------------------------------------
+function canManageMeetingRole(role: string): boolean {
+  return role === 'Owner' || role === 'Admin' || role === 'Manager';
+}
+
+app.post('/api/meeting/tts', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1200) : '';
+  const voice = safeText(req.body?.voice, 32) || undefined;
+  const agentKey = safeText(req.body?.agentKey, 80) || 'default';
+  const isManager = Boolean(req.body?.isManager);
+  const language = safeText(req.body?.language, 16) || 'en-US';
+  const style = safeText(req.body?.style, 140) || undefined;
+
+  if (!text) {
+    res.status(400).json({ code: 'EMPTY_TTS_TEXT', error: 'Text is required for speech synthesis.' });
+    return;
+  }
+
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+
+  try {
+    const savedVoiceIdentity = !isManager ? getAgentIdentity(workspaceId, agentKey) : null;
+    const effectiveVoice = voice || savedVoiceIdentity?.voiceName || undefined;
+    const result = await synthesizeAgentSpeech({
+      text,
+      voice: effectiveVoice,
+      agentKey,
+      isManager,
+      language,
+      style,
+      userId: caller.uid,
+    });
+    res.json(result);
+  } catch (err) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e?.code === 'EMPTY_TTS_TEXT' || e?.code === 'TTS_TIMEOUT' || e?.code === 'TTS_EMPTY_AUDIO') {
+      res.status(e.statusCode || 502).json({ code: e.code, error: e.message });
+      return;
+    }
+    const mapped = mapUpstreamError(err);
+    res.status(mapped.status).json({
+      code: mapped.code,
+      error: mapped.message,
+      retryAfterSeconds: mapped.retryAfterSeconds,
+    });
+  }
+});
+
+app.post('/api/meeting/coordinate', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim().slice(0, 800) : '';
+  const userText = typeof req.body?.userText === 'string' ? req.body.userText.trim().slice(0, 1200) : '';
+  const language = safeText(req.body?.language, 16) || 'en-US';
+  const requestId = safeText(req.body?.requestId, 100) || undefined;
+
+  if (objective.length < 3 || userText.length < 2) {
+    res.status(400).json({ error: 'Provide both a meeting objective and a spoken/typed message.' });
+    return;
+  }
+
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+
+  const rawParticipants = Array.isArray(req.body?.participants) ? req.body.participants : [];
+  const participants = rawParticipants.slice(0, MAX_MEETING_PARTICIPANTS).map((p: unknown) => {
+    const obj = p && typeof p === 'object' ? (p as Record<string, unknown>) : {};
+    return {
+      id: safeText(obj.id, 80) || 'agent',
+      name: safeText(obj.name, 80) || 'Agent',
+      role: safeText(obj.role, 80) || 'Specialist',
+      capabilities: Array.isArray(obj.capabilities)
+        ? obj.capabilities.slice(0, 6).map((c) => safeText(c, 60)).filter(Boolean)
+        : [],
+    };
+  });
+
+  try {
+    const result = await coordinateMeetingSpeaker({
+      objective,
+      userText,
+      language,
+      participants,
+      transcript: sanitizeVoiceHistory(req.body?.transcript),
+      workspaceContext: sanitizeVoiceContext(req.body?.workspaceContext),
+      requestId,
+      userId: caller.uid,
+      workspaceId,
+    });
+    res.json(result);
+  } catch (err) {
+    const mapped = mapUpstreamError(err);
+    if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
+    res.status(mapped.status).json({
+      code: mapped.code,
+      error: mapped.message,
+      retryAfterSeconds: mapped.retryAfterSeconds,
+    });
+  }
+});
+
+app.post('/api/meeting/extract-intelligence', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim().slice(0, 800) : '';
+  const language = safeText(req.body?.language, 16) || 'en-US';
+  const transcript = sanitizeVoiceHistory(req.body?.transcript);
+
+  if (objective.length < 3) {
+    res.status(400).json({ error: 'Provide a meeting objective.' });
+    return;
+  }
+  if (transcript.length === 0) {
+    res.status(400).json({ code: 'EMPTY_TRANSCRIPT', error: 'Meeting transcript is empty.' });
+    return;
+  }
+
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+
+  try {
+    const result = await extractMeetingIntelligence({
+      objective,
+      language,
+      transcript,
+      workspaceContext: sanitizeVoiceContext(req.body?.workspaceContext),
+      userId: caller.uid,
+      workspaceId,
+    });
+    res.json(result);
+  } catch (err) {
+    const e = err as { statusCode?: number; code?: string; message?: string };
+    if (e?.code === 'EMPTY_TRANSCRIPT') {
+      res.status(400).json({ code: e.code, error: e.message });
+      return;
+    }
+    const mapped = mapUpstreamError(err);
+    res.status(mapped.status).json({
+      code: mapped.code,
+      error: mapped.message,
+      retryAfterSeconds: mapped.retryAfterSeconds,
+    });
+  }
+});
+
+app.get('/api/meeting/history', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.query?.workspaceId, 80) || 'ws-default';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  res.json({ meetings: listWorkspaceMeetings(workspaceId) });
+});
+
+app.post('/api/meeting/history', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageMeetingRole(derivedRole)) {
+    res.status(403).json({
+      code: 'MEETING_ROLE_FORBIDDEN',
+      error: `Only Owner, Admin, or Manager can start, update, or end meetings (your role: ${derivedRole}).`,
+    });
+    return;
+  }
+
+  const saved = upsertWorkspaceMeeting({
+    id: safeText(req.body?.id, 80) || undefined,
+    workspaceId,
+    createdByUid: caller.uid,
+    createdByName: safeText(req.body?.createdByName || caller.name || caller.email || 'Owner', 80),
+    createdByRole: derivedRole,
+    title: safeText(req.body?.title, 140) || 'AI Team Meeting',
+    objective: safeText(req.body?.objective, 800) || 'Team alignment',
+    language: safeText(req.body?.language, 16) || 'en-US',
+    participantAgentIds: Array.isArray(req.body?.participantAgentIds) ? req.body.participantAgentIds : [],
+    participantNames: Array.isArray(req.body?.participantNames) ? req.body.participantNames : [],
+    agenda: Array.isArray(req.body?.agenda) ? req.body.agenda : [],
+    transcript: Array.isArray(req.body?.transcript) ? req.body.transcript : [],
+    decisions: Array.isArray(req.body?.decisions) ? req.body.decisions : [],
+    actionItems: Array.isArray(req.body?.actionItems) ? req.body.actionItems : [],
+    summary: typeof req.body?.summary === 'string' ? req.body.summary : '',
+    status: req.body?.status === 'live' || req.body?.status === 'ended_early' ? req.body.status : 'completed',
+    startedAt: safeText(req.body?.startedAt, 40) || undefined,
+    endedAt: safeText(req.body?.endedAt, 40) || undefined,
+  });
+
+  res.json({ meeting: saved });
+});
+
+app.delete('/api/meeting/history/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.query?.workspaceId || req.body?.workspaceId, 80) || 'ws-default';
+  const meetingId = safeText(req.params.id, 80);
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canManageMeetingRole(derivedRole)) {
+    res.status(403).json({
+      code: 'MEETING_ROLE_FORBIDDEN',
+      error: 'Only Owner, Admin, or Manager can delete meeting records.',
+    });
+    return;
+  }
+  const deleted = deleteWorkspaceMeeting(workspaceId, meetingId);
+  if (!deleted) {
+    res.status(404).json({ error: 'Meeting record not found.' });
+    return;
+  }
+  res.json({ deleted: true, id: meetingId });
 });
 
 // ---------------------------------------------------------------------------

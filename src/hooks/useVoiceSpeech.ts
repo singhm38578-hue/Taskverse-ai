@@ -72,6 +72,19 @@ export function getVoiceOptionId(voice: Pick<SpeechSynthesisVoice, 'voiceURI' | 
   return `${voice.voiceURI}::${voice.lang}::${voice.name}`;
 }
 
+export function resolveSpeechLocale(code: VoiceLanguageCode): string {
+  if (code === 'hinglish') return 'en-IN';
+  return code;
+}
+
+export function isStopListeningPhrase(text: string): boolean {
+  const cleaned = text.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.length > 48) return false;
+  return /^(stop listening|stop mic|turn off mic|mic off|stop recording|sunna band karo|sunna band|mic band karo|awaz band karo|band karo|सुनना बंद करो|माइक बंद करो|बंद करो)$/.test(
+    cleaned
+  );
+}
+
 export function useVoiceSpeech({
   language,
   onFinalTranscript,
@@ -82,7 +95,9 @@ export function useVoiceSpeech({
   const [synthesisSupported, setSynthesisSupported] = useState(false);
   const [isSecure, setIsSecure] = useState(true);
   const [isListening, setIsListening] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isOnline, setIsOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [permissionState, setPermissionState] = useState<MicPermissionState>('unknown');
@@ -91,6 +106,8 @@ export function useVoiceSpeech({
   const [isMuted, setIsMuted] = useState(muted);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const pausedBufferRef = useRef('');
+  const pausingRef = useRef(false);
   const onFinalRef = useRef(onFinalTranscript);
   onFinalRef.current = onFinalTranscript;
   const mutedRef = useRef(isMuted);
@@ -203,7 +220,7 @@ export function useVoiceSpeech({
         // Cancel any previous utterance to prevent overlapping speech
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(clean);
-        const targetLang = langOverride || language;
+        const targetLang = resolveSpeechLocale(langOverride || language);
         utter.lang = targetLang;
         utter.rate = 1.0;
         utter.pitch = 1.0;
@@ -302,6 +319,29 @@ export function useVoiceSpeech({
   }, [isSecure, recognitionSupported]);
 
   const stopListening = useCallback(() => {
+    pausingRef.current = false;
+    pausedBufferRef.current = '';
+    setIsPaused(false);
+    const rec = recognitionRef.current;
+    if (rec) {
+      try {
+        rec.stop();
+      } catch {
+        try {
+          rec.abort();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    setIsListening(false);
+  }, []);
+
+  const pauseListening = useCallback(() => {
+    if (!isListening) return;
+    pausingRef.current = true;
+    setIsPaused(true);
+    setIsListening(false);
     const rec = recognitionRef.current;
     if (rec) {
       try {
@@ -310,11 +350,14 @@ export function useVoiceSpeech({
         // ignore stop errors
       }
     }
-    setIsListening(false);
-  }, []);
+  }, [isListening]);
 
-  const startListening = useCallback(() => {
+  const startListening = useCallback((seedPrefix = '') => {
     setError(null);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setError('You appear to be offline. Reconnect to the internet for speech recognition, or type your command below.');
+      return false;
+    }
     if (!isSecure) {
       setPermissionState('insecure_context');
       setError('Microphone requires HTTPS (or localhost). Open this app over HTTPS.');
@@ -329,15 +372,28 @@ export function useVoiceSpeech({
     }
 
     stopSpeaking();
+    pausingRef.current = false;
+    setIsPaused(false);
+
+    // Abort any stale recognition instance before starting a new one
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
 
     try {
       const rec = new Ctor();
-      rec.lang = language;
+      rec.lang = resolveSpeechLocale(language);
       rec.continuous = false;
       rec.interimResults = true;
       rec.maxAlternatives = 1;
 
-      let finalText = '';
+      let finalText = seedPrefix.trim();
+      pausedBufferRef.current = finalText;
 
       // Do NOT set isListening=true until the browser genuinely fires onstart
       rec.onstart = () => {
@@ -357,11 +413,14 @@ export function useVoiceSpeech({
             interim += chunk;
           }
         }
-        setInterimTranscript((finalText + (interim ? ' ' + interim : '')).trim());
+        const combined = (finalText + (interim ? ' ' + interim : '')).trim();
+        pausedBufferRef.current = finalText.trim();
+        setInterimTranscript(combined);
       };
 
       rec.onerror = (event) => {
         setIsListening(false);
+        pausingRef.current = false;
         switch (event.error) {
           case 'not-allowed':
           case 'service-not-allowed':
@@ -387,12 +446,19 @@ export function useVoiceSpeech({
 
       rec.onend = () => {
         setIsListening(false);
+        recognitionRef.current = null;
+        if (pausingRef.current) {
+          // Keep buffered text visible while paused so user can resume or edit
+          pausingRef.current = false;
+          setInterimTranscript(pausedBufferRef.current);
+          return;
+        }
         const committed = finalText.trim();
+        pausedBufferRef.current = '';
         setInterimTranscript('');
         if (committed) {
           onFinalRef.current?.(committed);
         }
-        recognitionRef.current = null;
       };
 
       recognitionRef.current = rec;
@@ -404,6 +470,74 @@ export function useVoiceSpeech({
       return false;
     }
   }, [isSecure, language, stopSpeaking]);
+
+  const resumeListening = useCallback(() => {
+    const saved = pausedBufferRef.current;
+    return startListening(saved);
+  }, [startListening]);
+
+  // Android / mobile background interruption recovery + online/offline awareness
+  useEffect(() => {
+    const handleBackground = () => {
+      if (document.visibilityState === 'hidden') {
+        pausingRef.current = false;
+        setIsPaused(false);
+        if (recognitionRef.current) {
+          try {
+            recognitionRef.current.abort();
+          } catch {
+            // ignore
+          }
+          recognitionRef.current = null;
+        }
+        setIsListening(false);
+        try {
+          if (typeof window.speechSynthesis !== 'undefined') {
+            window.speechSynthesis.cancel();
+          }
+        } catch {
+          // ignore
+        }
+        setIsSpeaking(false);
+      }
+    };
+    const handlePageHide = () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+      setIsListening(false);
+      setIsPaused(false);
+      try {
+        if (typeof window.speechSynthesis !== 'undefined') {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // ignore
+      }
+      setIsSpeaking(false);
+    };
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => {
+      setIsOnline(false);
+      setError('Internet connection lost. Voice recognition paused — reconnect or continue typing offline.');
+    };
+
+    document.addEventListener('visibilitychange', handleBackground);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleBackground);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -422,12 +556,14 @@ export function useVoiceSpeech({
     };
   }, []);
 
+  const speechLocale = resolveSpeechLocale(language);
   const hasMatchingVoice = voices.some((v) =>
-    v.lang.toLowerCase().startsWith(language.split('-')[0].toLowerCase())
+    v.lang.toLowerCase().startsWith(speechLocale.split('-')[0].toLowerCase())
   );
 
   return {
     isSecure,
+    isOnline,
     recognitionSupported,
     synthesisSupported,
     hasMatchingVoice,
@@ -437,6 +573,7 @@ export function useVoiceSpeech({
     isMuted,
     setIsMuted,
     isListening,
+    isPaused,
     isSpeaking,
     interimTranscript,
     error,
@@ -444,6 +581,8 @@ export function useVoiceSpeech({
     permissionState,
     requestMicPermission,
     startListening,
+    pauseListening,
+    resumeListening,
     stopListening,
     speak,
     stopSpeaking,

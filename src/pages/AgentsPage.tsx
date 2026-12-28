@@ -11,6 +11,7 @@ import {
   primaryButtonClass,
   secondaryButtonClass,
 } from '../components/ui';
+import { resolveAgentIdentity } from '../data/avatarIdentities';
 
 export function AgentsPage({
   agents,
@@ -304,16 +305,33 @@ export function AgentsPage({
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {filtered.map((agent) => (
+          {filtered.map((agent) => {
+            const identity = resolveAgentIdentity(agent);
+            return (
             <div key={agent.id} className={`${cardClass()} p-6 flex flex-col justify-between`}>
               <div>
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                      {agent.name}
+                <div className="flex items-start gap-3.5">
+                  <div
+                    className="h-11 w-11 rounded-xl shrink-0 flex items-center justify-center text-sm font-bold text-white shadow-inner border border-white/15"
+                    style={{
+                      background: `linear-gradient(135deg, ${identity.palette.bgFrom}, ${identity.palette.accent})`,
+                    }}
+                    aria-hidden="true"
+                  >
+                    {identity.displayName.slice(0, 1).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {identity.displayName}
                     </h2>
                     <div className="mt-1">
-                      <MetaLine items={[agent.role, agent.department, agent.status]} />
+                      <MetaLine
+                        items={[
+                          identity.roleTitle,
+                          identity.personalityLabel,
+                          `Voice: ${identity.voiceName}`,
+                        ]}
+                      />
                     </div>
                   </div>
                 </div>
@@ -355,7 +373,8 @@ export function AgentsPage({
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

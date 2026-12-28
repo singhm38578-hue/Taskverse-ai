@@ -80,6 +80,8 @@ import { IntegrationsCenterPage } from './pages/IntegrationsCenterPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PricingPage } from './pages/PricingPage';
 import { VoiceCommandPage } from './pages/VoiceCommandPage';
+import { MeetingRoomPage } from './pages/MeetingRoomPage';
+import { SelfImprovingWorkforcePage } from './pages/SelfImprovingWorkforcePage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { TermsPage } from './pages/TermsPage';
 import { HelpSupportPage } from './pages/HelpSupportPage';
@@ -134,10 +136,12 @@ const VALID_ROUTES: PageRoute[] = [
   'dashboard',
   'command-center',
   'voice-command',
+  'meeting-room',
   'ai-manager',
   'workspaces',
   'team-builder',
   'agents',
+  'self-improving',
   'agent-details',
   'tasks',
   'task-details',
@@ -2563,9 +2567,10 @@ export default function App() {
     payload: Record<string, unknown>
   ) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch('/api/workflows/events/emit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           workspaceId: activeWorkspace.id,
           eventType,
@@ -2593,9 +2598,10 @@ export default function App() {
 
   const handleSaveWorkflowP4 = async (draft: WorkflowDraft): Promise<WorkflowDraft | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch('/api/workflows/save', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           ...draft,
           workspaceId: activeWorkspace.id,
@@ -2619,9 +2625,10 @@ export default function App() {
 
   const handleDuplicateWorkflow = async (id: string): Promise<WorkflowDraft | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/duplicate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole, actorName }),
       });
       const data = await res.json();
@@ -2640,11 +2647,12 @@ export default function App() {
 
   const handleToggleWorkflowActive = async (id: string, active: boolean): Promise<string | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(
         `/api/workflows/${encodeURIComponent(id)}/${active ? 'activate' : 'deactivate'}`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHdrs },
           body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
         }
       );
@@ -2660,9 +2668,10 @@ export default function App() {
 
   const handleDeleteWorkflow = async (id: string): Promise<string | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/workflows/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
       });
       const data = await res.json();
@@ -2681,7 +2690,7 @@ export default function App() {
     payload: Record<string, unknown>
   ): Promise<{ execution?: WorkflowExecutionRecord; steps?: WorkflowExecutionStepRecord[]; error?: string }> => {
     try {
-      const authHdrs = mode === 'live' ? await getAuthHeaders() : {};
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
@@ -2745,9 +2754,10 @@ export default function App() {
 
   const handleCancelWorkflowExecution = async (execId: string) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/cancel`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
       });
       const data = await res.json();
@@ -2764,9 +2774,10 @@ export default function App() {
 
   const handlePauseWorkflowExecution = async (execId: string) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/pause`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
       });
       const data = await res.json();
@@ -2863,9 +2874,10 @@ export default function App() {
     status: 'Paused' | 'Manual Only';
   }) => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch('/api/workflows/schedules', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ ...data, workspaceId: activeWorkspace.id, actorRole }),
       });
       const json = await res.json();
@@ -2882,9 +2894,10 @@ export default function App() {
 
   const handleRegisterSecretMeta = async (name: string, scope: string): Promise<string | null> => {
     try {
+      const authHdrs = await getAuthHeaders();
       const res = await fetch('/api/workflows/secrets-metadata', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole, name, scope }),
       });
       const json = await res.json();
@@ -3727,6 +3740,29 @@ export default function App() {
           ? 'Blocked'
           : 'In Review';
 
+      // Feed human review decisions into Self-Improving AI Workforce performance memory (non-blocking)
+      if (task?.assigneeType === 'agent') {
+        void getAuthHeaders()
+          .then((hdrs) =>
+            fetch('/api/workforce-learning/feedback', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...hdrs },
+              body: JSON.stringify({
+                workspaceId: activeWorkspace.id,
+                taskId: data.taskId,
+                taskTitle: task.title,
+                agentId: task.assigneeId,
+                agentName: task.assigneeName,
+                decision: data.decision,
+                notes: rec.notes,
+                revisionInstructions: rec.revisionInstructions,
+                pinToMemory: data.decision !== 'Approved',
+              }),
+            })
+          )
+          .catch(() => undefined);
+      }
+
       if (activeCloudReady) {
         try {
           await cloudSubmitReview({
@@ -4212,17 +4248,42 @@ export default function App() {
           projects={wsProjects}
           tasks={wsTasks}
           workflows={wfEngine?.workflows || []}
+          workflowExecutions={wfEngine?.workflow_executions || []}
           initialAutoListen={voiceAutoListen}
           onClearAutoListen={() => setVoiceAutoListen(false)}
           onCreateProject={handleCreateProject}
           onCreateTask={handleCreateTask}
+          onCreateAgent={handleCreateCustomAgent}
           onPauseWorkflow={(id) => handleToggleWorkflowActive(id, false)}
+          onResumeWorkflow={(id) => handleToggleWorkflowActive(id, true)}
+          onStartWorkflow={async (id) => {
+            const res = await handleExecuteWorkflow(id, 'live', { source: 'voice_command' });
+            return { error: res.error, status: res.execution?.status };
+          }}
+          onRetryWorkflowExecution={handleRetryWorkflowExecution}
           onRecordUsage={(rec) =>
             setState((prev) => ({
               ...prev,
               usageRecords: [rec, ...prev.usageRecords],
             }))
           }
+          onNavigate={navigate}
+          onNotify={notify}
+        />
+      )}
+
+      {route === 'meeting-room' && (
+        <MeetingRoomPage
+          workspace={activeWorkspace}
+          user={user}
+          actorRole={actorRole}
+          getAuthHeaders={getAuthHeaders}
+          agents={wsAgents}
+          members={wsMembers}
+          projects={wsProjects}
+          tasks={wsTasks}
+          workflows={wfEngine?.workflows || []}
+          onCreateTask={handleCreateTask}
           onNavigate={navigate}
           onNotify={notify}
         />
@@ -4309,12 +4370,28 @@ export default function App() {
           agent={selectedAgent}
           workspaceId={activeWorkspace.id}
           actorName={actorName}
+          actorRole={actorRole}
+          getAuthHeaders={getAuthHeaders}
           tasks={wsTasks}
           outputs={wsOutputs}
           onUpdateAgent={handleUpdateAgent}
           onDeleteAgent={handleDeleteAgent}
           onSelectTask={(id) => setSelectedTaskId(id)}
           onNavigate={navigate}
+        />
+      )}
+
+      {route === 'self-improving' && (
+        <SelfImprovingWorkforcePage
+          workspaceId={activeWorkspace.id}
+          actorRole={actorRole}
+          getAuthHeaders={getAuthHeaders}
+          agents={wsAgents}
+          tasks={wsTasks}
+          outputs={wsOutputs}
+          onUpdateAgent={handleUpdateAgent}
+          onNavigate={navigate}
+          onNotify={notify}
         />
       )}
 
@@ -4497,6 +4574,7 @@ export default function App() {
           initialWorkflowId={builderWorkflowId}
           onSaveWorkflow={handleSaveWorkflowP4}
           onDuplicateWorkflow={handleDuplicateWorkflow}
+          onDeleteWorkflow={handleDeleteWorkflow}
           onToggleActive={handleToggleWorkflowActive}
           onExecuteWorkflow={handleExecuteWorkflow}
           onRecordValidation={handleRecordValidation}

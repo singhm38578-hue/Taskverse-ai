@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   KeyRound,
   Plus,
+  PlugZap,
 } from 'lucide-react';
 import {
   ExecutionMode,
@@ -111,6 +112,7 @@ export function WorkflowsDashboardPage({
     workflow_secrets_metadata: secrets,
     quotas,
     schedulerInfo,
+    integrations = [],
   } = engineState;
 
   const activeCount = workflows.filter((w) => w.status === 'Active').length;
@@ -190,7 +192,7 @@ export function WorkflowsDashboardPage({
             ['approvals', `Approvals (${pendingApprovals.length})`],
             ['templates', `Templates (${WORKFLOW_TEMPLATES.length})`],
             ['schedules', `Schedules (${schedules.length})`],
-            ['secrets', 'Secrets & Events'],
+            ['secrets', 'Integrations & Secrets'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -435,9 +437,22 @@ export function WorkflowsDashboardPage({
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-[#1E2942]">
                   {activeExec.errorMessage && (
-                    <div className="px-5 py-3 bg-rose-50/70 dark:bg-rose-950/30 text-xs text-rose-900 dark:text-rose-100">
-                      <strong>Failure Reason: </strong>
-                      {activeExec.errorMessage}
+                    <div className="px-5 py-3 bg-rose-50/70 dark:bg-rose-950/30 text-xs text-rose-900 dark:text-rose-100 space-y-1">
+                      <div>
+                        <strong>Failure Reason: </strong>
+                        {activeExec.errorMessage}
+                      </div>
+                      {(activeExec.retryAfterAt || activeExec.nextRetryBackoffMs) && (
+                        <div className="text-[11px] opacity-90">
+                          <strong>Retry Backoff: </strong>
+                          {activeExec.nextRetryBackoffMs
+                            ? `${Math.round(activeExec.nextRetryBackoffMs / 1000)}s exponential delay`
+                            : 'Configured'}
+                          {activeExec.retryAfterAt
+                            ? ` · Next safe retry after ${formatShortDate(activeExec.retryAfterAt)}`
+                            : ''}
+                        </div>
+                      )}
                     </div>
                   )}
                   {activeSteps.map((s) => (
@@ -640,7 +655,7 @@ export function WorkflowsDashboardPage({
                         `${s.frequency} at ${s.timeOfDay}`,
                         `TZ: ${s.timezone}`,
                         `Status: ${s.status}`,
-                        s.nextRunAt ? `Next: ${formatShortDate(s.nextRunAt)}` : 'Paused',
+                        s.nextRunAt ? `Next: ${formatShortDate(s.nextRunAt)} (manual only — no background cron)` : 'Paused',
                       ]}
                     />
                   </div>
@@ -679,9 +694,65 @@ export function WorkflowsDashboardPage({
         </section>
       )}
 
-      {/* SECRETS METADATA & EVENTS TAB */}
+      {/* INTEGRATIONS, SECRETS METADATA & EVENTS TAB */}
       {tab === 'secrets' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          <section className={`${cardClass()} overflow-hidden`}>
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1E2942] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <PlugZap className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Integration Connectors ({integrations.length})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('integrations')}
+                className="text-xs font-semibold text-violet-700 dark:text-violet-400 hover:underline cursor-pointer"
+              >
+                Open Integrations Center
+              </button>
+            </div>
+            {integrations.length === 0 ? (
+              <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                No external connectors reported by the server. External email/Slack/webhook actions remain blocked until authorized.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 divide-y md:divide-y-0 md:gap-px bg-slate-200 dark:bg-[#1E2942]">
+                {integrations.map((conn) => (
+                  <div key={conn.id} className="bg-white dark:bg-[#0D1426] px-5 py-3.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {conn.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {conn.category}{conn.requiresApprovalForWrite ? ' · Approval for writes' : ''}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold shrink-0 ${
+                        conn.status === 'connected'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : conn.status === 'partial'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {conn.status === 'connected'
+                        ? 'Connected'
+                        : conn.status === 'partial'
+                        ? 'Partial'
+                        : conn.status === 'requires_credentials'
+                        ? 'Needs Credentials'
+                        : conn.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <section className={`${cardClass()} p-6 space-y-4`}>
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-violet-600 dark:text-violet-400" />
@@ -771,6 +842,7 @@ export function WorkflowsDashboardPage({
               </div>
             )}
           </section>
+          </div>
         </div>
       )}
     </div>

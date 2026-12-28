@@ -30,6 +30,8 @@ export type PageRoute =
   | 'settings'
   | 'pricing'
   | 'voice-command'
+  | 'meeting-room'
+  | 'self-improving'
   | 'privacy'
   | 'terms'
   | 'brand-kit'
@@ -247,6 +249,24 @@ export interface ReviewRecord {
   createdAt: string;
 }
 
+export type PersonalityPresetId =
+  | 'manager'
+  | 'researcher'
+  | 'developer'
+  | 'designer'
+  | 'marketing'
+  | 'analyst';
+
+export type AvatarDesignStyle = 'studio' | 'executive' | 'cyber' | 'minimal';
+
+export interface AvatarAppearanceConfig {
+  designId: AvatarDesignStyle;
+  paletteId: string;
+  hairStyle: number; // 0..3
+  glasses: boolean;
+  headset: boolean;
+}
+
 export interface AIAgent {
   id: string;
   workspaceId: string;
@@ -266,6 +286,14 @@ export interface AIAgent {
   source: 'demo_starter' | 'team_builder' | 'marketplace' | 'custom';
   modelPreference: string;
   createdAt: string;
+  // Optional AI Avatar Identity & Personality fields (backwards-compatible)
+  personalityPresetId?: PersonalityPresetId;
+  personalityTraits?: string[];
+  communicationStyle?: string;
+  personalityInstructions?: string;
+  voiceName?: string;
+  preferredLanguage?: VoiceLanguageCode;
+  avatarConfig?: AvatarAppearanceConfig;
 }
 
 export interface ProposedAgent {
@@ -572,6 +600,7 @@ export interface WorkflowExecutionRecord {
   retryCount: number;
   maxRetries: number;
   nextRetryBackoffMs?: number;
+  retryAfterAt?: string;
   actorName: string;
   actorRole: string;
   internalEffects: WorkflowInternalEffect[];
@@ -652,6 +681,13 @@ export interface WorkflowEngineState {
   workflow_approvals: WorkflowApprovalRecord[];
   workflow_events: WorkflowEventRecord[];
   workflow_secrets_metadata: WorkflowSecretMetadata[];
+  integrations?: {
+    id: string;
+    name: string;
+    category: string;
+    status: string;
+    requiresApprovalForWrite: boolean;
+  }[];
   quotas: {
     maxActiveWorkflows: number;
     maxExecutionsPerHour: number;
@@ -1123,6 +1159,7 @@ export type VoiceLanguageCode =
   | 'en-US'
   | 'en-IN'
   | 'hi-IN'
+  | 'hinglish'
   | 'es-ES'
   | 'fr-FR'
   | 'de-DE'
@@ -1131,14 +1168,27 @@ export type VoiceLanguageCode =
   | 'pt-BR';
 
 export type VoiceActionType =
+  | 'create_team'
+  | 'add_agent'
   | 'create_project'
   | 'assign_task'
   | 'check_progress'
   | 'generate_report'
   | 'find_member'
+  | 'ask_agent'
   | 'start_meeting'
+  | 'end_meeting'
+  | 'summarize_meeting'
+  | 'create_tasks_from_meeting'
+  | 'create_workflow'
+  | 'start_workflow'
   | 'pause_workflow'
+  | 'resume_workflow'
+  | 'check_automation_status'
+  | 'review_failed_tasks'
+  | 'retry_failed_task'
   | 'summarize_today'
+  | 'stop_listening'
   | 'external_email_or_message'
   | 'delete_record'
   | 'spend_money'
@@ -1161,9 +1211,15 @@ export interface VoiceActionProposal {
     description?: string;
     assigneeRole?: string;
     assigneeName?: string;
+    agentRole?: string;
+    agentName?: string;
+    teamName?: string;
     priority?: TaskPriority;
     workflowName?: string;
+    executionId?: string;
+    triggerType?: string;
     query?: string;
+    question?: string;
     meetingObjective?: string;
   };
   status: 'ready' | 'pending_confirmation' | 'executed' | 'blocked' | 'cancelled';
@@ -1243,7 +1299,81 @@ export interface VoiceProviderStatus {
   timeoutSeconds: number;
   maxMeetingParticipants: number;
   maxMeetingTurns: number;
+  ttsModel?: string;
+  ttsVoices?: string[];
+  ttsSupported?: boolean;
+  webRtcRemoteHumans?: boolean;
+  webRtcNote?: string;
   supportedLanguages: { code: VoiceLanguageCode; label: string; nativeLabel: string }[];
+}
+
+export type MeetingAvatarState =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'responding'
+  | 'speaking'
+  | 'muted'
+  | 'disconnected';
+
+export type MeetingAudioEngine = 'gemini_tts' | 'browser_tts' | 'text_only';
+
+export interface MeetingAgendaItem {
+  id: string;
+  title: string;
+  completed: boolean;
+}
+
+export interface MeetingDecisionItem {
+  id: string;
+  text: string;
+  owner?: string;
+  createdAt: string;
+}
+
+export interface MeetingActionItem {
+  id: string;
+  title: string;
+  description: string;
+  assigneeRole?: string;
+  priority: 'Low' | 'Medium' | 'High' | 'Urgent';
+  createdInWorkspace?: boolean;
+}
+
+export interface MeetingCaptionItem {
+  id: string;
+  speakerType: 'user' | 'manager' | 'agent' | 'system';
+  speakerName: string;
+  agentId?: string;
+  agentRole?: string;
+  text: string;
+  language: VoiceLanguageCode;
+  audioEngine?: MeetingAudioEngine;
+  voiceName?: string;
+  timestamp: string;
+}
+
+export interface MeetingRoomRecord {
+  id: string;
+  workspaceId: string;
+  createdByUid: string;
+  createdByName: string;
+  createdByRole: string;
+  title: string;
+  objective: string;
+  language: VoiceLanguageCode;
+  participantAgentIds: string[];
+  participantNames: string[];
+  agenda: MeetingAgendaItem[];
+  transcript: MeetingCaptionItem[];
+  decisions: MeetingDecisionItem[];
+  actionItems: MeetingActionItem[];
+  summary: string;
+  status: 'live' | 'completed' | 'ended_early';
+  startedAt: string;
+  endedAt?: string;
+  updatedAt: string;
+  turnCount: number;
 }
 
 export type GlobalMarketplaceCategory =
@@ -1611,4 +1741,150 @@ export interface CommandCenterSnapshotView {
     timestamp: string;
   }[];
   auditLogs: CommandCenterAuditEntryView[];
+}
+
+// ---------------------------------------------------------------------------
+// Self-Improving AI Workforce Types
+// ---------------------------------------------------------------------------
+export interface WorkQualityCheckItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface WorkQualityEvaluation {
+  id: string;
+  workspaceId: string;
+  taskId: string;
+  taskTitle: string;
+  agentId: string;
+  agentName: string;
+  agentRole: string;
+  requirements: string;
+  outputSnippet: string;
+  mode: 'deterministic' | 'ai_assisted';
+  isSimulatedOutput: boolean;
+  score: number;
+  status: 'Passed' | 'Needs Review' | 'Failed';
+  checks: WorkQualityCheckItem[];
+  missingItems: string[];
+  errorsFound: string[];
+  incompleteAspects: string[];
+  explanation: string;
+  evaluatedBy: string;
+  createdAt: string;
+}
+
+export type FeedbackDecisionType = 'Approved' | 'Rejected' | 'Changes Requested' | 'Correction';
+
+export interface HumanFeedbackEntry {
+  id: string;
+  workspaceId: string;
+  taskId: string;
+  taskTitle: string;
+  agentId: string;
+  agentName: string;
+  decision: FeedbackDecisionType;
+  notes: string;
+  revisionInstructions?: string;
+  aiConclusion?: string;
+  correctedConclusion?: string;
+  pinnedToMemory: boolean;
+  memoryEntryId?: string;
+  reviewerName: string;
+  reviewerRole: string;
+  createdAt: string;
+}
+
+export interface AgentPerformanceSummary {
+  agentId: string;
+  agentName: string;
+  totalEvaluations: number;
+  averageQualityScore: number | null;
+  passedCount: number;
+  needsReviewCount: number;
+  failedEvalCount: number;
+  approvalCount: number;
+  rejectionCount: number;
+  revisionCount: number;
+  correctionCount: number;
+  approvalRate: number | null;
+  strengths: string[];
+  weaknesses: string[];
+  recurringFailures: string[];
+  recommendedTaskHints: string[];
+}
+
+export interface ImprovementProposal {
+  id: string;
+  workspaceId: string;
+  kind: 'instruction_update' | 'task_reassignment' | 'guardrail_note';
+  targetAgentId: string;
+  targetAgentName: string;
+  suggestedAgentId?: string;
+  suggestedAgentName?: string;
+  title: string;
+  rationale: string;
+  evidenceCount: number;
+  proposedInstruction?: string;
+  status: 'Pending Approval' | 'Approved & Applied' | 'Rejected';
+  createdBy: string;
+  decidedBy?: string;
+  decidedRole?: string;
+  decisionNote?: string;
+  appliedMemoryId?: string;
+  decidedAt?: string;
+  createdAt: string;
+}
+
+export interface WeeklyLearningReport {
+  id: string;
+  workspaceId: string;
+  weekStart: string;
+  weekEnd: string;
+  generatedAt: string;
+  generatedBy: string;
+  mode: 'deterministic';
+  summary: string;
+  totalEvaluated: number;
+  averageScore: number | null;
+  previousWeekAverageScore: number | null;
+  scoreDelta: number | null;
+  totalFeedback: number;
+  approvalRate: number | null;
+  failureCount: number;
+  recurringProblems: string[];
+  improvements: string[];
+  unresolvedIssues: string[];
+  agentHighlights: {
+    agentId: string;
+    agentName: string;
+    evaluations: number;
+    avgScore: number | null;
+    approvals: number;
+    rejections: number;
+  }[];
+}
+
+export interface LearningActivityLog {
+  id: string;
+  workspaceId: string;
+  actor: string;
+  actorRole: string;
+  action: string;
+  category: 'evaluation' | 'feedback' | 'correction' | 'proposal' | 'approval' | 'report';
+  detail: string;
+  timestamp: string;
+}
+
+export interface WorkforceLearningSnapshot {
+  workspaceId: string;
+  evaluations: WorkQualityEvaluation[];
+  feedback: HumanFeedbackEntry[];
+  proposals: ImprovementProposal[];
+  weeklyReports: WeeklyLearningReport[];
+  activityLogs: LearningActivityLog[];
+  agentPerformance: AgentPerformanceSummary[];
+  disclaimer: string;
 }

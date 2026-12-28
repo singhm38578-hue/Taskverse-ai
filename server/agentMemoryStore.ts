@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type AgentMemoryCategory = 'fact' | 'brand' | 'rule' | 'preference';
+export type AgentMemoryCategory =
+  | 'fact'
+  | 'brand'
+  | 'rule'
+  | 'preference'
+  | 'meeting_summary'
+  | 'task_context';
 
 export interface AgentMemoryEntry {
   id: string;
@@ -21,7 +27,14 @@ interface AgentMemoryStoreShape {
 const MAX_ENTRIES_PER_AGENT = 30;
 const MAX_TOTAL_ENTRIES = 1000;
 const MAX_CONTENT_LENGTH = 600;
-const VALID_CATEGORIES = new Set<AgentMemoryCategory>(['fact', 'brand', 'rule', 'preference']);
+const VALID_CATEGORIES = new Set<AgentMemoryCategory>([
+  'fact',
+  'brand',
+  'rule',
+  'preference',
+  'meeting_summary',
+  'task_context',
+]);
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'agent-memory.json');

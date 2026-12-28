@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { executeAgentTask, executeGeminiInteraction, getProviderStatus } from './aiEngine.ts';
 import { formatAgentMemoryContext } from './agentMemoryStore.ts';
+import { getFullIntegrationCatalog } from './integrationsCenter.ts';
+
+const MAX_WORKFLOW_NODES = 40;
+const MAX_WORKFLOW_EDGES = 80;
 
 export type EngineNodeType =
   | 'trigger'
@@ -205,6 +209,7 @@ export interface WorkflowExecutionRecord {
   retryCount: number;
   maxRetries: number;
   nextRetryBackoffMs?: number;
+  retryAfterAt?: string;
   actorName: string;
   actorRole: string;
   internalEffects: InternalEffect[];
@@ -551,6 +556,14 @@ export function getWorkspaceWorkflowState(workspaceId: string) {
           },
         ];
 
+  const integrations = getFullIntegrationCatalog(workspaceId).map((item) => ({
+    id: item.id,
+    name: item.name,
+    category: item.category,
+    status: item.status,
+    requiresApprovalForWrite: item.requiresApprovalForWrite,
+  }));
+
   return {
     workflows: store.workflows.filter((w) => w.workspaceId === workspaceId),
     workflow_versions: store.workflow_versions.filter((v) => v.workspaceId === workspaceId),
@@ -566,6 +579,7 @@ export function getWorkspaceWorkflowState(workspaceId: string) {
       .filter((e) => e.workspaceId === workspaceId)
       .slice(0, 80),
     workflow_secrets_metadata: secrets,
+    integrations,
     quotas: getWorkspaceQuotas(workspaceId),
     schedulerInfo: {
       backgroundCronActive: false,
@@ -602,6 +616,12 @@ export function validateWorkflowGraph(input: {
       orderedNodeIds: [],
       hasExternalAction: false,
     };
+  }
+  if (nodes.length > MAX_WORKFLOW_NODES) {
+    issues.push(`Workflow exceeds maximum limit of ${MAX_WORKFLOW_NODES} nodes (found ${nodes.length}).`);
+  }
+  if (edges.length > MAX_WORKFLOW_EDGES) {
+    issues.push(`Workflow exceeds maximum limit of ${MAX_WORKFLOW_EDGES} connections (found ${edges.length}).`);
   }
 
   const nodeIds = new Set(nodes.map((n) => n.id));
@@ -702,6 +722,24 @@ export function validateWorkflowGraph(input: {
 
   if (nodes.length > 1 && edges.length === 0) {
     warnings.push('No node connections defined. Execution will fall back to visual list order only after connecting nodes.');
+  } else if (triggers.length > 0 && edges.length > 0) {
+    const reachable = new Set<string>(triggers.map((t) => t.id));
+    const bfs = triggers.map((t) => t.id);
+    while (bfs.length > 0) {
+      const cur = bfs.shift()!;
+      for (const nxt of outgoing.get(cur) || []) {
+        if (!reachable.has(nxt)) {
+          reachable.add(nxt);
+          bfs.push(nxt);
+        }
+      }
+    }
+    const unreachable = nodes.filter((n) => !reachable.has(n.id));
+    if (unreachable.length > 0) {
+      warnings.push(
+        `Unreachable node(s) not connected from a Trigger/Schedule: ${unreachable.map((n) => `"${n.label}"`).join(', ')}.`
+      );
+    }
   }
 
   return {
@@ -864,7 +902,7 @@ export function saveWorkflowRecord(input: {
     triggerType,
     version: nextVersion,
     maxRetries: Math.max(0, Math.min(3, Number(input.maxRetries ?? existing?.maxRetries ?? 2))),
-    timeoutSeconds: Math.max(5, Math.min(35, Number(input.timeoutSeconds ?? existing?.timeoutSeconds ?? 30))),
+    timeoutSeconds: Math.max(5, Math.min(90, Number(input.timeoutSeconds ?? existing?.timeoutSeconds ?? 55))),
     executionMode: input.executionMode || existing?.executionMode || 'demo_simulated',
     executionStrategy: input.executionStrategy === 'parallel' ? 'parallel' : input.executionStrategy === 'sequential' ? 'sequential' : (existing?.executionStrategy || 'sequential'),
     nodes: normalizedNodes,
@@ -1519,7 +1557,9 @@ function computeTopologicalWaves(
           execution.failedNodeId = r.node.id;
           execution.errorMessage = r.step.errorMessage;
           execution.durationMs += Date.now() - execStarted;
-          execution.nextRetryBackoffMs = Math.min(30_000, 1000 * Math.pow(2, execution.retryCount));
+          const backoffMs = Math.min(16_000, 1000 * Math.pow(2, execution.retryCount));
+          execution.nextRetryBackoffMs = backoffMs;
+          execution.retryAfterAt = new Date(Date.now() + backoffMs).toISOString();
           execution.completedAt = new Date().toISOString();
           waveStoppedForApprovalOrFailure = true;
           break;
@@ -1948,7 +1988,9 @@ function computeTopologicalWaves(
       execution.failedNodeId = node.id;
       execution.errorMessage = msg;
       execution.durationMs += Date.now() - execStarted;
-      execution.nextRetryBackoffMs = Math.min(30_000, 1000 * Math.pow(2, execution.retryCount));
+      const backoffMs = Math.min(16_000, 1000 * Math.pow(2, execution.retryCount));
+      execution.nextRetryBackoffMs = backoffMs;
+      execution.retryAfterAt = new Date(Date.now() + backoffMs).toISOString();
       execution.completedAt = new Date().toISOString();
       persistStore();
       return {
@@ -2001,6 +2043,21 @@ export async function executeWorkflowRun(input: {
       ok: false,
       statusCode: 409,
       error: `Duplicate execution blocked for idempotency key "${idemKey}".`,
+    };
+  }
+
+  const activeSameWorkflow = store.workflow_executions.find(
+    (e) =>
+      e.workflowId === wf.id &&
+      e.workspaceId === input.workspaceId &&
+      e.status === 'Running' &&
+      Date.now() - new Date(e.startedAt).getTime() < 5 * 60 * 1000
+  );
+  if (activeSameWorkflow) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: `Workflow "${wf.name}" already has an active Running execution (${activeSameWorkflow.id}). Wait for it to finish or cancel it first.`,
     };
   }
 
@@ -2101,12 +2158,26 @@ export async function retryFailedExecution(input: {
     };
   }
 
+  if (exec.retryAfterAt) {
+    const waitMs = new Date(exec.retryAfterAt).getTime() - Date.now();
+    if (waitMs > 0) {
+      const waitSec = Math.ceil(waitMs / 1000);
+      return {
+        ok: false,
+        statusCode: 429,
+        error: `Exponential backoff active. Retry again in ${waitSec}s (attempt ${exec.retryCount + 1}/${exec.maxRetries}).`,
+      };
+    }
+  }
+
   const startIndex = Math.max(0, orderedNodes.findIndex((n) => n.id === exec.failedNodeId));
   exec.retryCount += 1;
   exec.status = 'Running';
   exec.errorMessage = undefined;
+  exec.retryAfterAt = undefined;
   exec.completedAt = undefined;
-  exec.internalEffects = [];
+  // Preserve prior completed steps' internalEffects so audit history stays accurate across retries
+  if (!Array.isArray(exec.internalEffects)) exec.internalEffects = [];
   persistStore();
 
   const res = await runSequentialSteps({

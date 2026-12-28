@@ -38,9 +38,15 @@ import {
   VoiceMode,
   VoiceProviderStatus,
   WorkflowDraft,
+  WorkflowExecutionRecord,
   Workspace,
 } from '../types';
-import { getVoiceOptionId, useVoiceSpeech } from '../hooks/useVoiceSpeech';
+import {
+  getVoiceOptionId,
+  isStopListeningPhrase,
+  resolveSpeechLocale,
+  useVoiceSpeech,
+} from '../hooks/useVoiceSpeech';
 import {
   saveVoiceConversationDoc,
   saveVoiceMeetingDoc,
@@ -61,6 +67,7 @@ const DEFAULT_LANGUAGES: { code: VoiceLanguageCode; label: string; nativeLabel: 
   { code: 'en-US', label: 'English (US)', nativeLabel: 'English' },
   { code: 'en-IN', label: 'English (India)', nativeLabel: 'English (IN)' },
   { code: 'hi-IN', label: 'Hindi', nativeLabel: 'हिन्दी' },
+  { code: 'hinglish', label: 'Hinglish (Hindi + English)', nativeLabel: 'Hinglish' },
   { code: 'es-ES', label: 'Spanish', nativeLabel: 'Español' },
   { code: 'fr-FR', label: 'French', nativeLabel: 'Français' },
   { code: 'de-DE', label: 'German', nativeLabel: 'Deutsch' },
@@ -82,9 +89,12 @@ const CORE_AGENT_ROLES = [
 
 const QUICK_COMMANDS: { label: string; text: string; lang?: VoiceLanguageCode }[] = [
   { label: 'Summarize today', text: "Summarize today's work and open blockers in this workspace." },
-  { label: 'Check task progress', text: 'Check progress across all active tasks and flag any blocked items.' },
-  { label: 'Create a project', text: 'Create a new project called Q1 Product Launch with Planning status.' },
-  { label: 'Assign a task', text: 'Assign a High priority task to Research Agent to analyze top 5 competitors.' },
+  { label: 'Check task progress', text: 'Tell me the task progress across all active tasks.' },
+  { label: 'Create marketing team', text: 'Create a marketing team.' },
+  { label: 'Add research agent', text: 'Add a research agent.' },
+  { label: 'Assign a task', text: 'Assign a task to the marketing team to draft Q1 launch positioning.' },
+  { label: 'Hinglish command', text: 'Marketing team ko ek naya task assign karo.', lang: 'hinglish' },
+  { label: 'Agents status (Hinglish)', text: 'Sab agents ka status batao.', lang: 'hinglish' },
   { label: 'हिन्दी कमांड', text: 'आज के सभी कामों का सारांश दो और बताओ कौन से टास्क बाकी हैं।', lang: 'hi-IN' },
   { label: 'Confirm sensitive action', text: 'Send an email to all customers announcing a price increase.' },
 ];
@@ -102,11 +112,16 @@ export function VoiceCommandPage({
   projects,
   tasks,
   workflows,
+  workflowExecutions = [],
   initialAutoListen,
   onClearAutoListen,
   onCreateProject,
   onCreateTask,
+  onCreateAgent,
   onPauseWorkflow,
+  onResumeWorkflow,
+  onStartWorkflow,
+  onRetryWorkflowExecution,
   onRecordUsage,
   onNavigate,
   onNotify,
@@ -119,6 +134,7 @@ export function VoiceCommandPage({
   projects: Project[];
   tasks: TaskItem[];
   workflows: WorkflowDraft[];
+  workflowExecutions?: WorkflowExecutionRecord[];
   initialAutoListen?: boolean;
   onClearAutoListen?: () => void;
   onCreateProject: (data: {
@@ -140,15 +156,31 @@ export function VoiceCommandPage({
     demoCreditsEstimated: number;
     requiresHumanApproval: boolean;
   }) => void;
+  onCreateAgent?: (data: {
+    name: string;
+    role: string;
+    department: string;
+    description: string;
+    instructions: string;
+    capabilities: string[];
+    dailyTaskLimit: number;
+    monthlyCreditCap: number;
+    requiresApprovalForExternal: boolean;
+  }) => void;
   onPauseWorkflow: (id: string) => Promise<string | null>;
+  onResumeWorkflow?: (id: string) => Promise<string | null>;
+  onStartWorkflow?: (id: string) => Promise<{ error?: string; status?: string }>;
+  onRetryWorkflowExecution?: (execId: string) => Promise<void>;
   onRecordUsage: (rec: UsageRecord) => void;
   onNavigate: (route: PageRoute) => void;
   onNotify: (type: 'success' | 'warning' | 'info', message: string) => void;
 }) {
   const [mode, setMode] = useState<VoiceMode>('voice_command');
-  const [language, setLanguage] = useState<VoiceLanguageCode>('en-US');
+  const [language, setLanguage] = useState<VoiceLanguageCode>('en-IN');
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [textInput, setTextInput] = useState('');
+  const [meetingFollowup, setMeetingFollowup] = useState('');
+  const [extractingTasks, setExtractingTasks] = useState(false);
   const [status, setStatus] = useState<VoiceProviderStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -171,6 +203,9 @@ export function VoiceCommandPage({
 
   const stopMeetingFlagRef = useRef(false);
   const pauseMeetingFlagRef = useRef(false);
+  const pendingFollowupsRef = useRef<string[]>([]);
+  const inFlightSubmitRef = useRef(false);
+  const lastSubmittedRef = useRef<{ norm: string; at: number }>({ norm: '', at: 0 });
   const activeRequestIdRef = useRef<string | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
@@ -213,6 +248,7 @@ export function VoiceCommandPage({
       description: a.description,
       instructions: a.instructions,
       capabilities: a.capabilities,
+      status: a.status,
       isWorkspaceAgent: true,
     }));
     // Ensure all 8 core role types are accessible if missing from workspace roster
@@ -231,6 +267,7 @@ export function VoiceCommandPage({
           description: `Specialized ${roleName} role scoped strictly to authorized workspace context.`,
           instructions: `Act as a focused ${roleName} inside ${workspace.name}. Provide actionable, concise, role-specific guidance.`,
           capabilities: [roleName, 'Workspace Context Analysis', 'Voice Summary'],
+          status: 'Ready',
           isWorkspaceAgent: false,
         });
       }
@@ -320,7 +357,7 @@ export function VoiceCommandPage({
     return () => {
       active = false;
     };
-  }, []);
+  }, [user?.id]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConvId) || null,
@@ -328,8 +365,11 @@ export function VoiceCommandPage({
   );
 
   // Build authorized workspace snapshot sent to server-side AI
-  const workspaceContext = useMemo(
-    () => ({
+  const workspaceContext = useMemo(() => {
+    const failedExecs = workflowExecutions.filter(
+      (e) => e.status === 'Failed' || e.status === 'Blocked'
+    );
+    return {
       workspaceName: workspace.name,
       actorName: user?.name || 'User',
       actorRole: user?.role || 'Member',
@@ -337,6 +377,7 @@ export function VoiceCommandPage({
         id: a.id,
         name: a.name,
         role: a.role,
+        status: a.status,
         description: a.description,
         capabilities: a.capabilities,
       })),
@@ -345,6 +386,15 @@ export function VoiceCommandPage({
         name: m.name,
         role: m.role,
       })),
+      teams: projects
+        .filter((p) => p.name.toLowerCase().includes('team') || p.agentIds.length > 0)
+        .slice(0, 12)
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.status,
+          memberCount: p.agentIds.length + p.memberIds.length,
+        })),
       projects: projects.slice(0, 15).map((p) => ({
         id: p.id,
         name: p.name,
@@ -357,25 +407,62 @@ export function VoiceCommandPage({
         priority: t.priority,
         assigneeName: t.assigneeName,
       })),
-      workflows: workflows.slice(0, 12).map((w) => ({
-        id: w.id,
-        name: w.name,
-        isActive: w.status === 'Active',
+      workflows: workflows.slice(0, 12).map((w) => {
+        const wExecs = workflowExecutions.filter((e) => e.workflowId === w.id);
+        const failedRuns = wExecs.filter((e) => e.status === 'Failed' || e.status === 'Blocked').length;
+        return {
+          id: w.id,
+          name: w.name,
+          isActive: w.status === 'Active',
+          status: w.status,
+          lastStatus: wExecs[0]?.status,
+          failedRuns,
+          runCount: wExecs.length,
+        };
+      }),
+      failedExecutions: failedExecs.slice(0, 8).map((e) => ({
+        id: e.id,
+        workflowId: e.workflowId,
+        workflowName: e.workflowName || 'Workflow',
+        error: e.errorMessage,
+        status: e.status,
+        retryable: true,
       })),
-    }),
-    [workspace.name, user?.name, user?.role, selectableAgents, members, projects, tasks, workflows]
-  );
+    };
+  }, [
+    workspace.name,
+    user?.name,
+    user?.role,
+    selectableAgents,
+    members,
+    projects,
+    tasks,
+    workflows,
+    workflowExecutions,
+  ]);
 
   const speech = useVoiceSpeech({
     language,
     muted: !autoSpeak,
     onFinalTranscript: (transcript) => {
+      if (isStopListeningPhrase(transcript)) {
+        speech.stopListening();
+        speech.stopSpeaking();
+        onNotify('info', 'Microphone stopped.');
+        return;
+      }
       if (mode === 'team_meeting') {
-        setMeetingObjective(transcript);
-        if (autoSendVoice) {
-          void handleStartMeeting(transcript);
+        if (meetingRunning) {
+          pendingFollowupsRef.current.push(transcript);
+          setMeetingFollowup('');
+          onNotify('info', 'Follow-up question queued for the next turn.');
         } else {
-          onNotify('info', 'Transcript captured. Edit if needed, then click Start Meeting.');
+          setMeetingObjective(transcript);
+          if (autoSendVoice) {
+            void handleStartMeeting(transcript);
+          } else {
+            onNotify('info', 'Transcript captured. Edit if needed, then click Start Meeting.');
+          }
         }
       } else {
         if (autoSendVoice) {
@@ -499,12 +586,142 @@ export function VoiceCommandPage({
     return updatedConv;
   };
 
+  const handleExtractMeetingTasks = async (convOverride?: VoiceConversationRecord) => {
+    const targetConv = convOverride || activeConversation;
+    if (!targetConv || targetConv.messages.length === 0) {
+      onNotify('warning', 'Run a team meeting first so tasks can be extracted from its transcript.');
+      return;
+    }
+    if (!status?.configured) {
+      onNotify('warning', 'BLOCKED: GEMINI_API_KEY is not configured on the server.');
+      return;
+    }
+    setExtractingTasks(true);
+    try {
+      const authHdrs = getAuthHeaders ? await getAuthHeaders() : {};
+      const res = await fetch('/api/voice/meeting-action-items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHdrs },
+        body: JSON.stringify({
+          workspaceId: workspace.id,
+          requestId: makeId('mai'),
+          objective: targetConv.title.replace(/^Meeting:\s*/i, '') || meetingObjective || 'Team meeting',
+          language,
+          transcript: targetConv.messages.map((m) => ({
+            speakerType: m.speakerType,
+            speakerName: m.speakerName,
+            agentRole: m.agentRole,
+            text: m.text,
+          })),
+          workspaceContext,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onNotify('warning', data?.error || 'Could not extract meeting action items.');
+        return;
+      }
+      const items = Array.isArray(data.actionItems) ? data.actionItems : [];
+      if (items.length === 0) {
+        onNotify('info', 'No concrete tasks were identified in this meeting transcript.');
+        return;
+      }
+      for (const item of items) {
+        const roleQuery = String(item.assigneeRole || '').toLowerCase();
+        const matchedAgent = agents.find(
+          (a) =>
+            (roleQuery && a.role.toLowerCase().includes(roleQuery)) ||
+            (roleQuery && a.name.toLowerCase().includes(roleQuery))
+        );
+        const fallbackAgent = agents[0];
+        onCreateTask({
+          title: String(item.title).slice(0, 140),
+          description: String(item.description || 'Extracted from AI Team Meeting.').slice(0, 400),
+          assigneeType: 'agent',
+          assigneeId: matchedAgent?.id || fallbackAgent?.id || 'unassigned',
+          assigneeName: matchedAgent?.name || fallbackAgent?.name || 'Unassigned',
+          priority: item.priority || 'Medium',
+          dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+          demoCreditsEstimated: 1,
+          requiresHumanApproval: true,
+        });
+      }
+      const msg: VoiceMessageRecord = {
+        id: makeId('vm'),
+        conversationId: targetConv.id,
+        workspaceId: workspace.id,
+        userId: user?.id || 'local-user',
+        speakerType: 'manager',
+        speakerName: 'AI Team Manager',
+        text: `Created ${items.length} task(s) from this meeting (marked for human approval):\n${items
+          .map((it: { title: string; priority: string }) => `• ${it.title} (${it.priority})`)
+          .join('\n')}`,
+        language,
+        mode: 'team_meeting',
+        provider: 'gemini',
+        model: data.model,
+        latencyMs: data.latencyMs,
+        timestamp: new Date().toISOString(),
+      };
+      await appendMessageAndPersist(targetConv, msg);
+      onNotify('success', `Created ${items.length} real task(s) from meeting transcript.`);
+    } catch (err) {
+      onNotify('warning', err instanceof Error ? err.message : 'Failed to extract meeting tasks.');
+    } finally {
+      setExtractingTasks(false);
+    }
+  };
+
   const executeProposalAction = async (proposal: VoiceActionProposal, msgId: string) => {
     let resultText = '';
     let nextStatus: VoiceActionProposal['status'] = 'executed';
+    const ownerConv = conversations.find((c) => c.messages.some((m) => m.id === msgId));
+    const targetConvId = ownerConv?.id || activeConvId;
 
     try {
       switch (proposal.actionType) {
+        case 'create_team': {
+          const teamName = (proposal.params.teamName || proposal.params.name || proposal.params.title || proposal.label)
+            .trim()
+            .slice(0, 120);
+          onCreateProject({
+            name: teamName,
+            description: proposal.params.description || proposal.summary || 'AI Team created via Voice Command 2.0.',
+            status: 'Active',
+            targetDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+            memberIds: members.slice(0, 1).map((m) => m.id),
+            agentIds: agents.slice(0, 3).map((a) => a.id),
+          });
+          resultText = `AI Team "${teamName}" created in ${workspace.name}.`;
+          onNotify('success', resultText);
+          break;
+        }
+        case 'add_agent': {
+          const agentName = (proposal.params.agentName || proposal.params.name || proposal.params.agentRole || proposal.label)
+            .trim()
+            .slice(0, 80);
+          const agentRole = (proposal.params.agentRole || proposal.params.assigneeRole || agentName).trim().slice(0, 80);
+          if (onCreateAgent) {
+            onCreateAgent({
+              name: agentName,
+              role: agentRole,
+              department: agentRole.includes('Research') ? 'Research' : agentRole.includes('Market') ? 'Marketing' : 'Operations',
+              description: proposal.params.description || proposal.summary || `Specialized ${agentRole} added via Voice Command 2.0.`,
+              instructions: `You are ${agentName} (${agentRole}) inside ${workspace.name}. Produce grounded, concise, actionable work.`,
+              capabilities: [agentRole, 'Analysis', 'Drafting'],
+              dailyTaskLimit: 10,
+              monthlyCreditCap: 50,
+              requiresApprovalForExternal: true,
+            });
+            resultText = `Agent "${agentName}" (${agentRole}) added to ${workspace.name}.`;
+            onNotify('success', resultText);
+          } else {
+            onNavigate('team-builder');
+            resultText = 'Opened AI Team Builder to add this agent.';
+            onNotify('info', resultText);
+          }
+          break;
+        }
         case 'create_project': {
           const name = (proposal.params.name || proposal.params.title || proposal.label).trim().slice(0, 120);
           onCreateProject({
@@ -521,7 +738,7 @@ export function VoiceCommandPage({
         }
         case 'assign_task': {
           const title = (proposal.params.title || proposal.params.name || proposal.label).trim().slice(0, 140);
-          const roleQuery = (proposal.params.assigneeRole || proposal.params.assigneeName || '').toLowerCase();
+          const roleQuery = (proposal.params.assigneeRole || proposal.params.assigneeName || proposal.params.teamName || '').toLowerCase();
           const matchedAgent = agents.find(
             (a) =>
               (roleQuery && a.role.toLowerCase().includes(roleQuery)) ||
@@ -551,6 +768,21 @@ export function VoiceCommandPage({
           onNotify('success', resultText);
           break;
         }
+        case 'ask_agent': {
+          const qAgent = (proposal.params.agentName || proposal.params.agentRole || proposal.params.assigneeRole || '').toLowerCase();
+          const matched = selectableAgents.find(
+            (a) =>
+              (qAgent && a.name.toLowerCase().includes(qAgent)) ||
+              (qAgent && a.role.toLowerCase().includes(qAgent))
+          );
+          const question = proposal.params.question || proposal.params.query || proposal.summary;
+          setMode('ai_manager');
+          if (matched) setSelectedAgentId(matched.id);
+          setTextInput(question);
+          resultText = `Ready to ask ${matched?.name || 'AI Team Manager'}: "${question}"`;
+          onNotify('info', resultText);
+          break;
+        }
         case 'pause_workflow': {
           const q = (proposal.params.workflowName || proposal.params.name || '').toLowerCase();
           const wf = workflows.find((w) => w.status === 'Active' && (!q || w.name.toLowerCase().includes(q)));
@@ -573,6 +805,93 @@ export function VoiceCommandPage({
           }
           break;
         }
+        case 'resume_workflow': {
+          const q = (proposal.params.workflowName || proposal.params.name || '').toLowerCase();
+          const wf = workflows.find((w) => w.status !== 'Active' && (!q || w.name.toLowerCase().includes(q)));
+          if (!wf) {
+            nextStatus = 'blocked';
+            resultText = q
+              ? `No paused workflow matched "${proposal.params.workflowName}".`
+              : 'No paused/draft workflows found to resume.';
+            onNotify('warning', resultText);
+          } else if (!onResumeWorkflow) {
+            nextStatus = 'blocked';
+            resultText = 'Workflow resume handler is not connected.';
+          } else {
+            const err = await onResumeWorkflow(wf.id);
+            if (err) {
+              nextStatus = 'blocked';
+              resultText = `Failed to resume "${wf.name}": ${err}`;
+              onNotify('warning', resultText);
+            } else {
+              resultText = `Workflow "${wf.name}" resumed (Active).`;
+              onNotify('success', resultText);
+            }
+          }
+          break;
+        }
+        case 'start_workflow': {
+          const q = (proposal.params.workflowName || proposal.params.name || '').toLowerCase();
+          const wf = workflows.find((w) => !q || w.name.toLowerCase().includes(q));
+          if (!wf) {
+            nextStatus = 'blocked';
+            resultText = 'No matching workflow found to start.';
+            onNotify('warning', resultText);
+          } else if (!onStartWorkflow) {
+            onNavigate('automation');
+            resultText = `Opened Automation Studio to run "${wf.name}".`;
+          } else {
+            const out = await onStartWorkflow(wf.id);
+            if (out.error) {
+              nextStatus = 'blocked';
+              resultText = `Failed to start "${wf.name}": ${out.error}`;
+              onNotify('warning', resultText);
+            } else {
+              resultText = `Workflow "${wf.name}" executed (status: ${out.status || 'started'}).`;
+              onNotify('success', resultText);
+            }
+          }
+          break;
+        }
+        case 'create_workflow': {
+          onNavigate('automation');
+          resultText = 'Opened Automation Studio to configure and verify the new workflow.';
+          onNotify('info', resultText);
+          break;
+        }
+        case 'check_automation_status': {
+          const activeCount = workflows.filter((w) => w.status === 'Active').length;
+          const failedCount = workflowExecutions.filter((e) => e.status === 'Failed' || e.status === 'Blocked').length;
+          resultText = `Automations: ${workflows.length} total (${activeCount} active), ${workflowExecutions.length} run(s), ${failedCount} failed/blocked.`;
+          onNotify('info', resultText);
+          break;
+        }
+        case 'review_failed_tasks': {
+          const failedTasks = tasks.filter((t) => t.status === 'Failed' || t.status === 'Blocked');
+          const failedRuns = workflowExecutions.filter((e) => e.status === 'Failed' || e.status === 'Blocked');
+          resultText = `Failed/blocked items: ${failedTasks.length} task(s), ${failedRuns.length} workflow run(s).`;
+          onNotify(failedTasks.length + failedRuns.length > 0 ? 'warning' : 'info', resultText);
+          break;
+        }
+        case 'retry_failed_task': {
+          const targetId = proposal.params.executionId;
+          const targetExec = targetId
+            ? workflowExecutions.find((e) => e.id === targetId)
+            : workflowExecutions.find((e) => e.status === 'Failed' || e.status === 'Blocked');
+          if (!targetExec) {
+            nextStatus = 'blocked';
+            resultText = 'No failed workflow execution found to retry.';
+            onNotify('info', resultText);
+          } else if (!onRetryWorkflowExecution) {
+            nextStatus = 'blocked';
+            resultText = 'Workflow retry handler is not connected.';
+          } else {
+            await onRetryWorkflowExecution(targetExec.id);
+            resultText = `Retry triggered for execution "${targetExec.workflowName || targetExec.id}".`;
+            onNotify('info', resultText);
+          }
+          break;
+        }
         case 'find_member': {
           const q = (proposal.params.query || proposal.params.assigneeName || proposal.params.name || '').toLowerCase();
           const matchedMembers = members.filter(
@@ -590,6 +909,24 @@ export function VoiceCommandPage({
           setMode('team_meeting');
           setMeetingObjective(obj);
           resultText = `Switched to Team Meeting mode with objective: "${obj}". Press Start Meeting to begin.`;
+          onNotify('info', resultText);
+          break;
+        }
+        case 'end_meeting': {
+          handleStopMeeting();
+          resultText = 'Team meeting stopped.';
+          break;
+        }
+        case 'summarize_meeting':
+        case 'create_tasks_from_meeting': {
+          await handleExtractMeetingTasks(ownerConv);
+          resultText = 'Requested meeting summary and task extraction from real transcript.';
+          break;
+        }
+        case 'stop_listening': {
+          speech.stopListening();
+          speech.stopSpeaking();
+          resultText = 'Microphone and speech playback stopped.';
           onNotify('info', resultText);
           break;
         }
@@ -626,7 +963,7 @@ export function VoiceCommandPage({
 
     setConversations((prev) =>
       prev.map((c) => {
-        if (c.id !== activeConvId) return c;
+        if (c.id !== targetConvId) return c;
         return {
           ...c,
           messages: c.messages.map((m) => {
@@ -646,7 +983,25 @@ export function VoiceCommandPage({
 
   const handleSubmitTurn = async (rawText: string) => {
     const trimmed = rawText.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || inFlightSubmitRef.current) return;
+
+    if (isStopListeningPhrase(trimmed)) {
+      setTextInput('');
+      speech.stopListening();
+      speech.stopSpeaking();
+      onNotify('info', 'Stopped listening.');
+      return;
+    }
+
+    const norm = trimmed.toLowerCase().replace(/\s+/g, ' ');
+    const nowMs = Date.now();
+    if (lastSubmittedRef.current.norm === norm && nowMs - lastSubmittedRef.current.at < 4000) {
+      onNotify('info', 'Duplicate command ignored (already submitted).');
+      return;
+    }
+    inFlightSubmitRef.current = true;
+    lastSubmittedRef.current = { norm, at: nowMs };
+
     setTextInput('');
     speech.clearError();
 
@@ -693,6 +1048,7 @@ export function VoiceCommandPage({
         timestamp: new Date().toISOString(),
       };
       await appendMessageAndPersist(conv, blockedMsg);
+      inFlightSubmitRef.current = false;
       return;
     }
 
@@ -847,6 +1203,7 @@ export function VoiceCommandPage({
         activeRequestIdRef.current = null;
         activeAbortRef.current = null;
       }
+      inFlightSubmitRef.current = false;
       setBusy(false);
     }
   };
@@ -966,6 +1323,82 @@ export function VoiceCommandPage({
           finalStatus = 'stopped';
           break;
         }
+
+        // If user interjected with a follow-up question, let AI Team Manager answer in context before continuing
+        while (pendingFollowupsRef.current.length > 0 && !stopMeetingFlagRef.current) {
+          const interjection = pendingFollowupsRef.current.shift()!;
+          const userFollowMsg: VoiceMessageRecord = {
+            id: makeId('vm'),
+            conversationId: conv.id,
+            workspaceId: workspace.id,
+            userId: user?.id || 'local-user',
+            speakerType: 'user',
+            speakerName: user?.name || 'You',
+            text: interjection,
+            language,
+            mode: 'team_meeting',
+            timestamp: new Date().toISOString(),
+          };
+          meetingTurns.push(userFollowMsg);
+          conv = await appendMessageAndPersist(conv, userFollowMsg);
+
+          const fReqId = makeId('mf');
+          const fAbort = new AbortController();
+          activeRequestIdRef.current = fReqId;
+          activeAbortRef.current = fAbort;
+          const fHdrs = getAuthHeaders ? await getAuthHeaders() : {};
+          const fRes = await fetch('/api/voice/meeting-turn', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...fHdrs },
+            signal: fAbort.signal,
+            body: JSON.stringify({
+              workspaceId: workspace.id,
+              requestId: fReqId,
+              turnKind: 'user_followup',
+              userFollowupText: interjection,
+              objective,
+              language,
+              turnIndex: Math.min(maxTurns, meetingTurns.length + 1),
+              maxTurns: maxTurns + 4,
+              participants: chosenAgents.map((a) => ({ id: a.id, name: a.name, role: a.role })),
+              transcript: meetingTurns.slice(-14).map((t) => ({
+                speakerType: t.speakerType,
+                speakerName: t.speakerName,
+                agentRole: t.agentRole,
+                text: t.text,
+              })),
+              workspaceContext,
+            }),
+          });
+          const fData = await fRes.json();
+          if (fRes.ok && fData?.replyText) {
+            const fMsg: VoiceMessageRecord = {
+              id: makeId('vm'),
+              conversationId: conv.id,
+              workspaceId: workspace.id,
+              userId: user?.id || 'local-user',
+              speakerType: 'manager',
+              speakerName: fData.speakerName || 'AI Team Manager',
+              text: fData.replyText,
+              language,
+              mode: 'team_meeting',
+              provider: fData.provider,
+              model: fData.model,
+              latencyMs: fData.latencyMs,
+              timestamp: new Date().toISOString(),
+            };
+            meetingTurns.push(fMsg);
+            totalTokens += (fData.estimatedInputTokens || 0) + (fData.estimatedOutputTokens || 0);
+            conv = await appendMessageAndPersist(conv, fMsg);
+            await speakAsync(fMsg.text, language);
+          }
+        }
+
+        if (stopMeetingFlagRef.current) {
+          finalStatus = 'stopped';
+          break;
+        }
+
         const item = queue[idx];
         const turnIndex = idx + 1;
         setMeetingTurnCounter({ current: turnIndex, max: queue.length });
@@ -1181,10 +1614,18 @@ export function VoiceCommandPage({
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Voice Command Center"
-        description={`Speak or type instructions in Hindi, English, and more for ${workspace.name}. Talk directly to the AI Team Manager, individual agents, or run turn-limited voice meetings.`}
+        title="Voice Command Center 2.0"
+        description={`Speak or type in English, Hindi, Hinglish, and more for ${workspace.name}. Control AI teams, run automations, ask agents directly, or host interruptible voice meetings.`}
         actions={
           <>
+            <button
+              type="button"
+              onClick={() => onNavigate('meeting-room')}
+              className={primaryButtonClass()}
+            >
+              <Users className="h-4 w-4" />
+              Avatar Meeting Room
+            </button>
             <button
               type="button"
               onClick={() => setShowHistory((s) => !s)}
@@ -1214,6 +1655,13 @@ export function VoiceCommandPage({
             tone="warning"
             title="AI Backend BLOCKED"
             message="No live GEMINI_API_KEY is configured on the server. Add it in Settings > Secrets to enable real Voice Command, AI Manager, and Team Meeting replies. No fake AI responses will be generated."
+          />
+        )}
+        {!speech.isOnline && (
+          <NoticeStrip
+            tone="warning"
+            title="Offline"
+            message="You appear to be offline. Voice recognition and live AI requests require an active internet connection."
           />
         )}
         {!speech.recognitionSupported && (
@@ -1416,7 +1864,9 @@ export function VoiceCommandPage({
             <div className="mt-3 text-center">
               <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {speech.isListening
-                  ? 'Listening… speak now'
+                  ? 'Listening… say "Stop listening" anytime'
+                  : speech.isPaused
+                  ? 'Listening paused — edit or resume'
                   : busy
                   ? 'AI thinking…'
                   : speech.isSpeaking
@@ -1434,6 +1884,8 @@ export function VoiceCommandPage({
                         ? 'bg-rose-500 animate-pulse'
                         : speech.isSpeaking
                         ? 'bg-violet-500 animate-pulse'
+                        : speech.isPaused
+                        ? 'bg-amber-500'
                         : 'bg-slate-300 dark:bg-slate-700'
                     }`}
                     style={{
@@ -1443,6 +1895,37 @@ export function VoiceCommandPage({
                   />
                 ))}
               </div>
+              {(speech.isListening || speech.isPaused) && (
+                <div className="mt-2.5 flex items-center justify-center gap-2">
+                  {speech.isListening ? (
+                    <button
+                      type="button"
+                      onClick={speech.pauseListening}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-[#2A3856] px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Pause className="h-3 w-3" />
+                      Pause Mic
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => speech.resumeListening()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500 cursor-pointer"
+                    >
+                      <Play className="h-3 w-3" />
+                      Resume Mic
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={speech.stopListening}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-500 cursor-pointer"
+                  >
+                    <Square className="h-3 w-3" />
+                    Stop
+                  </button>
+                </div>
+              )}
             </div>
 
             {speech.interimTranscript && (
@@ -1464,11 +1947,12 @@ export function VoiceCommandPage({
                     onChange={(e) => speech.setSelectedVoiceURI(e.target.value)}
                     className={`${inputClass()} text-xs py-1.5`}
                   >
-                    <option value="">Auto-match ({language})</option>
+                    <option value="">Auto-match ({resolveSpeechLocale(language)})</option>
                     {[...speech.voices]
                       .sort((a, b) => {
-                        const aMatch = a.lang.toLowerCase().startsWith(language.split('-')[0].toLowerCase()) ? 0 : 1;
-                        const bMatch = b.lang.toLowerCase().startsWith(language.split('-')[0].toLowerCase()) ? 0 : 1;
+                        const prefix = resolveSpeechLocale(language).split('-')[0].toLowerCase();
+                        const aMatch = a.lang.toLowerCase().startsWith(prefix) ? 0 : 1;
+                        const bMatch = b.lang.toLowerCase().startsWith(prefix) ? 0 : 1;
                         return aMatch - bMatch || a.name.localeCompare(b.name);
                       })
                       .slice(0, 40)
@@ -1794,58 +2278,110 @@ export function VoiceCommandPage({
           </div>
 
           {/* Input Fallback Bar (Keyboard Accessible) */}
-          <div className="p-4 border-t border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#0B1120] rounded-b-xl">
+          <div className="p-4 border-t border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#0B1120] rounded-b-xl space-y-2.5">
             {mode === 'team_meeting' ? (
-              <div className="flex flex-col sm:flex-row gap-2.5">
-                <input
-                  type="text"
-                  value={meetingObjective}
-                  onChange={(e) => setMeetingObjective(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !meetingRunning) {
-                      e.preventDefault();
-                      void handleStartMeeting();
+              <>
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    value={meetingRunning ? meetingFollowup : meetingObjective}
+                    onChange={(e) =>
+                      meetingRunning
+                        ? setMeetingFollowup(e.target.value)
+                        : setMeetingObjective(e.target.value)
                     }
-                  }}
-                  disabled={meetingRunning}
-                  placeholder={
-                    language === 'hi-IN'
-                      ? 'मीटिंग का उद्देश्य लिखें या बोलें…'
-                      : 'Speak or type meeting objective (e.g., Plan Q1 launch across research, marketing, and engineering)…'
-                  }
-                  className={inputClass()}
-                />
-                {meetingRunning ? (
-                  <div className="flex items-center gap-2 shrink-0">
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (meetingRunning) {
+                          const q = meetingFollowup.trim();
+                          if (q) {
+                            pendingFollowupsRef.current.push(q);
+                            setMeetingFollowup('');
+                            speech.stopSpeaking();
+                            onNotify('info', 'Follow-up queued — AI Manager will answer next.');
+                          }
+                        } else {
+                          void handleStartMeeting();
+                        }
+                      }
+                    }}
+                    placeholder={
+                      meetingRunning
+                        ? 'Interrupt or ask a follow-up question during the meeting…'
+                        : language === 'hi-IN'
+                        ? 'मीटिंग का उद्देश्य लिखें या बोलें…'
+                        : language === 'hinglish'
+                        ? 'Meeting ka objective likho ya bolo…'
+                        : 'Speak or type meeting objective (e.g., Plan Q1 launch across research, marketing, and engineering)…'
+                    }
+                    className={inputClass()}
+                  />
+                  {meetingRunning ? (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const q = meetingFollowup.trim();
+                          if (q) {
+                            pendingFollowupsRef.current.push(q);
+                            setMeetingFollowup('');
+                            speech.stopSpeaking();
+                            onNotify('info', 'Follow-up queued — AI Manager will answer next.');
+                          }
+                        }}
+                        disabled={!meetingFollowup.trim()}
+                        className={secondaryButtonClass()}
+                      >
+                        <Send className="h-4 w-4" />
+                        Ask
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleTogglePauseMeeting}
+                        className={secondaryButtonClass()}
+                      >
+                        {meetingPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                        {meetingPaused ? 'Resume' : 'Pause'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStopMeeting}
+                        className="inline-flex items-center justify-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500 cursor-pointer"
+                      >
+                        <Square className="h-4 w-4" />
+                        Stop
+                      </button>
+                    </div>
+                  ) : (
                     <button
                       type="button"
-                      onClick={handleTogglePauseMeeting}
-                      className={secondaryButtonClass()}
+                      onClick={() => void handleStartMeeting()}
+                      disabled={busy || participantIds.length === 0}
+                      className={primaryButtonClass()}
                     >
-                      {meetingPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-                      {meetingPaused ? 'Resume' : 'Pause'}
+                      <Play className="h-4 w-4" />
+                      Start Meeting
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleStopMeeting}
-                      className="inline-flex items-center justify-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500 cursor-pointer"
-                    >
-                      <Square className="h-4 w-4" />
-                      Stop
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleStartMeeting()}
-                    disabled={busy || participantIds.length === 0}
-                    className={primaryButtonClass()}
-                  >
-                    <Play className="h-4 w-4" />
-                    Start Meeting
-                  </button>
-                )}
-              </div>
+                  )}
+                </div>
+                {!meetingRunning &&
+                  activeConversation &&
+                  activeConversation.mode === 'team_meeting' &&
+                  activeConversation.messages.length >= 2 && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => void handleExtractMeetingTasks(activeConversation)}
+                        disabled={extractingTasks || !status?.configured}
+                        className={secondaryButtonClass()}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                        {extractingTasks ? 'Extracting tasks…' : 'Create Tasks from Meeting'}
+                      </button>
+                    </div>
+                  )}
+              </>
             ) : (
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
@@ -1862,7 +2398,9 @@ export function VoiceCommandPage({
                   placeholder={
                     language === 'hi-IN'
                       ? 'बोलें या यहाँ अपना कमांड टाइप करें…'
-                      : 'Type a command or message (text fallback always available)…'
+                      : language === 'hinglish'
+                      ? 'Bolo ya apna Hinglish command type karo (e.g., Marketing team ko task assign karo)…'
+                      : 'Type or edit transcript before sending (text fallback always available)…'
                   }
                   className={inputClass()}
                 />
@@ -1896,7 +2434,7 @@ export function VoiceCommandPage({
                   Allow Microphone Access?
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  TASKVERSE AI uses your browser’s speech recognition only while listening to convert your spoken Hindi or English instructions into an editable transcript. Audio is not stored by our server, and you can type commands anytime instead.
+                  TASKVERSE AI uses your browser’s speech recognition only while listening to convert your spoken Hindi, English, or Hinglish instructions into an editable transcript. Audio is not stored by our server, and you can type commands anytime instead.
                 </p>
                 <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
                   On Android Chrome: tap the lock/tune icon in the address bar → Permissions → Microphone → Allow.
