@@ -59,12 +59,12 @@ export function SettingsPage({
   const handleConnectKey = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!getAuthHeaders || !user) {
-      setByokError('Sign in first to connect a personal Gemini API key.');
+      setByokError('Sign in first to connect a personal AI Engine API key.');
       return;
     }
     const trimmed = byokInput.trim();
     if (trimmed.length < 20) {
-      setByokError('Enter a valid Gemini API key (at least 20 characters).');
+      setByokError('Enter a valid AI Engine API key (at least 20 characters).');
       return;
     }
     setByokError('');
@@ -86,7 +86,7 @@ export function SettingsPage({
       setByokInput('');
       setByokStatus(data as BYOKStatus);
       setByokSuccess('API key validated server-side and encrypted securely.');
-      onNotify('success', 'Personal Gemini API key connected.');
+      onNotify('success', 'Personal AI Engine API key connected.');
       onRefreshProviderStatus?.();
     } catch {
       setByokError('Server unreachable while validating API key.');
@@ -112,8 +112,8 @@ export function SettingsPage({
         return;
       }
       setByokStatus(data as BYOKStatus);
-      setByokSuccess('Personal Gemini API key removed from server vault.');
-      onNotify('info', 'Personal Gemini API key removed.');
+      setByokSuccess('Personal AI Engine API key removed from server vault.');
+      onNotify('info', 'Personal AI Engine API key removed.');
       onRefreshProviderStatus?.();
     } catch {
       setByokError('Server unreachable while removing API key.');
@@ -126,7 +126,7 @@ export function SettingsPage({
     <div className="space-y-6 max-w-3xl">
       <PageHeader
         title="User Settings"
-        description="Manage appearance, governance defaults, personal Gemini API key (BYOK), and local demo workspace state."
+        description="Manage appearance, governance defaults, personal AI Engine API key (BYOK), and local demo workspace state."
       />
 
       {/* Profile Summary */}
@@ -176,18 +176,18 @@ export function SettingsPage({
                 API Key Settings (Bring Your Own Key)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Connect your own Gemini API key. Keys are validated server-side, encrypted with AES-256-GCM, and never stored in Firestore or browser storage.
+                Connect your own AI Engine API key. Keys are validated server-side, encrypted with AES-256-GCM, and never stored in Firestore or browser storage.
               </p>
             </div>
           </div>
         </div>
 
         <NoticeStrip
-          tone="warning"
+          tone="info"
           title="Quota & Terms Responsibility"
           message={
             byokStatus?.disclaimer ||
-            'If you connect your own Gemini API key, usage is billed against your Google AI / Cloud account. You are responsible for your own provider quotas, billing limits, and terms of service.'
+            'If you connect your own AI Engine API key, usage is billed against your provider account. You are responsible for your own provider quotas, billing limits, and terms of service.'
           }
         />
 
@@ -246,7 +246,7 @@ export function SettingsPage({
                   htmlFor="byok-api-key"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  {byokStatus?.connected ? 'Replace personal Gemini API key' : 'Connect personal Gemini API key'}
+                  {byokStatus?.connected ? 'Replace personal AI Engine API key' : 'Connect personal AI Engine API key'}
                 </label>
                 <div className="flex flex-col sm:flex-row gap-2.5">
                   <input
@@ -256,7 +256,7 @@ export function SettingsPage({
                     spellCheck={false}
                     value={byokInput}
                     onChange={(e) => setByokInput(e.target.value)}
-                    placeholder="Paste your Gemini API key (validated server-side)"
+                    placeholder="Paste your AI Engine API key (validated server-side)"
                     className={`${inputClass()} flex-1 font-mono`}
                   />
                   <button

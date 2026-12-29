@@ -213,7 +213,7 @@ export function CustomAgentBuilderModal({
       setTestOutput({
         text: data.output || data.content || JSON.stringify(data, null, 2),
         isSimulated: Boolean(data.isSimulated),
-        provider: data.provider || (testMode === 'live' ? 'Gemini' : 'Simulated Demo'),
+        provider: data.provider || (testMode === 'live' ? 'AI Engine' : 'Simulated Demo'),
         durationMs: data.durationMs,
       });
     } catch {
@@ -584,7 +584,7 @@ export function CustomAgentBuilderModal({
               >
                 <option value="demo_simulated">Simulated Demo Mode</option>
                 <option value="live" disabled={!providerConfigured}>
-                  Live Gemini AI {providerConfigured ? '' : '(not configured)'}
+                  Live AI Engine {providerConfigured ? '' : '(not configured)'}
                 </option>
               </select>
             </div>

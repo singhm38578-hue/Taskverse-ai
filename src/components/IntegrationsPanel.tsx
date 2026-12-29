@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Link2, Loader2, Plug, Plus, Trash2, Webhook } from 'lucide-react';
 import { TriggerEventType, WorkspaceRole } from '../types';
 import { NoticeStrip, cardClass, formatShortDate, inputClass, primaryButtonClass, secondaryButtonClass } from './ui';
+import { copyTextToClipboard } from '../lib/clipboard';
 
 interface IntegrationStatusItem {
   id: string;
@@ -97,12 +98,13 @@ export function IntegrationsPanel({
   }, [loadData]);
 
   const copyValue = async (key: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const res = await copyTextToClipboard(value);
+    if (res.ok) {
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      onNotify('warning', 'Clipboard copy blocked by browser — select and copy manually.');
+      onNotify('success', 'Copied successfully.');
+      setTimeout(() => setCopiedKey(null), 2000);
+    } else {
+      onNotify('warning', res.error || 'Clipboard copy blocked by browser — select and copy manually.');
     }
   };
 

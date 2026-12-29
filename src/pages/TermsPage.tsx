@@ -24,7 +24,7 @@ export function TermsPage({
     },
     {
       title: '4. Bring Your Own Key (BYOK) Responsibility',
-      body: 'If you supply a personal Gemini API key, you remain solely responsible for compliance with Google AI / Cloud terms of service, API quotas, and any usage charges billed directly by your provider. TASKVERSE AI does not guarantee free or ₹0 usage unless verified directly in your provider billing console.',
+      body: 'If you supply a personal AI Engine API key, you remain solely responsible for compliance with your AI provider terms of service, API quotas, and any usage charges billed directly by your provider. TASKVERSE AI does not guarantee free or ₹0 usage unless verified directly in your provider billing console.',
     },
     {
       title: '5. Availability & Quota Limits',

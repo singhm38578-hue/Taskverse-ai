@@ -14,6 +14,7 @@ import {
   Unplug,
   Webhook,
 } from 'lucide-react';
+import { copyTextToClipboard } from '../lib/clipboard';
 import {
   CatalogConnectionStatus,
   CatalogIntegrationItem,
@@ -332,12 +333,13 @@ export function IntegrationsCenterPage({
   }, [catalog, searchQuery, categoryFilter, statusFilter]);
 
   const copyText = async (key: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const res = await copyTextToClipboard(value);
+    if (res.ok) {
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      onNotify('warning', 'Clipboard copy was blocked — select and copy manually.');
+      onNotify('success', 'Copied successfully.');
+      setTimeout(() => setCopiedKey(null), 2000);
+    } else {
+      onNotify('warning', res.error || 'Clipboard copy was blocked — select and copy manually.');
     }
   };
 
@@ -894,7 +896,7 @@ export function IntegrationsCenterPage({
         <div className="space-y-6">
           {!isAuthenticated && (
             <NoticeStrip
-              tone="warning"
+              tone="info"
               title="Sign in required for Custom API credentials"
               message="Custom HTTPS API connections store encrypted tokens and enforce workspace membership checks. Sign in to create, verify, or execute endpoints."
             />

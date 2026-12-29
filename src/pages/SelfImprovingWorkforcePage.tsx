@@ -83,7 +83,12 @@ export function SelfImprovingWorkforcePage({
   onNavigate: (route: PageRoute) => void;
   onNotify: (tone: 'success' | 'info' | 'warning', message: string) => void;
 }) {
-  const canApprove = actorRole === 'Owner' || actorRole === 'Admin' || actorRole === 'Manager';
+  const canApprove =
+    actorRole === 'Owner' ||
+    actorRole === 'Admin' ||
+    actorRole === 'Manager' ||
+    actorRole === 'Member' ||
+    actorRole === 'Contributor';
   const canContribute = actorRole !== 'Guest' && actorRole !== 'Viewer';
 
   const [tab, setTab] = useState<LearningTab>('overview');
@@ -635,7 +640,7 @@ export function SelfImprovingWorkforcePage({
                       <MetaLine
                         items={[
                           ev.agentName,
-                          ev.mode === 'ai_assisted' ? 'Gemini Audit' : 'Deterministic Check',
+                          ev.mode === 'ai_assisted' ? 'AI Engine Audit' : 'Deterministic Check',
                           ev.isSimulatedOutput ? 'Simulated Output' : 'Live Output',
                           formatTimeAgo(ev.createdAt),
                         ]}
@@ -720,7 +725,7 @@ export function SelfImprovingWorkforcePage({
                   className={inputClass()}
                 >
                   <option value="deterministic">Deterministic Check (Free &amp; Instant)</option>
-                  <option value="ai_assisted">Gemini-Assisted Audit (Live API)</option>
+                  <option value="ai_assisted">AI Engine Audit (Live API)</option>
                 </select>
               </div>
             </div>
@@ -784,7 +789,7 @@ export function SelfImprovingWorkforcePage({
             {evaluations.length === 0 ? (
               <EmptyState
                 title="No evaluations yet"
-                description="Run a deterministic check or optional Gemini audit on any completed task to score quality and flag missing requirements."
+                description="Run a deterministic check or optional AI Engine audit on any completed task to score quality and flag missing requirements."
               />
             ) : (
               <div className="space-y-3 max-h-[680px] overflow-y-auto pr-1">
@@ -798,7 +803,7 @@ export function SelfImprovingWorkforcePage({
                         <MetaLine
                           items={[
                             ev.agentName,
-                            ev.mode === 'ai_assisted' ? 'Gemini Audit' : 'Deterministic',
+                            ev.mode === 'ai_assisted' ? 'AI Engine Audit' : 'Deterministic',
                             formatShortDate(ev.createdAt),
                           ]}
                         />
@@ -1081,7 +1086,7 @@ export function SelfImprovingWorkforcePage({
                 Continuous Improvement Recommendations ({proposals.length})
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Every instruction change or reassignment suggestion requires explicit Owner, Admin, or Manager approval before taking effect.
+                Every instruction change or reassignment suggestion requires explicit workspace member approval before taking effect.
               </p>
             </div>
             <button
@@ -1097,9 +1102,9 @@ export function SelfImprovingWorkforcePage({
 
           {!canApprove && (
             <NoticeStrip
-              tone="warning"
+              tone="info"
               title="View-Only Approval Controls"
-              message={`Your role is ${actorRole}. Only Owner, Admin, or Manager can generate or approve agent configuration changes.`}
+              message={`Your role is ${actorRole}. Guests and Viewers cannot generate or approve agent configuration changes.`}
             />
           )}
 

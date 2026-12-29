@@ -178,6 +178,14 @@ export async function inspectCloudMigrationState(
       error: `Read-only workspace query blocked [code: ${code}]: ${msg.slice(0, 200)}`,
     };
   }
+  // Fallback query by ownerId in case an existing workspace's memberIds array ever drifted
+  try {
+    const ownerQuery = query(collection(db, 'workspaces'), where('ownerId', '==', uid));
+    const ownerSnap = await getDocs(ownerQuery);
+    ownerSnap.docs.forEach((d) => ownedCloudWorkspaceIds.add(d.id));
+  } catch {
+    // Non-fatal on older published rules
+  }
 
   const { workspaceIdMap } = prepareMigrationWrites(
     localState,
@@ -301,10 +309,10 @@ export function shortUidTag(uid: string): string {
 
 export function scopeDocIdForUser(rawId: string, prefix: string, uid: string, shouldScope: boolean): string {
   const safe = sanitizeDocId(rawId, prefix);
-  if (!shouldScope) return safe;
+  if (!shouldScope) return safe.slice(0, 78);
   const tag = shortUidTag(uid);
-  if (safe.includes(`-${tag}-`) || safe.endsWith(`-${tag}`)) return safe;
-  const base = safe.slice(0, Math.max(8, 88 - tag.length));
+  if (safe.includes(`-${tag}-`) || safe.endsWith(`-${tag}`)) return safe.slice(0, 78);
+  const base = safe.slice(0, Math.max(8, 77 - tag.length));
   return `${base}-${tag}`;
 }
 
@@ -386,6 +394,8 @@ export function prepareMigrationWrites(
       safeWsId = safeRawId;
     }
 
+    const maxWsLen = Math.max(8, 127 - sanitizeDocId(ownerUid, 'usr').length);
+    safeWsId = safeWsId.slice(0, maxWsLen);
     wsIdMap.set(rawId, safeWsId);
     wsScopedFlag.set(safeWsId, scoped);
     exportedWsMap[rawId] = safeWsId;
@@ -481,12 +491,21 @@ export function prepareMigrationWrites(
     const rawTid = sanitizeDocId(task.id, 'tsk');
     const id = scopeDocIdForUser(rawTid, 'tsk', ownerUid, Boolean(wsScopedFlag.get(wsId)));
     taskIdMap.set(rawTid, id);
+    const validTaskStatuses = new Set([
+      'Backlog', 'To Do', 'Pending', 'In Progress', 'Running',
+      'In Review', 'Approved', 'Rejected', 'Changes Requested',
+      'Blocked', 'Completed', 'Failed',
+    ]);
+    const validBoardStatuses = new Set([
+      'Backlog', 'To Do', 'In Progress', 'In Review', 'Completed', 'Blocked',
+    ]);
+    const normalizedStatus = validTaskStatuses.has(String(task.status || '')) ? task.status : 'To Do';
     const data: Record<string, unknown> = {
       workspaceId: wsId,
       title: clampStr(task.title, 160),
       description: clampStr(task.description, 1500),
       priority: ['Low', 'Medium', 'High', 'Urgent'].includes(task.priority) ? task.priority : 'Medium',
-      status: task.status || 'To Do',
+      status: normalizedStatus,
       assigneeType: task.assigneeType === 'human' ? 'human' : 'agent',
       assigneeId: clampStr(task.assigneeId, 128),
       assigneeName: clampStr(task.assigneeName || 'Unassigned', 80),
@@ -502,7 +521,9 @@ export function prepareMigrationWrites(
       const pid = projectIdMap.get(sanitizeDocId(task.projectId, 'prj'));
       if (pid) data.projectId = pid;
     }
-    if (task.boardStatus) data.boardStatus = task.boardStatus;
+    if (task.boardStatus && validBoardStatuses.has(String(task.boardStatus))) {
+      data.boardStatus = task.boardStatus;
+    }
     if (task.reviewNote) data.reviewNote = clampStr(task.reviewNote, 1000);
     if (task.revisionInstructions) data.revisionInstructions = clampStr(task.revisionInstructions, 1000);
     if (task.deliverableSummary) data.deliverableSummary = clampStr(task.deliverableSummary, 2000);
@@ -535,16 +556,21 @@ export function prepareMigrationWrites(
   }
 
   // Notifications
+  const validNotificationTypes = new Set([
+    'member_joined', 'task_assigned', 'task_reassigned', 'agent_started',
+    'agent_completed', 'review_requested', 'review_decided', 'project_updated', 'message_received',
+  ]);
   for (const ntf of (localState.notifications || []).slice(0, 100)) {
     const wsId = mapWs(ntf.workspaceId);
     if (!wsId || !ntf.title) continue;
     const id = scopeDocIdForUser(ntf.id, 'ntf', ownerUid, Boolean(wsScopedFlag.get(wsId)));
+    const safeType = validNotificationTypes.has(String(ntf.type || '')) ? ntf.type : 'project_updated';
     writes.push({
       collection: 'notifications',
       id,
       data: {
         workspaceId: wsId,
-        type: ntf.type || 'project_updated',
+        type: safeType,
         title: clampStr(ntf.title, 160),
         detail: clampStr(ntf.detail, 500),
         targetRoute: clampStr(ntf.targetRoute || 'dashboard', 40),
@@ -617,10 +643,17 @@ export function prepareMigrationWrites(
   }
 
   // Activity Logs (append-only)
+  const validAuditCategories = new Set([
+    'Auth', 'Workspace', 'Agent', 'Workflow', 'Team',
+    'Security', 'Approval', 'Execution', 'Project', 'Collaboration',
+  ]);
+  const validAuditOutcomes = new Set(['Allowed', 'Blocked', 'Pending Approval', 'Recorded']);
   for (const log of (localState.auditLogs || []).slice(0, 100)) {
     const wsId = mapWs(log.workspaceId);
     if (!wsId || !log.action) continue;
     const id = scopeDocIdForUser(log.id, 'aud', ownerUid, Boolean(wsScopedFlag.get(wsId)));
+    const safeCategory = validAuditCategories.has(String(log.category || '')) ? log.category : 'Workspace';
+    const safeOutcome = validAuditOutcomes.has(String(log.outcome || '')) ? log.outcome : 'Recorded';
     writes.push({
       collection: 'activity_logs',
       id,
@@ -629,8 +662,8 @@ export function prepareMigrationWrites(
         actor: clampStr(log.actor || ownerName, 80),
         actorRole: normalizeCloudRole(log.actorRole),
         action: clampStr(log.action, 160),
-        category: log.category || 'Workspace',
-        outcome: log.outcome || 'Recorded',
+        category: safeCategory,
+        outcome: safeOutcome,
         detail: clampStr(log.detail, 600),
         createdBy: ownerUid,
       },
@@ -716,6 +749,13 @@ export async function runLocalToFirestoreMigration(
     });
     return failRec;
   }
+  try {
+    const ownerQuery = query(collection(db, 'workspaces'), where('ownerId', '==', user.uid));
+    const ownerSnap = await getDocs(ownerQuery);
+    ownerSnap.docs.forEach((d) => ownedCloudWorkspaceIds.add(d.id));
+  } catch {
+    // Non-fatal on older published rules
+  }
 
   const { writes, workspaceIds, workspaceIdMap, validationWarnings } = prepareMigrationWrites(
     localState,
@@ -757,12 +797,65 @@ export async function runLocalToFirestoreMigration(
     }
   }
 
+  // Build existing doc ID sets via one query per (workspace, collection) instead of N getDoc probes
+  // Avoids permission-denied errors on missing docs under strict rules and drastically cuts read units
+  const existingDocKeys = new Set<string>();
+  const childCollections = new Set<string>(otherWrites.map((w) => w.collection));
+  for (const wsId of existingWsIds) {
+    for (const colName of childCollections) {
+      if (colName === 'workspace_members') continue; // checked directly below for exact ownership status
+      try {
+        const snap = await getDocs(query(collection(db, colName), where('workspaceId', '==', wsId)));
+        snap.docs.forEach((d) => existingDocKeys.add(`${colName}/${d.id}`));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const code = extractFirestoreErrorCode(err);
+        if (code === 'permission-denied') {
+          const failMsg = `Firestore rule denied listing "${colName}" for workspace "${wsId}" [code: ${code}]: ${msg.slice(0, 180)}. Confirm published firestore.rules match local schema. Local backup preserved.`;
+          errors.push(failMsg);
+          const failRec: MigrationRecord = {
+            status: 'partial_failed',
+            uid: user.uid,
+            completedAt: new Date().toISOString(),
+            migrated,
+            skipped,
+            workspaceIds,
+            workspaceIdMap,
+            completedBatchKeys: [...completedBatches],
+            errors,
+            warnings,
+          };
+          saveMigrationRecord(user.uid, failRec);
+          onProgress({
+            phase: 'failed',
+            message: failMsg,
+            total: uniqueWrites.length,
+            processed: wsWrites.length,
+            migrated,
+            skipped,
+            errors,
+          });
+          return failRec;
+        }
+        errors.push(`Skipped duplicate list error (${colName} in ${wsId}): ${msg.slice(0, 120)}`);
+      }
+    }
+  }
+
   for (let i = 0; i < otherWrites.length; i += 1) {
     const item = otherWrites[i];
     const wsId = String(item.data.workspaceId || '');
-    // Skip child duplicate getDoc if workspace is brand-new (cannot have cloud duplicates yet)
+    // Skip duplicate lookup if workspace is brand-new (cannot have cloud duplicates yet)
     if (!existingWsIds.has(wsId)) {
       toCreate.push(item);
+      continue;
+    }
+    if (item.collection !== 'workspace_members') {
+      if (existingDocKeys.has(`${item.collection}/${item.id}`)) {
+        skipped += 1;
+      } else {
+        toCreate.push(item);
+      }
       continue;
     }
     const opLabel = `get ${item.collection}/${item.id}`;
@@ -778,19 +871,17 @@ export async function runLocalToFirestoreMigration(
       const code = extractFirestoreErrorCode(err);
       if (code === 'permission-denied') {
         let diagSuffix = '';
-        if (item.collection === 'workspace_members' && existingWsIds.has(wsId)) {
-          try {
-            const wsSnap = await getDoc(doc(db, 'workspaces', wsId));
-            if (wsSnap.exists()) {
-              const wsOwnerId = String(wsSnap.data()?.ownerId || '');
-              diagSuffix =
-                wsOwnerId === user.uid
-                  ? ` Workspace "${wsId}" exists and is owned by your UID (${user.uid}), so "${item.id}" appears missing or inactive in Firestore (never overwritten automatically). Inspect workspace_members/${item.id} in Firebase Console.`
-                  : ` Workspace "${wsId}" exists under ownerId "${wsOwnerId}" rather than your UID (${user.uid}).`;
-            }
-          } catch {
-            // keep base message if workspace read also fails
+        try {
+          const wsSnap = await getDoc(doc(db, 'workspaces', wsId));
+          if (wsSnap.exists()) {
+            const wsOwnerId = String(wsSnap.data()?.ownerId || '');
+            diagSuffix =
+              wsOwnerId === user.uid
+                ? ` Workspace "${wsId}" exists and is owned by your UID (${user.uid}), so "${item.id}" appears missing or inactive in Firestore. Publish the updated firestore.rules so missing owner memberships can be repaired cleanly.`
+                : ` Workspace "${wsId}" exists under ownerId "${wsOwnerId}" rather than your UID (${user.uid}).`;
           }
+        } catch {
+          // keep base message if workspace read also fails
         }
         const failMsg = `Firestore rule denied "${opLabel}" [code: ${code}]. Verify membership in workspace "${wsId}" and confirm published firestore.rules match local schema.${diagSuffix} Local backup preserved.`;
         errors.push(failMsg);

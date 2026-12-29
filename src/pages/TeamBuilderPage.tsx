@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -13,6 +12,7 @@ import {
   Plus,
   Rocket,
   Sparkles,
+  Trash2,
   Users,
 } from 'lucide-react';
 import {
@@ -25,6 +25,7 @@ import {
   TaskPriority,
   TeamProposal,
   Workspace,
+  WorkspaceRole,
 } from '../types';
 import {
   AI_TEAM_CATEGORIES,
@@ -33,8 +34,12 @@ import {
   AITeamRecord,
   AITeamRoleBlueprint,
   AITeamTemplate,
+  canManageAITeam,
+  getAgentAvatarTone,
+  getAgentInitials,
 } from '../data/aiTeamTemplates';
 import { AITeamDashboard } from '../components/AITeamDashboard';
+import { CopyPromptButton } from '../components/CopyPromptButton';
 import {
   NoticeStrip,
   PageHeader,
@@ -88,6 +93,7 @@ function rolesFromTemplate(tpl: AITeamTemplate): DraftTeamRole[] {
 
 export function TeamBuilderPage({
   workspace,
+  actorRole = 'Owner',
   existingAgents,
   aiTeams,
   tasks,
@@ -98,14 +104,21 @@ export function TeamBuilderPage({
   initialTab,
   onClearInitialTemplate,
   onCreateTeam,
+  onUpdateTeam,
+  onArchiveTeam,
+  onAddTeamMember,
+  onUpdateTeamMember,
+  onRemoveTeamMember,
   onCreateTeamTask,
   onRunTask,
+  onRunTeamSprint,
   onMarkTaskCompleted,
   onSelectTask,
   onSelectAgent,
   onNavigate,
 }: {
   workspace: Workspace;
+  actorRole?: WorkspaceRole;
   existingAgents: AIAgent[];
   aiTeams: AITeamRecord[];
   tasks: TaskItem[];
@@ -116,6 +129,40 @@ export function TeamBuilderPage({
   initialTab?: 'builder' | 'templates' | 'teams';
   onClearInitialTemplate?: () => void;
   onCreateTeam: (payload: CreateAITeamPayload) => Promise<string | null>;
+  onUpdateTeam?: (
+    teamId: string,
+    patch: { name: string; goal: string; category: AITeamCategory; leaderAgentId: string }
+  ) => Promise<boolean>;
+  onArchiveTeam?: (teamId: string) => Promise<boolean>;
+  onAddTeamMember?: (
+    teamId: string,
+    input:
+      | { kind: 'existing'; agentId: string; assignedRole?: string; setAsLeader?: boolean }
+      | {
+          kind: 'new';
+          name: string;
+          assignedRole: string;
+          description: string;
+          instructions: string;
+          capabilities: string[];
+          communicationStyle?: string;
+          setAsLeader?: boolean;
+        }
+  ) => Promise<boolean>;
+  onUpdateTeamMember?: (
+    teamId: string,
+    agentId: string,
+    patch: {
+      name: string;
+      assignedRole: string;
+      description: string;
+      instructions: string;
+      capabilities: string[];
+      communicationStyle?: string;
+      setAsLeader?: boolean;
+    }
+  ) => Promise<boolean>;
+  onRemoveTeamMember?: (teamId: string, agentId: string) => Promise<boolean>;
   onCreateTeamTask: (input: {
     projectId: string;
     title: string;
@@ -126,13 +173,20 @@ export function TeamBuilderPage({
     priority: TaskPriority;
     dueDate: string;
     requiresHumanApproval: boolean;
+    dependencies?: string[];
   }) => Promise<TaskItem | null> | TaskItem | null | void;
   onRunTask: (taskId: string, mode: ExecutionMode) => Promise<boolean>;
+  onRunTeamSprint?: (
+    teamId: string,
+    mode: ExecutionMode,
+    onProgress?: (state: { current: number; total: number; title: string }) => void
+  ) => Promise<{ succeeded: number; failed: number; haltedTitle?: string }>;
   onMarkTaskCompleted?: (taskId: string) => void;
   onSelectTask: (id: string) => void;
   onSelectAgent: (id: string) => void;
   onNavigate: (route: PageRoute) => void;
 }) {
+  const canManage = canManageAITeam(actorRole);
   const [tab, setTab] = useState<'builder' | 'templates' | 'teams'>(
     initialTemplateId ? 'builder' : initialTab || (aiTeams.length > 0 ? 'teams' : 'builder')
   );
@@ -259,7 +313,11 @@ export function TeamBuilderPage({
   };
 
   const handleAddCustomRole = () => {
-    if (customRoleName.trim().length < 2) return;
+    if (customRoleName.trim().length < 2) {
+      setBuilderError('Enter a name (at least 2 characters) for the custom AI role.');
+      return;
+    }
+    setBuilderError('');
     const id = `custom-${Date.now()}`;
     const newRole: DraftTeamRole = {
       draftId: id,
@@ -277,8 +335,14 @@ export function TeamBuilderPage({
     };
     setDraftRoles((prev) => [...prev, newRole]);
     if (!effectiveLeaderId) setLeaderDraftId(id);
+    setExpandedInstructionIds((prev) => ({ ...prev, [id]: true }));
     setCustomRoleName('');
     setCustomRoleTitle('');
+  };
+
+  const handleRemoveDraftRole = (draftId: string) => {
+    setDraftRoles((prev) => prev.filter((r) => r.draftId !== draftId));
+    if (leaderDraftId === draftId) setLeaderDraftId('');
   };
 
   const handleNextStep = () => {
@@ -414,7 +478,20 @@ export function TeamBuilderPage({
                 key={s.n}
                 type="button"
                 onClick={() => {
-                  if (s.n < step || (s.n === 2 && teamName.trim().length >= 2)) setStep(s.n);
+                  setBuilderError('');
+                  if (s.n < step) {
+                    setStep(s.n);
+                    return;
+                  }
+                  if (s.n >= 2 && (teamName.trim().length < 2 || teamGoal.trim().length < 6)) {
+                    setBuilderError('Enter a team name (2+ chars) and team goal (6+ chars) before continuing.');
+                    return;
+                  }
+                  if (s.n >= 3 && selectedRoles.length === 0) {
+                    setBuilderError('Select at least one AI member role before continuing.');
+                    return;
+                  }
+                  setStep(s.n);
                 }}
                 className={`rounded-xl border px-3 py-2.5 text-xs font-semibold text-left transition-colors cursor-pointer ${
                   step === s.n
@@ -552,27 +629,47 @@ export function TeamBuilderPage({
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Bot className="h-4 w-4 text-violet-600 dark:text-violet-400 shrink-0" />
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`h-8 w-8 rounded-full flex items-center justify-center text-[11px] font-semibold shrink-0 ${getAgentAvatarTone(
+                            role.name
+                          )}`}
+                          aria-hidden="true"
+                        >
+                          {getAgentInitials(role.name)}
+                        </div>
                         <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {role.name}
                         </span>
                       </div>
-                      <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer shrink-0">
-                        <input
-                          type="checkbox"
-                          checked={role.selected}
-                          onChange={() =>
-                            setDraftRoles((prev) =>
-                              prev.map((r) =>
-                                r.draftId === role.draftId ? { ...r, selected: !r.selected } : r
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={role.selected}
+                            onChange={() =>
+                              setDraftRoles((prev) =>
+                                prev.map((r) =>
+                                  r.draftId === role.draftId ? { ...r, selected: !r.selected } : r
+                                )
                               )
-                            )
-                          }
-                          className="h-4 w-4 accent-violet-600"
-                        />
-                        Include
-                      </label>
+                            }
+                            className="h-4 w-4 accent-violet-600"
+                          />
+                          Include
+                        </label>
+                        {draftRoles.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDraftRole(role.draftId)}
+                            className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                            title={`Remove ${role.name}`}
+                            aria-label={`Remove ${role.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -594,13 +691,18 @@ export function TeamBuilderPage({
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       {role.description}
                     </p>
+                    {role.capabilities.length > 0 && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        Skills: {role.capabilities.join(' · ')}
+                      </div>
+                    )}
                     <div className="pt-2 border-t border-slate-200/80 dark:border-[#1E2942]">
                       <button
                         type="button"
                         onClick={() => toggleRoleInstructions(role.draftId)}
                         className="w-full flex items-center justify-between gap-2 text-xs font-medium text-violet-700 dark:text-violet-400 hover:underline min-h-[36px] cursor-pointer"
                       >
-                        <span>Task Instructions</span>
+                        <span>Responsibilities, Skills & Instructions</span>
                         {expandedInstructionIds[role.draftId] ? (
                           <ChevronUp className="h-3.5 w-3.5 shrink-0" />
                         ) : (
@@ -608,25 +710,78 @@ export function TeamBuilderPage({
                         )}
                       </button>
                       {expandedInstructionIds[role.draftId] && (
-                        <div className="mt-2 space-y-1">
-                          <textarea
-                            rows={3}
-                            aria-label={`Task instructions for ${role.name}`}
-                            value={role.instructions}
-                            onChange={(e) =>
-                              setDraftRoles((prev) =>
-                                prev.map((r) =>
-                                  r.draftId === role.draftId
-                                    ? { ...r, instructions: e.target.value }
-                                    : r
+                        <div className="mt-2 space-y-2.5">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                              Responsibilities / Purpose
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={role.description}
+                              onChange={(e) =>
+                                setDraftRoles((prev) =>
+                                  prev.map((r) =>
+                                    r.draftId === role.draftId
+                                      ? { ...r, description: e.target.value }
+                                      : r
+                                  )
                                 )
-                              )
-                            }
-                            placeholder="Define deliverables, tone, constraints, and formatting rules for this role..."
-                            className={inputClass()}
-                          />
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            {role.instructions.trim().length} chars · Used when executing assigned tasks
+                              }
+                              className={inputClass()}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                              Skills (comma-separated)
+                            </label>
+                            <input
+                              type="text"
+                              value={role.capabilities.join(', ')}
+                              onChange={(e) =>
+                                setDraftRoles((prev) =>
+                                  prev.map((r) =>
+                                    r.draftId === role.draftId
+                                      ? {
+                                          ...r,
+                                          capabilities: e.target.value
+                                            .split(',')
+                                            .map((x) => x.trim())
+                                            .filter(Boolean),
+                                        }
+                                      : r
+                                  )
+                                )
+                              }
+                              placeholder="e.g. Copywriting, SEO, Campaign Strategy"
+                              className={inputClass()}
+                            />
+                          </div>
+                          <div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                Instructions & Personality
+                              </label>
+                              <CopyPromptButton text={role.instructions} label="Copy Prompt" size="xs" />
+                            </div>
+                            <textarea
+                              rows={3}
+                              aria-label={`Task instructions for ${role.name}`}
+                              value={role.instructions}
+                              onChange={(e) =>
+                                setDraftRoles((prev) =>
+                                  prev.map((r) =>
+                                    r.draftId === role.draftId
+                                      ? { ...r, instructions: e.target.value }
+                                      : r
+                                  )
+                                )
+                              }
+                              placeholder="Define deliverables, tone, constraints, and formatting rules for this role..."
+                              className={inputClass()}
+                            />
+                            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {role.instructions.trim().length} chars · Used when executing assigned tasks
+                            </div>
                           </div>
                         </div>
                       )}
@@ -730,12 +885,22 @@ export function TeamBuilderPage({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {r.name}
-                        </span>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`h-8 w-8 rounded-full flex items-center justify-center text-[11px] font-semibold shrink-0 ${getAgentAvatarTone(
+                              r.name
+                            )}`}
+                            aria-hidden="true"
+                          >
+                            {getAgentInitials(r.name)}
+                          </div>
+                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {r.name}
+                          </span>
+                        </div>
                         {isLead && <Crown className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />}
                       </div>
-                      <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
                         {r.assignedRole}
                       </div>
                       <div className="mt-2 text-[11px] font-medium text-amber-700 dark:text-amber-400">
@@ -908,7 +1073,7 @@ export function TeamBuilderPage({
                     Ready for your first team task
                   </div>
                   <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                    1. Pick a team below · 2. Assign a concrete goal to an agent or whole team · 3. Run in Live Gemini or Simulated Demo mode and review the result.
+                    1. Pick a team below · 2. Assign a concrete goal to an agent or whole team · 3. Run in Live AI Engine or Simulated Demo mode and review the result.
                   </p>
                 </div>
               </div>
@@ -928,14 +1093,22 @@ export function TeamBuilderPage({
             outputs={outputs}
             providerStatus={providerStatus}
             defaultMode={defaultMode}
+            actorRole={actorRole}
+            canManage={canManage}
             selectedTeamId={selectedTeamId}
             onSelectTeam={(id) => setSelectedTeamId(id)}
             onStartNewTeam={() => {
               setTab('builder');
               setStep(1);
             }}
+            onUpdateTeam={onUpdateTeam}
+            onArchiveTeam={onArchiveTeam}
+            onAddTeamMember={onAddTeamMember}
+            onUpdateTeamMember={onUpdateTeamMember}
+            onRemoveTeamMember={onRemoveTeamMember}
             onCreateTeamTask={onCreateTeamTask}
             onRunTask={onRunTask}
+            onRunTeamSprint={onRunTeamSprint}
             onMarkTaskCompleted={onMarkTaskCompleted}
             onSelectTask={onSelectTask}
             onSelectAgent={onSelectAgent}

@@ -18,6 +18,8 @@ export function CloudSyncBanner({
   onCheckCloudState,
   onRetrySync,
   onDismiss,
+  onDismissCloudError,
+  showMigrationPrompts = false,
 }: {
   cloudStatus: 'idle' | 'loading' | 'connected' | 'error';
   cloudError: string | null;
@@ -30,6 +32,8 @@ export function CloudSyncBanner({
   onCheckCloudState?: () => void;
   onRetrySync: () => void;
   onDismiss: () => void;
+  onDismissCloudError?: () => void;
+  showMigrationPrompts?: boolean;
 }) {
   const isMigrating =
     migrationProgress?.phase === 'validating' ||
@@ -177,18 +181,22 @@ export function CloudSyncBanner({
             <RefreshCw className="h-3 w-3" />
             Retry Sync
           </button>
+          {onDismissCloudError && (
+            <button
+              type="button"
+              onClick={onDismissCloudError}
+              className="px-2 min-h-[32px] text-[11px] underline underline-offset-2 opacity-80 hover:opacity-100 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          )}
         </div>
       </div>
     );
   }
 
-  if (cloudStatus === 'loading') {
-    return (
-      <div className="mb-5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 dark:border-[#1E2942] dark:bg-[#0F1629] dark:text-slate-300 flex items-center gap-2">
-        <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-600 dark:text-violet-400" />
-        <span>Syncing authorized workspace data from Cloud Firestore…</span>
-      </div>
-    );
+  if (!showMigrationPrompts) {
+    return null;
   }
 
   if (migrationRecord?.status === 'partial_failed') {

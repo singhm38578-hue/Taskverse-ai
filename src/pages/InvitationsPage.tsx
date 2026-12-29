@@ -73,9 +73,9 @@ export function InvitationsPage({
       />
 
       <NoticeStrip
-        tone="warning"
-        title="Email Delivery Not Connected"
-        message="No outbound email service (SMTP / SendGrid / Resend) is configured. Invitations are validated by the server via /api/collab/invitations and stored as Pending In-App only — no email is sent."
+        tone="info"
+        title="In-App Invitations"
+        message="Outbound email delivery is not configured. Invitations are validated by the server via /api/collab/invitations and stored as Pending In-App."
       />
 
       <form onSubmit={handleSubmit} className={`${cardClass()} p-6 space-y-4`}>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MeetingAudioEngine, VoiceLanguageCode } from '../types';
 import { resolveSpeechLocale } from './useVoiceSpeech';
 
@@ -67,6 +67,28 @@ export function useMeetingAudio() {
   const micStreamRef = useRef<MediaStream | null>(null);
   const micCtxRef = useRef<AudioContext | null>(null);
   const rafMicRef = useRef<number | null>(null);
+  const lastOutputEmitAtRef = useRef(0);
+  const lastOutputLevelRef = useRef(0);
+  const lastMicEmitAtRef = useRef(0);
+  const lastMicLevelRef = useRef(0);
+
+  const emitOutputLevel = useCallback((next: number) => {
+    const now = performance.now();
+    if (now - lastOutputEmitAtRef.current < 55) return;
+    if (Math.abs(next - lastOutputLevelRef.current) < 0.035) return;
+    lastOutputEmitAtRef.current = now;
+    lastOutputLevelRef.current = next;
+    setOutputLevel(next);
+  }, []);
+
+  const emitMicLevel = useCallback((next: number) => {
+    const now = performance.now();
+    if (now - lastMicEmitAtRef.current < 55) return;
+    if (Math.abs(next - lastMicLevelRef.current) < 0.035) return;
+    lastMicEmitAtRef.current = now;
+    lastMicLevelRef.current = next;
+    setMicLevel(next);
+  }, []);
 
   const refreshDevices = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
@@ -107,6 +129,8 @@ export function useMeetingAudio() {
       cancelAnimationFrame(rafOutputRef.current);
       rafOutputRef.current = null;
     }
+    lastOutputEmitAtRef.current = 0;
+    lastOutputLevelRef.current = 0;
     setOutputLevel(0);
   }, []);
 
@@ -287,7 +311,7 @@ export function useMeetingAudio() {
           if (cancelledGenRef.current !== gen) return;
           phase += 0.3;
           const wave = Math.max(0.1, Math.min(0.85, 0.42 + Math.sin(phase) * 0.28 + Math.sin(phase * 2.1) * 0.14));
-          setOutputLevel(wave);
+          emitOutputLevel(wave);
           rafOutputRef.current = requestAnimationFrame(tick);
         };
         rafOutputRef.current = requestAnimationFrame(tick);
@@ -368,7 +392,7 @@ export function useMeetingAudio() {
         return false;
       }
     },
-    [selectedOutputId, sinkIdSupported, stopOutputMeter]
+    [emitOutputLevel, selectedOutputId, sinkIdSupported, stopOutputMeter]
   );
 
   const playGeminiWav = useCallback(
@@ -426,7 +450,7 @@ export function useMeetingAudio() {
                 sum += v * v;
               }
               const rms = Math.min(1, Math.sqrt(sum / data.length) * 3.8);
-              setOutputLevel(rms);
+              emitOutputLevel(rms);
               rafOutputRef.current = requestAnimationFrame(tick);
             };
 
@@ -469,7 +493,7 @@ export function useMeetingAudio() {
       // Fallback: HTMLAudioElement works reliably even when Web Audio decode/context fails
       return playViaHtmlAudio(req, buffer, mime, gen);
     },
-    [ensureAudioContext, playViaHtmlAudio, selectedOutputId, sinkIdSupported, stopOutputMeter]
+    [emitOutputLevel, ensureAudioContext, playViaHtmlAudio, selectedOutputId, sinkIdSupported, stopOutputMeter]
   );
 
   const playBrowserSpeech = useCallback(
@@ -492,7 +516,7 @@ export function useMeetingAudio() {
           if (cancelledGenRef.current !== gen) return;
           phase += 0.28;
           const wave = Math.max(0.08, Math.min(0.85, 0.42 + Math.sin(phase) * 0.28 + Math.sin(phase * 2.3) * 0.16));
-          setOutputLevel(wave);
+          emitOutputLevel(wave);
           rafOutputRef.current = requestAnimationFrame(tick);
         };
         rafOutputRef.current = requestAnimationFrame(tick);
@@ -543,6 +567,7 @@ export function useMeetingAudio() {
           utter.onstart = () => {
             if (cancelledGenRef.current !== gen) return finish();
             didPlay = true;
+            setPlaybackError(null);
             setActiveSpeakerId(req.speakerId);
             setActiveEngineUsed('browser_tts');
             req.onStart?.('browser_tts');
@@ -564,7 +589,7 @@ export function useMeetingAudio() {
       stopOutputMeter();
       return didPlay;
     },
-    [stopOutputMeter]
+    [emitOutputLevel, stopOutputMeter]
   );
 
   const playNext = useCallback(async () => {
@@ -675,7 +700,7 @@ export function useMeetingAudio() {
           const v = (data[i] - 128) / 128;
           sum += v * v;
         }
-        setMicLevel(Math.min(1, Math.sqrt(sum / data.length) * 4.2));
+        emitMicLevel(Math.min(1, Math.sqrt(sum / data.length) * 4.2));
         rafMicRef.current = requestAnimationFrame(tick);
       };
       rafMicRef.current = requestAnimationFrame(tick);
@@ -695,7 +720,7 @@ export function useMeetingAudio() {
       }
       return false;
     }
-  }, [refreshDevices, selectedInputId]);
+  }, [emitMicLevel, refreshDevices, selectedInputId]);
 
   const stopMicMeter = useCallback(() => {
     if (rafMicRef.current !== null) {
@@ -710,6 +735,8 @@ export function useMeetingAudio() {
       micCtxRef.current.close().catch(() => undefined);
       micCtxRef.current = null;
     }
+    lastMicEmitAtRef.current = 0;
+    lastMicLevelRef.current = 0;
     setMicLevel(0);
   }, []);
 
@@ -820,41 +847,83 @@ export function useMeetingAudio() {
     };
   }, [screenStream]);
 
-  return {
-    devices,
-    inputDevices: devices.filter((d) => d.kind === 'audioinput'),
-    outputDevices: devices.filter((d) => d.kind === 'audiooutput'),
-    selectedInputId,
-    setSelectedInputId,
-    selectedOutputId,
-    setSelectedOutputId,
-    sinkIdSupported,
-    refreshDevices,
-    cameraStream,
-    cameraOn,
-    cameraError,
-    toggleCamera,
-    stopCamera,
-    screenStream,
-    screenSharing,
-    screenError,
-    screenSupported,
-    toggleScreenShare,
-    stopScreenShare,
-    micLevel,
-    micError,
-    clearMicError: () => setMicError(null),
-    startMicMeter,
-    stopMicMeter,
-    outputLevel,
-    activeSpeakerId,
-    activeEngineUsed,
-    queueLength,
-    playbackError,
-    clearPlaybackError: () => setPlaybackError(null),
-    unlockAudio,
-    playTestChime,
-    enqueueSpeech,
-    interrupt,
-  };
+  const clearMicError = useCallback(() => setMicError(null), []);
+  const clearPlaybackError = useCallback(() => setPlaybackError(null), []);
+  const inputDevices = useMemo(() => devices.filter((d) => d.kind === 'audioinput'), [devices]);
+  const outputDevices = useMemo(() => devices.filter((d) => d.kind === 'audiooutput'), [devices]);
+
+  return useMemo(
+    () => ({
+      devices,
+      inputDevices,
+      outputDevices,
+      selectedInputId,
+      setSelectedInputId,
+      selectedOutputId,
+      setSelectedOutputId,
+      sinkIdSupported,
+      refreshDevices,
+      cameraStream,
+      cameraOn,
+      cameraError,
+      toggleCamera,
+      stopCamera,
+      screenStream,
+      screenSharing,
+      screenError,
+      screenSupported,
+      toggleScreenShare,
+      stopScreenShare,
+      micLevel,
+      micError,
+      clearMicError,
+      startMicMeter,
+      stopMicMeter,
+      outputLevel,
+      activeSpeakerId,
+      activeEngineUsed,
+      queueLength,
+      playbackError,
+      clearPlaybackError,
+      unlockAudio,
+      playTestChime,
+      enqueueSpeech,
+      interrupt,
+    }),
+    [
+      activeEngineUsed,
+      activeSpeakerId,
+      cameraError,
+      cameraOn,
+      cameraStream,
+      clearMicError,
+      clearPlaybackError,
+      devices,
+      enqueueSpeech,
+      inputDevices,
+      interrupt,
+      micError,
+      micLevel,
+      outputDevices,
+      outputLevel,
+      playTestChime,
+      playbackError,
+      queueLength,
+      refreshDevices,
+      screenError,
+      screenSharing,
+      screenStream,
+      screenSupported,
+      selectedInputId,
+      selectedOutputId,
+      sinkIdSupported,
+      startMicMeter,
+      stopCamera,
+      stopMicMeter,
+      stopScreenShare,
+      toggleCamera,
+      toggleScreenShare,
+      unlockAudio,
+    ]
+  );
 }

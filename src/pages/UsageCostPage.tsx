@@ -161,7 +161,7 @@ export function UsageCostPage({
     <div className="space-y-6">
       <PageHeader
         title="Usage & Cost Dashboard"
-        description="Monitor central Gemini queue health, per-agent request counts, 429 rate limits, retries, and verified usage estimates."
+        description="Monitor central AI Engine queue health, per-agent request counts, 429 rate limits, retries, and verified usage estimates."
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -185,11 +185,11 @@ export function UsageCostPage({
       />
 
       <NoticeStrip
-        tone="warning"
+        tone="info"
         title="Billing & Cost Accuracy Notice"
         message={
           metrics?.costDisclaimer ||
-          'Provider billing API data is not connected, so exact monetary cost (USD/INR) cannot be confirmed here. Do not assume ₹0 cost without checking your Google AI / Cloud billing console.'
+          'Provider billing API data is not connected, so exact monetary cost (USD/INR) cannot be confirmed here. Do not assume ₹0 cost without checking your provider billing console.'
         }
       />
 
@@ -241,7 +241,7 @@ export function UsageCostPage({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatTile
           label="Provider & Model"
-          value={providerName === 'gemini' ? 'Gemini' : 'Unconfigured'}
+          value={providerName === 'gemini' ? 'AI Engine' : 'Unconfigured'}
           subtext={modelName}
         />
         <StatTile

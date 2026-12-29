@@ -14,6 +14,22 @@ import {
   validateGeminiApiKey,
 } from './server/aiEngine.ts';
 import {
+  deleteWorkspaceDiscussion,
+  getWorkspaceDiscussionById,
+  listWorkspaceDiscussions,
+  normalizeDiscussionMode,
+  normalizeDiscussionStatus,
+  upsertWorkspaceDiscussion,
+  type DiscussionMessageRecord,
+  type DiscussionParticipantRecord,
+} from './server/discussionStore.ts';
+import {
+  planDiscussionPerspectives,
+  runAgentDiscussionTurn,
+  runManagerConclusion,
+  runManagerModerationTurn,
+} from './server/discussionEngine.ts';
+import {
   bindWorkspaceOwner,
   createAuthMiddleware,
   extractBearerToken,
@@ -207,6 +223,7 @@ import {
 } from './server/voiceEngine.ts';
 import {
   deleteWorkspaceMeeting,
+  getWorkspaceMeetingById,
   listWorkspaceMeetings,
   upsertWorkspaceMeeting,
 } from './server/meetingStore.ts';
@@ -632,7 +649,7 @@ app.get('/api/health', async (req: Request, res: Response) => {
     authMode: 'Firebase Auth (RS256 verified) + Local scrypt session',
     databaseMode: 'Local workspace cache + Firestore SDK configured',
     aiProvider: aiStatus.configured
-      ? `Gemini (${aiStatus.model}) — centralized server queue`
+      ? `AI Engine (${aiStatus.model}) — centralized server queue`
       : 'Unconfigured (Demo Simulated Mode available)',
     aiProviderStatus: aiStatus,
     executionBackendConnected: aiStatus.configured,
@@ -691,7 +708,7 @@ app.post('/api/byok/connect', requireVerifiedAuth, async (req: Request, res: Res
   if (!candidate) {
     res.status(400).json({
       code: 'INVALID_KEY_FORMAT',
-      error: 'Enter a valid Gemini API key (20–200 characters, no spaces).',
+      error: 'Enter a valid AI Engine API key (20–200 characters, no spaces).',
     });
     return;
   }
@@ -1705,10 +1722,10 @@ app.put('/api/agents/:agentId/identity', requireVerifiedAuth, async (req: Reques
     return;
   }
   const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
-  if (!canManageMeetingRole(derivedRole)) {
+  if (!canUseUserFeatures(derivedRole)) {
     res.status(403).json({
       code: 'INSUFFICIENT_ROLE',
-      error: 'Only Owner, Admin, or Manager can customize AI agent identities.',
+      error: 'Guests and Viewers cannot customize AI agent identities.',
     });
     return;
   }
@@ -1751,10 +1768,10 @@ app.delete('/api/agents/:agentId/identity', requireVerifiedAuth, async (req: Req
     return;
   }
   const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
-  if (!canManageMeetingRole(derivedRole)) {
+  if (!canUseUserFeatures(derivedRole)) {
     res.status(403).json({
       code: 'INSUFFICIENT_ROLE',
-      error: 'Only Owner, Admin, or Manager can reset AI agent identities.',
+      error: 'Guests and Viewers cannot reset AI agent identities.',
     });
     return;
   }
@@ -1829,10 +1846,10 @@ app.delete('/api/agents/:agentId/memory/:memoryId', requireVerifiedAuth, async (
     return;
   }
   const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
-  if (!canManageMeetingRole(derivedRole)) {
+  if (!canUseUserFeatures(derivedRole)) {
     res.status(403).json({
       code: 'INSUFFICIENT_ROLE',
-      error: 'Only Owner, Admin, or Manager can delete agent memory.',
+      error: 'Guests and Viewers cannot delete agent memory.',
     });
     return;
   }
@@ -1866,7 +1883,7 @@ app.get('/api/workforce-learning/state', requireVerifiedAuth, async (req: Reques
     ...data,
     agentPerformance,
     disclaimer:
-      'Metrics come strictly from recorded workspace evaluations and human feedback. Configuration changes require explicit Owner, Admin, or Manager approval. No automatic model retraining or hidden background tasks run.',
+      'Metrics come strictly from recorded workspace evaluations and human feedback. Configuration changes require explicit workspace member approval. No automatic model retraining or hidden background tasks run.',
   });
 });
 
@@ -1936,7 +1953,7 @@ app.post('/api/workforce-learning/evaluate', requireVerifiedAuth, async (req: Re
       actorRole: derivedRole,
       category: 'evaluation',
       action: `Evaluated "${taskTitle}" (${record.score}/100)`,
-      detail: `${record.mode === 'ai_assisted' ? 'Gemini-assisted' : 'Deterministic'} audit · Status: ${record.status} · Agent: ${agentName}`,
+      detail: `${record.mode === 'ai_assisted' ? 'AI Engine-assisted' : 'Deterministic'} audit · Status: ${record.status} · Agent: ${agentName}`,
     });
 
     res.status(201).json({ evaluation: record });
@@ -2056,10 +2073,10 @@ app.post('/api/workforce-learning/proposals/generate', requireVerifiedAuth, asyn
     return;
   }
   const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
-  if (!canManageMeetingRole(derivedRole)) {
+  if (!canUseUserFeatures(derivedRole)) {
     res.status(403).json({
       code: 'INSUFFICIENT_ROLE',
-      error: 'Only Owner, Admin, or Manager can generate improvement recommendations.',
+      error: 'Guests and Viewers cannot generate improvement recommendations.',
     });
     return;
   }
@@ -2097,10 +2114,10 @@ app.post('/api/workforce-learning/proposals/:proposalId/decide', requireVerified
     return;
   }
   const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
-  if (!canManageMeetingRole(derivedRole)) {
+  if (!canUseUserFeatures(derivedRole)) {
     res.status(403).json({
       code: 'INSUFFICIENT_ROLE',
-      error: 'Only Owner, Admin, or Manager can approve or reject workforce improvement changes.',
+      error: 'Guests and Viewers cannot approve or reject workforce improvement changes.',
     });
     return;
   }
@@ -5269,8 +5286,8 @@ app.post('/api/voice/meeting-turn', requireVerifiedAuth, async (req: Request, re
       : 'manager_intro';
   const userFollowupText =
     typeof req.body?.userFollowupText === 'string' ? req.body.userFollowupText.trim().slice(0, 600) : undefined;
-  const turnIndex = Math.max(1, Math.min(MAX_MEETING_TURNS + 4, Number(req.body?.turnIndex) || 1));
-  const maxTurns = Math.max(2, Math.min(MAX_MEETING_TURNS + 4, Number(req.body?.maxTurns) || MAX_MEETING_TURNS));
+  const turnIndex = Math.max(1, Math.min(MAX_MEETING_TURNS, Number(req.body?.turnIndex) || 1));
+  const maxTurns = Math.max(2, Math.min(MAX_MEETING_TURNS, Number(req.body?.maxTurns) || MAX_MEETING_TURNS));
 
   if (objective.length < 3) {
     res.status(400).json({ error: 'Provide a meeting objective (at least 3 characters).' });
@@ -5447,6 +5464,17 @@ function canManageMeetingRole(role: string): boolean {
   return role === 'Owner' || role === 'Admin' || role === 'Manager';
 }
 
+function canUseUserFeatures(role: string): boolean {
+  return (
+    role === 'Owner' ||
+    role === 'Admin' ||
+    role === 'Manager' ||
+    role === 'Member' ||
+    role === 'Contributor' ||
+    role === 'Reviewer'
+  );
+}
+
 app.post('/api/meeting/tts', requireVerifiedAuth, async (req: Request, res: Response) => {
   const caller = getRequestCaller(req)!;
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
@@ -5479,19 +5507,22 @@ app.post('/api/meeting/tts', requireVerifiedAuth, async (req: Request, res: Resp
       language,
       style,
       userId: caller.uid,
+      workspaceId,
     });
     res.json(result);
   } catch (err) {
-    const e = err as { statusCode?: number; code?: string; message?: string };
+    const e = err as { statusCode?: number; code?: string; message?: string; retryAfterSeconds?: number };
     if (e?.code === 'EMPTY_TTS_TEXT' || e?.code === 'TTS_TIMEOUT' || e?.code === 'TTS_EMPTY_AUDIO') {
       res.status(e.statusCode || 502).json({ code: e.code, error: e.message });
       return;
     }
     const mapped = mapUpstreamError(err);
+    const retryAfter = mapped.retryAfterSeconds ?? e?.retryAfterSeconds;
+    if (retryAfter) res.setHeader('Retry-After', String(retryAfter));
     res.status(mapped.status).json({
       code: mapped.code,
       error: mapped.message,
-      retryAfterSeconds: mapped.retryAfterSeconds,
+      retryAfterSeconds: retryAfter,
     });
   }
 });
@@ -5688,16 +5719,32 @@ app.post('/api/meeting/history', requireVerifiedAuth, async (req: Request, res: 
     return;
   }
   const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
-  if (!canManageMeetingRole(derivedRole)) {
+  if (!canUseUserFeatures(derivedRole)) {
     res.status(403).json({
       code: 'MEETING_ROLE_FORBIDDEN',
-      error: `Only Owner, Admin, or Manager can start, update, or end meetings (your role: ${derivedRole}).`,
+      error: `Guests and Viewers cannot start, update, or end meetings (your role: ${derivedRole}).`,
     });
     return;
   }
 
+  const requestedId = safeText(req.body?.id, 80) || undefined;
+  if (requestedId) {
+    const existingMeeting = getWorkspaceMeetingById(workspaceId, requestedId);
+    if (
+      existingMeeting &&
+      !canManageMeetingRole(derivedRole) &&
+      existingMeeting.createdByUid !== caller.uid
+    ) {
+      res.status(403).json({
+        code: 'MEETING_OWNER_REQUIRED',
+        error: 'You cannot modify or end another user’s meeting unless you are Owner, Admin, or Manager.',
+      });
+      return;
+    }
+  }
+
   const saved = upsertWorkspaceMeeting({
-    id: safeText(req.body?.id, 80) || undefined,
+    id: requestedId,
     workspaceId,
     createdByUid: caller.uid,
     createdByName: safeText(req.body?.createdByName || caller.name || caller.email || 'Owner', 80),
@@ -5713,6 +5760,10 @@ app.post('/api/meeting/history', requireVerifiedAuth, async (req: Request, res: 
     actionItems: Array.isArray(req.body?.actionItems) ? req.body.actionItems : [],
     summary: typeof req.body?.summary === 'string' ? req.body.summary : '',
     status: req.body?.status === 'live' || req.body?.status === 'ended_early' ? req.body.status : 'completed',
+    mode: req.body?.mode === 'debate' ? 'debate' : 'room',
+    debateRounds: typeof req.body?.debateRounds === 'number' ? req.body.debateRounds : undefined,
+    rollingSummary: typeof req.body?.rollingSummary === 'string' ? req.body.rollingSummary : undefined,
+    stopReason: typeof req.body?.stopReason === 'string' ? req.body.stopReason : undefined,
     startedAt: safeText(req.body?.startedAt, 40) || undefined,
     endedAt: safeText(req.body?.endedAt, 40) || undefined,
   });
@@ -5730,10 +5781,18 @@ app.delete('/api/meeting/history/:id', requireVerifiedAuth, async (req: Request,
     return;
   }
   const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
-  if (!canManageMeetingRole(derivedRole)) {
+  const existingMeeting = getWorkspaceMeetingById(workspaceId, meetingId);
+  if (!existingMeeting) {
+    res.status(404).json({ error: 'Meeting record not found.' });
+    return;
+  }
+  const canDeleteMeeting =
+    canManageMeetingRole(derivedRole) ||
+    (canUseUserFeatures(derivedRole) && existingMeeting.createdByUid === caller.uid);
+  if (!canDeleteMeeting) {
     res.status(403).json({
       code: 'MEETING_ROLE_FORBIDDEN',
-      error: 'Only Owner, Admin, or Manager can delete meeting records.',
+      error: 'You can only delete meetings you created unless you are Owner, Admin, or Manager.',
     });
     return;
   }
@@ -5744,6 +5803,374 @@ app.delete('/api/meeting/history/:id', requireVerifiedAuth, async (req: Request,
   }
   res.json({ deleted: true, id: meetingId });
 });
+
+// ---------------------------------------------------------------------------
+// Multi-Agent Discussions, Brainstorming & Debates (Sequential AI Orchestration)
+// ---------------------------------------------------------------------------
+
+function sanitizeDiscussionId(raw: unknown): string {
+  const s = safeText(raw, 80);
+  return /^[a-zA-Z0-9_-]{4,80}$/.test(s) ? s : '';
+}
+
+function sanitizeDiscussionParticipants(raw: unknown): DiscussionParticipantRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: DiscussionParticipantRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = safeText(obj.id, 80);
+    if (!id || !/^[a-zA-Z0-9_.:-]{1,80}$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name: safeText(obj.name, 80) || 'AI Agent',
+      role: safeText(obj.role, 80) || 'Specialist',
+      capabilities: Array.isArray(obj.capabilities)
+        ? obj.capabilities.slice(0, 8).map((c) => safeText(c, 60)).filter(Boolean)
+        : [],
+      instructions: obj.instructions ? safeText(obj.instructions, 900) : undefined,
+      perspective: obj.perspective ? safeText(obj.perspective, 320) : undefined,
+      stanceLabel: obj.stanceLabel ? safeText(obj.stanceLabel, 60) : undefined,
+    });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+app.get('/api/discussions', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.query?.workspaceId, 80) || 'ws-default';
+  const teamId = safeText(req.query?.teamId, 80) || undefined;
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  res.json({ discussions: listWorkspaceDiscussions(workspaceId, teamId) });
+});
+
+app.get('/api/discussions/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.query?.workspaceId, 80) || 'ws-default';
+  const discussionId = sanitizeDiscussionId(req.params.id);
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  if (!discussionId) {
+    res.status(400).json({ error: 'Invalid discussion ID.' });
+    return;
+  }
+  const found = getWorkspaceDiscussionById(workspaceId, discussionId);
+  if (!found) {
+    res.status(404).json({ error: 'Discussion not found.' });
+    return;
+  }
+  res.json({ discussion: found });
+});
+
+app.post('/api/discussions', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canUseUserFeatures(derivedRole)) {
+    res.status(403).json({
+      code: 'DISCUSSION_ROLE_FORBIDDEN',
+      error: `Guests and Viewers cannot start, update, or save team discussions (your role: ${derivedRole}).`,
+    });
+    return;
+  }
+
+  const topic = safeText(req.body?.topic, 600);
+  if (topic.length < 4) {
+    res.status(400).json({ error: 'Enter a clear discussion topic (at least 4 characters).' });
+    return;
+  }
+  const participants = sanitizeDiscussionParticipants(req.body?.participantAgents);
+  if (participants.length < 2) {
+    res.status(400).json({ error: 'Select at least 2 AI agents for an agent-to-agent discussion.' });
+    return;
+  }
+
+  const maxRounds = Math.max(1, Math.min(3, Math.round(Number(req.body?.maxRounds) || 2)));
+  const maxTurns = Math.min(60, Math.max(2, participants.length * maxRounds + maxRounds + 1));
+
+  const requestedDiscussionId = sanitizeDiscussionId(req.body?.id) || undefined;
+  if (requestedDiscussionId) {
+    const existingDiscussion = getWorkspaceDiscussionById(workspaceId, requestedDiscussionId);
+    if (
+      existingDiscussion &&
+      !canManageMeetingRole(derivedRole) &&
+      existingDiscussion.createdByUid !== caller.uid
+    ) {
+      res.status(403).json({
+        code: 'DISCUSSION_OWNER_REQUIRED',
+        error: 'You cannot modify or control another user’s debate unless you are Owner, Admin, or Manager.',
+      });
+      return;
+    }
+  }
+
+  const saved = upsertWorkspaceDiscussion({
+    id: requestedDiscussionId,
+    workspaceId,
+    teamId: safeText(req.body?.teamId, 80) || 'workspace-agents',
+    teamName: safeText(req.body?.teamName, 120) || 'AI Team',
+    createdByUid: caller.uid,
+    createdByName: safeText(caller.name || caller.email || 'Owner', 80),
+    createdByRole: derivedRole,
+    mode: normalizeDiscussionMode(req.body?.mode),
+    topic,
+    language: safeText(req.body?.language, 16) || 'en-IN',
+    participantAgents: participants,
+    maxRounds,
+    currentRound: Math.max(1, Math.min(maxRounds, Math.round(Number(req.body?.currentRound) || 1))),
+    maxTurns,
+    status: normalizeDiscussionStatus(req.body?.status),
+    messages: Array.isArray(req.body?.messages) ? (req.body.messages as DiscussionMessageRecord[]) : [],
+    conclusion: req.body?.conclusion,
+  });
+
+  res.json({ discussion: saved });
+});
+
+app.post('/api/discussions/turn', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!canUseUserFeatures(derivedRole)) {
+    res.status(403).json({
+      code: 'DISCUSSION_ROLE_FORBIDDEN',
+      error: `Guests and Viewers cannot run multi-agent discussions (your role: ${derivedRole}).`,
+    });
+    return;
+  }
+
+  const discussionId = sanitizeDiscussionId(req.body?.discussionId);
+  const existing = discussionId ? getWorkspaceDiscussionById(workspaceId, discussionId) : null;
+  if (!existing) {
+    res.status(404).json({ error: 'Discussion session not found in this workspace.' });
+    return;
+  }
+  if (!canManageMeetingRole(derivedRole) && existing.createdByUid !== caller.uid) {
+    res.status(403).json({
+      code: 'DISCUSSION_OWNER_REQUIRED',
+      error: 'You cannot control or run turns in another user’s debate unless you are Owner, Admin, or Manager.',
+    });
+    return;
+  }
+
+  const step = safeText(req.body?.step, 30);
+  const round = Math.max(1, Math.min(existing.maxRounds, Math.round(Number(req.body?.round) || existing.currentRound || 1)));
+  const requestId = safeText(req.body?.requestId, 80) || undefined;
+
+  try {
+    if (step === 'plan') {
+      const planned = await planDiscussionPerspectives({
+        topic: existing.topic,
+        mode: existing.mode,
+        language: existing.language,
+        participants: existing.participantAgents,
+        userId: caller.uid,
+        workspaceId,
+        requestId,
+      });
+      const modMsg: DiscussionMessageRecord = {
+        id: `dm-${Date.now()}-mgr-open`,
+        round: 1,
+        speakerType: 'manager',
+        agentName: 'AI Team Manager',
+        agentRole: 'Moderator',
+        messageKind: 'moderation',
+        text: planned.openingFrame,
+        model: planned.model,
+        latencyMs: planned.latencyMs,
+        timestamp: new Date().toISOString(),
+      };
+      const updated = upsertWorkspaceDiscussion({
+        ...existing,
+        participantAgents: planned.participants,
+        status: 'running',
+        currentRound: 1,
+        messages: [...existing.messages, modMsg],
+      });
+      res.json({ discussion: updated, message: modMsg });
+      return;
+    }
+
+    if (step === 'agent_turn') {
+      const agentId = safeText(req.body?.agentId, 80);
+      const agent = existing.participantAgents.find((p) => p.id === agentId);
+      if (!agent) {
+        res.status(400).json({ error: 'Requested agent is not a validated participant in this discussion.' });
+        return;
+      }
+      const validAgentTurns = existing.messages.filter((m) => m.speakerType === 'agent' && !m.failed).length;
+      if (validAgentTurns >= existing.maxTurns) {
+        res.status(400).json({ error: `Safe turn cap (${existing.maxTurns}) reached. Generate the final conclusion.` });
+        return;
+      }
+      const respondingToId = safeText(req.body?.respondingToAgentId, 80);
+      const respondingToAgentName = respondingToId
+        ? existing.participantAgents.find((p) => p.id === respondingToId)?.name
+        : [...existing.messages].reverse().find((m) => m.speakerType === 'agent' && !m.failed && m.agentId !== agent.id)?.agentName;
+
+      const msg = await runAgentDiscussionTurn({
+        topic: existing.topic,
+        mode: existing.mode,
+        language: existing.language,
+        round,
+        maxRounds: existing.maxRounds,
+        agent,
+        previousMessages: existing.messages,
+        respondingToAgentName,
+        userId: caller.uid,
+        workspaceId,
+        requestId,
+      });
+
+      const updated = upsertWorkspaceDiscussion({
+        ...existing,
+        status: 'running',
+        currentRound: round,
+        messages: [...existing.messages, msg],
+      });
+      res.json({ discussion: updated, message: msg });
+      return;
+    }
+
+    if (step === 'moderate') {
+      const modMsg = await runManagerModerationTurn({
+        topic: existing.topic,
+        mode: existing.mode,
+        language: existing.language,
+        round,
+        maxRounds: existing.maxRounds,
+        participants: existing.participantAgents,
+        messages: existing.messages,
+        userId: caller.uid,
+        workspaceId,
+        requestId,
+      });
+      const updated = upsertWorkspaceDiscussion({
+        ...existing,
+        status: 'running',
+        currentRound: round,
+        messages: [...existing.messages, modMsg],
+      });
+      res.json({ discussion: updated, message: modMsg });
+      return;
+    }
+
+    if (step === 'conclude') {
+      const { conclusion, managerMessage } = await runManagerConclusion({
+        topic: existing.topic,
+        mode: existing.mode,
+        language: existing.language,
+        participants: existing.participantAgents,
+        messages: existing.messages,
+        userId: caller.uid,
+        workspaceId,
+        requestId,
+      });
+      const hasFailures = existing.messages.some((m) => m.failed);
+      const updated = upsertWorkspaceDiscussion({
+        ...existing,
+        status: hasFailures ? 'partial' : 'completed',
+        conclusion,
+        messages: [...existing.messages, managerMessage],
+      });
+      res.json({ discussion: updated, message: managerMessage, conclusion });
+      return;
+    }
+
+    res.status(400).json({ error: 'Invalid discussion step. Expected plan, agent_turn, moderate, or conclude.' });
+  } catch (err) {
+    const mapped = mapUpstreamError(err);
+    // Record honest failure on the discussion if an agent turn failed
+    if (step === 'agent_turn') {
+      const agentId = safeText(req.body?.agentId, 80);
+      const agent = existing.participantAgents.find((p) => p.id === agentId);
+      if (agent) {
+        const failedMsg: DiscussionMessageRecord = {
+          id: `dm-${Date.now()}-fail-${crypto.randomUUID().slice(0, 5)}`,
+          round,
+          speakerType: 'agent',
+          agentId: agent.id,
+          agentName: agent.name,
+          agentRole: agent.role,
+          messageKind: 'response',
+          text: '',
+          failed: true,
+          error: mapped.message,
+          timestamp: new Date().toISOString(),
+        };
+        upsertWorkspaceDiscussion({
+          ...existing,
+          status: 'partial',
+          messages: [...existing.messages, failedMsg],
+        });
+      }
+    }
+    res.status(mapped.status || 500).json({
+      code: mapped.code || 'DISCUSSION_TURN_FAILED',
+      error: mapped.message || 'Discussion turn failed.',
+      retryAfterSeconds: mapped.retryAfterSeconds,
+      retryable: Boolean(mapped.retryAfterSeconds || mapped.status === 429 || mapped.status === 503 || mapped.status === 504),
+    });
+  }
+});
+
+app.delete('/api/discussions/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.query?.workspaceId || req.body?.workspaceId, 80) || 'ws-default';
+  const discussionId = sanitizeDiscussionId(req.params.id);
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const derivedRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!discussionId) {
+    res.status(400).json({ error: 'Invalid discussion ID.' });
+    return;
+  }
+  const existingDiscussion = getWorkspaceDiscussionById(workspaceId, discussionId);
+  if (!existingDiscussion) {
+    res.status(404).json({ error: 'Discussion record not found.' });
+    return;
+  }
+  const canDeleteDiscussion =
+    canManageMeetingRole(derivedRole) ||
+    (canUseUserFeatures(derivedRole) && existingDiscussion.createdByUid === caller.uid);
+  if (!canDeleteDiscussion) {
+    res.status(403).json({
+      code: 'DISCUSSION_ROLE_FORBIDDEN',
+      error: 'You can only delete discussions you created unless you are Owner, Admin, or Manager.',
+    });
+    return;
+  }
+  const deleted = deleteWorkspaceDiscussion(workspaceId, discussionId);
+  if (!deleted) {
+    res.status(404).json({ error: 'Discussion record not found.' });
+    return;
+  }
+  res.json({ deleted: true, id: discussionId });
+});
+
 
 // ---------------------------------------------------------------------------
 // Static / Vite Dev Middleware
@@ -5758,8 +6185,21 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        index: false,
+        maxAge: '1h',
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

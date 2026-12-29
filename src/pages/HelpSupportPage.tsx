@@ -23,7 +23,7 @@ export function HelpSupportPage({
     {
       icon: KeyRound,
       q: 'How do I avoid HTTP 429 rate-limit or quota errors?',
-      a: 'All live AI calls share a sequential server queue with spacing between calls. You can also connect your own Gemini API key (BYOK) inside Settings → API Key Settings. Keys are validated server-side and encrypted with AES-256-GCM.',
+      a: 'All live AI calls share a sequential server queue with spacing between calls. You can also connect your own AI Engine API key (BYOK) inside Settings → API Key Settings. Keys are validated server-side and encrypted with AES-256-GCM.',
     },
     {
       icon: Mic,
@@ -53,7 +53,7 @@ export function HelpSupportPage({
               Help & Support
             </h1>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              Quick answers for setting up authentication, live Gemini AI execution, BYOK keys,
+              Quick answers for setting up authentication, live AI Engine execution, BYOK keys,
               and voice commands.
             </p>
           </div>

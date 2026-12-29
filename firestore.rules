@@ -52,6 +52,13 @@ service cloud.firestore {
         && emailVal.lower() == request.auth.token.email.lower();
     }
 
+    // Single Global Owner (verified email; never grants other users global privilege)
+    // Optional hardening: once confirmed in Firebase Console -> Authentication -> Users,
+    // you may also pin `&& request.auth.uid == '<OWNER_UID>'`.
+    function isGlobalOwner() {
+      return isVerifiedEmailMatch('singhm38578@gmail.com');
+    }
+
     function isValidUpdatedAtCreate(data) {
       return !('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt == request.time);
     }
@@ -63,21 +70,35 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/workspaces/$(wsId)).data.ownerId == request.auth.uid;
     }
 
-    function isWorkspaceMember(wsId) {
-      return isSignedIn()
-        && isValidId(wsId)
-        && exists(/databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid))
+    function hasActiveMembership(wsId) {
+      return exists(/databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid))
         && get(/databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid)).data.status == 'Active';
     }
 
+    function isWorkspaceMember(wsId) {
+      return isSignedIn()
+        && isValidId(wsId)
+        && (hasActiveMembership(wsId) || isWorkspaceOwner(wsId));
+    }
+
     function isWorkspaceAdmin(wsId) {
-      return isWorkspaceMember(wsId)
-        && get(/databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid)).data.role in ['Owner', 'Admin'];
+      return isSignedIn()
+        && isValidId(wsId)
+        && (
+          isWorkspaceOwner(wsId)
+          || (hasActiveMembership(wsId)
+            && get(/databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid)).data.role in ['Owner', 'Admin'])
+        );
     }
 
     function isWorkspaceManager(wsId) {
-      return isWorkspaceMember(wsId)
-        && get(/databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid)).data.role in ['Owner', 'Admin', 'Manager'];
+      return isSignedIn()
+        && isValidId(wsId)
+        && (
+          isWorkspaceOwner(wsId)
+          || (hasActiveMembership(wsId)
+            && get(/databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid)).data.role in ['Owner', 'Admin', 'Manager'])
+        );
     }
 
     function tokenEmailMatches(emailVal) {
@@ -231,7 +252,7 @@ service cloud.firestore {
         && isValidId(data.workspaceId)
         && isReqStr(data.title, 160)
         && (!('description' in data) || isStr(data.description, 1500))
-        && (!('projectId' in data) || isStr(data.projectId, 80))
+        && (!('projectId' in data) || isStr(data.projectId, 100))
         && (!('boardStatus' in data) || data.boardStatus in ['Backlog', 'To Do', 'In Progress', 'In Review', 'Completed', 'Blocked'])
         && (!('assigneeType' in data) || data.assigneeType in ['agent', 'human'])
         && (!('assigneeId' in data) || isStr(data.assigneeId, 128))
@@ -243,13 +264,13 @@ service cloud.firestore {
         && (!('demoCreditsEstimated' in data) || (data.demoCreditsEstimated is number && data.demoCreditsEstimated >= 0 && data.demoCreditsEstimated <= 5000))
         && (!('dueDate' in data) || isStr(data.dueDate, 32))
         && (!('reassignedAt' in data) || isStr(data.reassignedAt, 40))
-        && (!('planId' in data) || isStr(data.planId, 80))
+        && (!('planId' in data) || isStr(data.planId, 100))
         && (!('stepOrder' in data) || (data.stepOrder is number && data.stepOrder >= 0 && data.stepOrder <= 500))
         && (!('dependencies' in data) || isStrList(data.dependencies, 30))
         && (!('requiresHumanApproval' in data) || data.requiresHumanApproval is bool)
         && (!('approvalGranted' in data) || data.approvalGranted is bool)
         && (!('errorMessage' in data) || isStr(data.errorMessage, 500))
-        && (!('latestOutputId' in data) || isStr(data.latestOutputId, 80))
+        && (!('latestOutputId' in data) || isStr(data.latestOutputId, 100))
         && (!('attempts' in data) || (data.attempts is number && data.attempts >= 0 && data.attempts <= 100))
         && (!('lastRunMode' in data) || data.lastRunMode in ['live', 'demo_simulated'])
         && data.priority in ['Low', 'Medium', 'High', 'Urgent']
@@ -274,7 +295,7 @@ service cloud.firestore {
         && isValidId(data.workspaceId)
         && isReqStr(data.taskId, 128)
         && isReqStr(data.taskTitle, 160)
-        && (!('agentId' in data) || isStr(data.agentId, 80))
+        && (!('agentId' in data) || isStr(data.agentId, 100))
         && (!('agentName' in data) || isStr(data.agentName, 80))
         && isReqStr(data.reviewerUid, 128)
         && isReqStr(data.reviewerName, 80)
@@ -307,7 +328,7 @@ service cloud.firestore {
       return data.keys().hasAll(['workspaceId', 'workflowId', 'status', 'triggerEvent', 'createdBy', 'createdAt'])
         && data.keys().hasOnly(['workspaceId', 'workflowId', 'status', 'triggerEvent', 'durationMs', 'createdBy', 'createdAt', 'updatedAt'])
         && isValidId(data.workspaceId)
-        && isReqStr(data.workflowId, 80)
+        && isReqStr(data.workflowId, 100)
         && data.status in ['Started', 'Running', 'Completed', 'Waiting Approval', 'Failed', 'Blocked', 'Rejected', 'Cancelled']
         && data.triggerEvent in [
           'manual', 'scheduled', 'task_created', 'task_status_changed',
@@ -330,7 +351,7 @@ service cloud.firestore {
         && data.channelType in ['workspace', 'project']
         && (
           (data.channelType == 'workspace' && (!('projectId' in data) || data.projectId == ''))
-          || (data.channelType == 'project' && 'projectId' in data && isReqStr(data.projectId, 80))
+          || (data.channelType == 'project' && 'projectId' in data && isReqStr(data.projectId, 100))
         )
         && (!('senderId' in data) || isReqStr(data.senderId, 128))
         && (!('senderName' in data) || isReqStr(data.senderName, 80))
@@ -409,7 +430,7 @@ service cloud.firestore {
         && data.mode in ['voice_command', 'ai_manager', 'team_meeting']
         && isReqStr(data.title, 160)
         && isReqStr(data.language, 16)
-        && (!('agentId' in data) || isStr(data.agentId, 80))
+        && (!('agentId' in data) || isStr(data.agentId, 100))
         && data.status in ['active', 'completed', 'stopped']
         && data.turnCount is number && data.turnCount >= 0 && data.turnCount <= 100
         && (!('summary' in data) || isStr(data.summary, 1500))
@@ -425,7 +446,7 @@ service cloud.firestore {
         && isReqStr(data.userId, 128)
         && data.speakerType in ['user', 'manager', 'agent', 'system']
         && isReqStr(data.speakerName, 80)
-        && (!('agentId' in data) || isStr(data.agentId, 80))
+        && (!('agentId' in data) || isStr(data.agentId, 100))
         && isReqStr(data.text, 3000)
         && isReqStr(data.language, 16)
         && data.mode in ['voice_command', 'ai_manager', 'team_meeting']
@@ -455,7 +476,21 @@ service cloud.firestore {
     }
 
     // -----------------------------------------------------------------------
-    // 1. Users (Strict PII Isolation: Owner-Only)
+    // 0. Platform Governance (Strictly Single Global Owner Only)
+    // -----------------------------------------------------------------------
+    match /platform_config/{docId} {
+      allow read, write: if isValidId(docId) && isGlobalOwner();
+    }
+
+    match /admin_audit/{logId} {
+      allow get: if isValidId(logId) && isGlobalOwner();
+      allow list: if isGlobalOwner();
+      allow create: if isValidId(logId) && isGlobalOwner();
+      allow update, delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // 1. Users (Strict PII Isolation: Owner-Only; Global Owner role protected)
     // -----------------------------------------------------------------------
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwnerUid(userId);
@@ -463,7 +498,10 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isOwnerUid(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().role == 'Member' // Forbid self-assigned privileged roles
+        && (
+          (isGlobalOwner() && incoming().role == 'Owner')
+          || (!isGlobalOwner() && incoming().role == 'Member')
+        )
         && tokenEmailMatches(incoming().email)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -480,11 +518,18 @@ service cloud.firestore {
     }
 
     // -----------------------------------------------------------------------
-    // 2. Workspaces (Atomic owner bootstrap; plan locked; self-join ONLY via accepted invite)
+    // 2. Workspaces (Every user can create & own their workspace; plan locked)
     // -----------------------------------------------------------------------
     match /workspaces/{workspaceId} {
-      allow get: if isValidId(workspaceId) && isSignedIn() && request.auth.uid in existing().memberIds;
-      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+      allow get: if isValidId(workspaceId) && isSignedIn() && (
+        resource == null
+        || request.auth.uid in existing().memberIds
+        || existing().ownerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.memberIds
+        || resource.data.ownerId == request.auth.uid
+      );
       allow create: if isValidId(workspaceId)
         && isSignedIn()
         && isValidWorkspace(incoming())
@@ -504,7 +549,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action A: Admin updates workspace metadata
+          // Action A: Owner/Admin updates workspace metadata
           (isWorkspaceAdmin(workspaceId)
             && incoming().memberIds == existing().memberIds
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'description', 'updatedAt']))
@@ -513,7 +558,7 @@ service cloud.firestore {
             && incoming().memberIds == existing().memberIds
             && 'demoCreditsUsed' in incoming()
             && 'demoCreditsTotal' in existing()
-            && incoming().demoCreditsUsed >= (existing().demoCreditsUsed)
+            && incoming().demoCreditsUsed >= existing().get('demoCreditsUsed', 0)
             && incoming().demoCreditsUsed <= existing().demoCreditsTotal
             && incoming().diff(existing()).affectedKeys().hasOnly(['demoCreditsUsed', 'updatedAt']))
           // Action C: Atomic invitation acceptance — ONLY adds caller's own UID backed by Active membership doc
@@ -528,6 +573,20 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/invitations/$(getAfter(/databases/$(database)/documents/workspace_members/$(workspaceId + '_' + request.auth.uid)).data.invitationId)).data.status == 'Accepted'
             && getAfter(/databases/$(database)/documents/invitations/$(getAfter(/databases/$(database)/documents/workspace_members/$(workspaceId + '_' + request.auth.uid)).data.invitationId)).data.respondedByUid == request.auth.uid
             && isVerifiedEmailMatch(get(/databases/$(database)/documents/invitations/$(getAfter(/databases/$(database)/documents/workspace_members/$(workspaceId + '_' + request.auth.uid)).data.invitationId)).data.email))
+          // Action D: Owner self-heal if ownerId was ever missing from memberIds
+          || (existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+            && !(request.auth.uid in existing().memberIds)
+            && request.auth.uid in incoming().memberIds
+            && incoming().memberIds.size() == existing().memberIds.size() + 1
+            && incoming().memberIds.hasAll(existing().memberIds))
+          // Action E: Owner/Admin removes one non-owner UID from memberIds alongside membership deletion
+          || (isWorkspaceAdmin(workspaceId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+            && existing().ownerId in incoming().memberIds
+            && existing().memberIds.size() >= 2
+            && incoming().memberIds.size() == existing().memberIds.size() - 1
+            && existing().memberIds.hasAll(incoming().memberIds))
         );
       allow delete: if false;
     }
@@ -536,19 +595,33 @@ service cloud.firestore {
     // 3. Workspace Members (keyed by {workspaceId}_{userId} — prevents duplicates)
     // -----------------------------------------------------------------------
     match /workspace_members/{membershipId} {
-      allow get: if isValidId(membershipId) && isWorkspaceMember(existing().workspaceId);
-      allow list: if isSignedIn() && isWorkspaceMember(resource.data.workspaceId);
+      allow get: if isValidId(membershipId) && isSignedIn() && (
+        (resource == null && membershipId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$'))
+        || (resource != null && (
+          existing().userId == request.auth.uid
+          || isWorkspaceMember(existing().workspaceId)
+          || isWorkspaceOwner(existing().workspaceId)
+        ))
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || isWorkspaceMember(resource.data.workspaceId)
+        || isWorkspaceOwner(resource.data.workspaceId)
+      );
       allow create: if isValidId(membershipId)
         && isSignedIn()
         && isValidMember(incoming())
         && membershipId == incoming().workspaceId + '_' + incoming().userId
         && incoming().joinedAt == request.time
         && (
-          // Action A: Workspace owner bootstrapping their own Active Owner membership in batch
+          // Action A: Workspace owner bootstrapping or repairing their own Active Owner membership
           (incoming().userId == request.auth.uid
             && incoming().role == 'Owner'
             && incoming().status == 'Active'
-            && getAfter(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerId == request.auth.uid)
+            && (
+              isWorkspaceOwner(incoming().workspaceId)
+              || getAfter(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerId == request.auth.uid
+            ))
           // Action B: Verified invitee atomically accepting a Pending In-App invitation (role strictly locked to invite)
           || ('invitationId' in incoming()
             && incoming().userId == request.auth.uid
@@ -575,15 +648,22 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().joinedAt == existing().joinedAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'displayName', 'title', 'canApproveExternal'])
-        // Never allow modifying the workspace owner's membership document from client
-        && existing().userId != get(/databases/$(database)/documents/workspaces/$(existing().workspaceId)).data.ownerId
         && (
-          (isWorkspaceOwner(existing().workspaceId)
-            && incoming().role in ['Admin', 'Manager', 'Member'])
-          || (isWorkspaceAdmin(existing().workspaceId)
-            && existing().role in ['Manager', 'Member']
-            && incoming().role in ['Manager', 'Member']
-            && incoming().userId != request.auth.uid)
+          // Action A: Workspace owner may restore/update ONLY their own Active Owner doc (never demote/revoke)
+          (existing().userId == request.auth.uid
+            && isWorkspaceOwner(existing().workspaceId)
+            && incoming().role == 'Owner'
+            && incoming().status == 'Active')
+          // Action B: Non-owner membership updates strictly protect owner membership from others
+          || (existing().userId != get(/databases/$(database)/documents/workspaces/$(existing().workspaceId)).data.ownerId
+            && (
+              (isWorkspaceOwner(existing().workspaceId)
+                && incoming().role in ['Admin', 'Manager', 'Member'])
+              || (isWorkspaceAdmin(existing().workspaceId)
+                && existing().role in ['Manager', 'Member']
+                && incoming().role in ['Manager', 'Member']
+                && incoming().userId != request.auth.uid)
+            ))
         );
       allow delete: if isValidId(membershipId)
         && isSignedIn()
@@ -599,8 +679,11 @@ service cloud.firestore {
     // -----------------------------------------------------------------------
     match /invitations/{invitationId} {
       allow get: if isValidId(invitationId) && isSignedIn() && (
-        isWorkspaceMember(existing().workspaceId)
-        || isVerifiedEmailMatch(existing().email)
+        (resource == null && invitationId.matches('^inv_[a-zA-Z0-9_\\-]+$'))
+        || (resource != null && (
+          isWorkspaceMember(existing().workspaceId)
+          || isVerifiedEmailMatch(existing().email)
+        ))
       );
       allow list: if isSignedIn() && (
         isWorkspaceMember(resource.data.workspaceId)
@@ -627,18 +710,23 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().workspaceId == existing().workspaceId
         && incoming().email == existing().email
-        && incoming().role == existing().role
-        && incoming().invitedByUid == existing().invitedByUid
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && existing().status == 'Pending In-App' // Terminal state lock once Accepted/Rejected/Revoked
+        && existing().status != 'Accepted' // Accepted invitations are strictly terminal
         && (
-          // Action A: Admin/Owner resends in-app invite or revokes it
-          (isWorkspaceAdmin(existing().workspaceId)
+          // Action A: Admin/Owner resends or revokes a Pending In-App invitation
+          (existing().status == 'Pending In-App'
+            && isWorkspaceAdmin(existing().workspaceId)
+            && incoming().role == existing().role
+            && incoming().invitedByUid == existing().invitedByUid
+            && incoming().createdAt == existing().createdAt
             && incoming().status in ['Pending In-App', 'Revoked']
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resendCount', 'respondedAt', 'updatedAt']))
-          // Action B: Verified invitee accepts (atomically) or rejects
-          || (isVerifiedEmailMatch(existing().email)
+          // Action B: Verified invitee accepts (atomically) or rejects a Pending In-App invitation
+          || (existing().status == 'Pending In-App'
+            && isVerifiedEmailMatch(existing().email)
+            && incoming().role == existing().role
+            && incoming().invitedByUid == existing().invitedByUid
+            && incoming().createdAt == existing().createdAt
             && incoming().status in ['Accepted', 'Rejected']
             && incoming().respondedByUid == request.auth.uid
             && incoming().respondedAt == request.time
@@ -648,6 +736,18 @@ service cloud.firestore {
               || (getAfter(/databases/$(database)/documents/workspace_members/$(existing().workspaceId + '_' + request.auth.uid)).data.status == 'Active'
                 && getAfter(/databases/$(database)/documents/workspace_members/$(existing().workspaceId + '_' + request.auth.uid)).data.role == existing().role
                 && request.auth.uid in getAfter(/databases/$(database)/documents/workspaces/$(existing().workspaceId)).data.memberIds)
+            ))
+          // Action C: Owner/Admin re-invites a previously Rejected or Revoked email
+          || (existing().status in ['Rejected', 'Revoked']
+            && incoming().status == 'Pending In-App'
+            && incoming().invitedByUid == request.auth.uid
+            && incoming().deliveryMode == 'in_app_only'
+            && incoming().emailSent == false
+            && incoming().resendCount == 0
+            && incoming().createdAt == request.time
+            && (
+              (isWorkspaceOwner(existing().workspaceId) && incoming().role in ['Admin', 'Manager', 'Member'])
+              || (isWorkspaceAdmin(existing().workspaceId) && incoming().role in ['Manager', 'Member'])
             ))
         );
       allow delete: if isValidId(invitationId) && isWorkspaceAdmin(existing().workspaceId);
@@ -789,7 +889,7 @@ service cloud.firestore {
     }
 
     // -----------------------------------------------------------------------
-    // 9. Messages (Immutable body; readByIds append-only receipt updates; author/Admin delete)
+    // 9. Messages (Immutable body; readByIds self append-only receipt updates; author/Admin delete)
     // -----------------------------------------------------------------------
     match /messages/{messageId} {
       allow get: if isValidId(messageId) && isWorkspaceMember(existing().workspaceId);
@@ -807,8 +907,15 @@ service cloud.firestore {
         && isWorkspaceMember(existing().workspaceId)
         && incoming().diff(existing()).affectedKeys().hasOnly(['readByIds'])
         && incoming().readByIds.size() <= 50
-        && (!('readByIds' in existing()) || incoming().readByIds.hasAll(existing().readByIds))
-        && request.auth.uid in incoming().readByIds;
+        && request.auth.uid in incoming().readByIds
+        && (
+          (!('readByIds' in existing()) && incoming().readByIds.size() == 1)
+          || (
+            'readByIds' in existing()
+            && incoming().readByIds.hasAll(existing().readByIds)
+            && incoming().readByIds.size() <= existing().readByIds.size() + 1
+          )
+        );
       allow delete: if isValidId(messageId)
         && (
           isWorkspaceAdmin(existing().workspaceId)
@@ -871,9 +978,13 @@ service cloud.firestore {
     // 13. Voice Conversations (Workspace & Owner isolated)
     // -----------------------------------------------------------------------
     match /voice_conversations/{conversationId} {
-      allow get: if isValidId(conversationId)
-        && isWorkspaceMember(existing().workspaceId)
-        && (existing().userId == request.auth.uid || isWorkspaceAdmin(existing().workspaceId));
+      allow get: if isValidId(conversationId) && isSignedIn() && (
+        resource == null
+        || (
+          isWorkspaceMember(existing().workspaceId)
+          && (existing().userId == request.auth.uid || isWorkspaceAdmin(existing().workspaceId))
+        )
+      );
       allow list: if isSignedIn()
         && isWorkspaceMember(resource.data.workspaceId)
         && (resource.data.userId == request.auth.uid || isWorkspaceAdmin(resource.data.workspaceId));

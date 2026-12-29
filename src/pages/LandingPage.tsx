@@ -263,7 +263,7 @@ export function LandingPage({
             { label: 'Ready-Made AI Teams', value: '10', note: 'One-click templates with specialist roles' },
             { label: 'Workspace Isolation', value: 'Role-Based', note: 'Owner, Admin, Manager & Member' },
             { label: 'Starter Plan', value: '$0', note: 'Free workspace + local demo mode' },
-            { label: 'AI Execution Engine', value: 'Real', note: 'Queued Gemini AI + honest dry-runs' },
+            { label: 'AI Execution Engine', value: 'Real', note: 'Queued AI Engine + honest dry-runs' },
           ].map((stat) => (
             <div key={stat.label} className="space-y-1">
               <div className="text-xs text-slate-500 dark:text-slate-400">{stat.label}</div>
@@ -690,7 +690,7 @@ export function LandingPage({
             <p className="mt-4 text-sm sm:text-base leading-relaxed text-slate-600 dark:text-slate-300">
               TASKVERSE AI never fabricates background executions or claims an agent sent live
               emails without authorization. Every workflow, voice action, and agent run clearly
-              separates simulated dry-runs from live server-queued Gemini execution.
+              separates simulated dry-runs from live server-queued AI Engine execution.
             </p>
             <div className="mt-6 flex items-center gap-4 pt-6 border-t border-slate-200 dark:border-[#1E2942]">
               <SafeImage

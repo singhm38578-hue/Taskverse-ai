@@ -1392,7 +1392,7 @@ function computeTopologicalWaves(
             if (node.type === 'agent') {
               if (mode === 'live' && !getProviderStatus().configured) {
                 step.status = 'Blocked';
-                step.errorMessage = 'GEMINI_API_KEY is not configured. Live AI Agent node blocked honestly.';
+                step.errorMessage = 'AI Engine API key is not configured. Live AI Agent node blocked honestly.';
                 step.durationMs = Date.now() - stepStart;
                 step.completedAt = new Date().toISOString();
                 return { node, step, failed: false, pausedApproval: false, blocked: true, output: '' };
@@ -1723,7 +1723,7 @@ function computeTopologicalWaves(
       } else if (node.type === 'agent') {
         if (mode === 'live' && !getProviderStatus().configured) {
           step.status = 'Blocked';
-          step.errorMessage = 'GEMINI_API_KEY is not configured. Live AI Agent node blocked honestly (no fabricated output).';
+          step.errorMessage = 'AI Engine API key is not configured. Live AI Agent node blocked honestly (no fabricated output).';
           step.durationMs = Date.now() - stepStart;
           step.completedAt = new Date().toISOString();
           execution.status = 'Blocked';
@@ -1873,7 +1873,7 @@ function computeTopologicalWaves(
         if (kind === 'generate_ai_content') {
           if (mode === 'live' && !getProviderStatus().configured) {
             step.status = 'Blocked';
-            step.errorMessage = 'GEMINI_API_KEY is not configured. Live AI content action blocked honestly (no fabricated output).';
+            step.errorMessage = 'AI Engine API key is not configured. Live AI content action blocked honestly (no fabricated output).';
             step.durationMs = Date.now() - stepStart;
             step.completedAt = new Date().toISOString();
             execution.status = 'Blocked';
@@ -2770,7 +2770,7 @@ export async function generateWorkflowFromPrompt(input: {
 
   const status = getProviderStatus(input.userId);
   if (!status.configured) {
-    const err = new Error('Live Gemini AI is not configured on this server. Add GEMINI_API_KEY or switch to Simulated Demo Mode for a rule-based draft.') as Error & { status?: number };
+    const err = new Error('Live AI Engine is not configured on this server. Add an AI Engine API key or switch to Simulated Demo Mode for a rule-based draft.') as Error & { status?: number };
     err.status = 503;
     throw err;
   }

@@ -83,11 +83,13 @@ export async function createWorkspaceRecord(input: {
   description: string;
 }) {
   const uid = requireUid();
-  const wsPath = `workspaces/${input.id}`;
+  const maxWsLen = Math.max(8, 127 - uid.length);
+  const wsId = clamp(input.id, maxWsLen).replace(/[^a-zA-Z0-9_-]/g, '-');
+  const wsPath = `workspaces/${wsId}`;
   try {
     const batch = writeBatch(db);
-    batch.set(doc(db, 'workspaces', input.id), {
-      id: clamp(input.id, 80),
+    batch.set(doc(db, 'workspaces', wsId), {
+      id: wsId,
       name: clamp(input.name, 100),
       industry: clamp(input.industry, 80),
       description: clamp(input.description, 400),
@@ -97,8 +99,8 @@ export async function createWorkspaceRecord(input: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'workspace_members', `${input.id}_${uid}`), {
-      workspaceId: clamp(input.id, 80),
+    batch.set(doc(db, 'workspace_members', `${wsId}_${uid}`), {
+      workspaceId: wsId,
       userId: uid,
       displayName: clamp(auth.currentUser?.displayName || 'Owner', 80),
       email: clamp(auth.currentUser?.email || '', 160),

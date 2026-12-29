@@ -28,7 +28,7 @@ export interface BYOKStatus {
 }
 
 const BYOK_DISCLAIMER =
-  'When you connect your own Gemini API key, requests are billed against your Google AI / Cloud account. You are responsible for your own provider quotas, billing, and terms of service. Keys are encrypted server-side with AES-256-GCM and never stored in Firestore or returned to the browser.';
+  'When you connect your own AI Engine API key, requests are billed against your provider account. You are responsible for your own provider quotas, billing, and terms of service. Keys are encrypted server-side with AES-256-GCM and never stored in Firestore or returned to the browser.';
 
 // Derive 32-byte key from BYOK_ENCRYPTION_KEY when configured.
 // Otherwise use an ephemeral in-memory key (never written to disk).

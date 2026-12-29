@@ -229,17 +229,11 @@ export function DashboardPage({
         }
       />
 
-      {providerStatus?.configured ? (
-        <NoticeStrip
-          tone="info"
-          title={`Live AI Engine Connected (${providerStatus.model})`}
-          message="Server-side Gemini execution is active with timeout, rate-limit, and human approval safeguards."
-        />
-      ) : (
+      {providerStatus !== null && !providerStatus.configured && (
         <NoticeStrip
           tone="warning"
           title="AI Provider Not Configured"
-          message="No live GEMINI_API_KEY detected on server. Simulated Demo Mode remains available inside AI Manager and Task Details, clearly labeled as simulated."
+          message="No live AI Engine API key detected on server. Simulated Demo Mode remains available inside AI Manager and Task Details, clearly labeled as simulated."
         />
       )}
 

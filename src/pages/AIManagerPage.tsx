@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BrainCircuit,
   Check,
@@ -77,9 +77,14 @@ export function AIManagerPage({
   onNavigate: (route: PageRoute) => void;
 }) {
   const [objective, setObjective] = useState(EXAMPLES[0]);
+  const userToggledModeRef = useRef(false);
   const [mode, setMode] = useState<ExecutionMode>(
     providerStatus?.configured ? defaultMode : 'demo_simulated'
   );
+  useEffect(() => {
+    if (userToggledModeRef.current || providerStatus === null) return;
+    setMode(providerStatus.configured ? defaultMode : 'demo_simulated');
+  }, [providerStatus, defaultMode]);
   const [planning, setPlanning] = useState(false);
   const [runningSeqId, setRunningSeqId] = useState<string | null>(null);
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
@@ -157,6 +162,7 @@ export function AIManagerPage({
 
   const handlePlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (planning) return;
     if (objective.trim().length < 10) {
       setPlanError('Enter a clear work objective (at least 10 characters).');
       return;
@@ -174,6 +180,7 @@ export function AIManagerPage({
   };
 
   const handleSingleRun = async (taskId: string, runMode: ExecutionMode) => {
+    if (runningTaskId || runningSeqId) return;
     setRunningTaskId(taskId);
     try {
       await onRunTask(taskId, runMode);
@@ -183,6 +190,7 @@ export function AIManagerPage({
   };
 
   const handleRunPlan = async (planId: string, runMode: ExecutionMode) => {
+    if (runningSeqId || runningTaskId) return;
     setRunningSeqId(planId);
     try {
       await onRunSequence(planId, runMode);
@@ -211,19 +219,13 @@ export function AIManagerPage({
       />
 
       {/* Provider Status Banner */}
-      {providerStatus?.configured ? (
-        <NoticeStrip
-          tone="info"
-          title={`Live AI Ready (${providerStatus.model})`}
-          message={`Server-side Gemini execution is active. Rate limit: ${providerStatus.rateLimitPerHour} requests/hour · Timeout: ${providerStatus.timeoutSeconds}s.`}
-        />
-      ) : (
+      {providerStatus !== null && !providerStatus.configured && (
         <NoticeStrip
           tone="warning"
           title="Live AI Provider Not Configured"
           message={
-            providerStatus?.message ||
-            'No live AI key detected. Select Simulated Demo Mode to preview plans and agent handoffs honestly, or attach GEMINI_API_KEY in Settings > Secrets for live execution.'
+            providerStatus.message ||
+            'No live AI key detected. Select Simulated Demo Mode to preview plans and agent handoffs honestly, or attach an AI Engine API key in Settings > Secrets for live execution.'
           }
         />
       )}
@@ -271,18 +273,24 @@ export function AIManagerPage({
           <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#090E1C] border border-slate-200 dark:border-[#1E2942] shrink-0">
             <button
               type="button"
-              onClick={() => setMode('live')}
+              onClick={() => {
+                userToggledModeRef.current = true;
+                setMode('live');
+              }}
               className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
                 mode === 'live'
                   ? 'bg-white dark:bg-[#1E2942] text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              Live Gemini
+              Live AI Engine
             </button>
             <button
               type="button"
-              onClick={() => setMode('demo_simulated')}
+              onClick={() => {
+                userToggledModeRef.current = true;
+                setMode('demo_simulated');
+              }}
               className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
                 mode === 'demo_simulated'
                   ? 'bg-white dark:bg-[#1E2942] text-slate-900 dark:text-white shadow-sm'
@@ -331,7 +339,7 @@ export function AIManagerPage({
           <span className="text-xs text-slate-500 dark:text-slate-400">
             {agents.length} specialized agents available · Mode:{' '}
             <span className="font-medium text-slate-700 dark:text-slate-200">
-              {mode === 'live' ? 'Live Gemini (real API call)' : 'Simulated Demo (clearly labeled)'}
+              {mode === 'live' ? 'Live AI Engine (real API call)' : 'Simulated Demo (clearly labeled)'}
             </span>
           </span>
           <div className="flex items-center gap-2">
@@ -446,8 +454,42 @@ export function AIManagerPage({
                   </div>
                 </div>
 
-                <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#0B1120] text-sm text-slate-600 dark:text-slate-300">
-                  {plan.summary}
+                <div className="px-6 py-4 border-b border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#0B1120] space-y-3 text-sm text-slate-600 dark:text-slate-300">
+                  <p>{plan.summary}</p>
+                  {isApproved && planTasks.length > 0 && (() => {
+                    const doneWithOut = planTasks.filter(
+                      (t) =>
+                        t.status === 'Completed' ||
+                        t.status === 'Approved' ||
+                        (t.status === 'In Review' && Boolean(t.latestOutputId))
+                    ).length;
+                    const failedCount = planTasks.filter((t) => t.status === 'Failed').length;
+                    const pct = Math.round((doneWithOut / planTasks.length) * 100);
+                    return (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                            Progress: {doneWithOut} / {planTasks.length} steps completed ({pct}%)
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {failedCount > 0
+                              ? `${failedCount} failed — retry required`
+                              : doneWithOut === planTasks.length
+                              ? 'All steps produced outputs'
+                              : `${planTasks.length - doneWithOut} remaining`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-[#1E2942] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              failedCount > 0 ? 'bg-rose-500' : 'bg-violet-600'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Draft steps before approval */}
@@ -517,7 +559,7 @@ export function AIManagerPage({
                                     task.lastRunMode === 'demo_simulated'
                                       ? 'Simulated'
                                       : task.lastRunMode === 'live'
-                                      ? 'Live Gemini'
+                                      ? 'Live AI Engine'
                                       : null,
                                   ]}
                                 />
@@ -680,6 +722,53 @@ export function AIManagerPage({
                     })}
                   </div>
                 )}
+                {isApproved && (() => {
+                  const completedOutputs = planTasks
+                    .map((t, idx) => {
+                      const o = t.latestOutputId ? outputById.get(t.latestOutputId) : undefined;
+                      return o ? { step: idx + 1, title: t.title, agent: o.agentName, output: o } : null;
+                    })
+                    .filter((x): x is { step: number; title: string; agent: string; output: AgentOutput } => Boolean(x));
+                  const missingTasks = planTasks.filter((t) => !t.latestOutputId || !outputById.get(t.latestOutputId));
+                  if (completedOutputs.length === 0) return null;
+                  return (
+                    <div className="px-6 py-4 border-t border-slate-200 dark:border-[#1E2942] bg-violet-50/30 dark:bg-violet-950/15 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          Final Coordinated Response ({completedOutputs.length}/{planTasks.length} steps)
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {missingTasks.length > 0
+                            ? `${missingTasks.length} step(s) still missing`
+                            : 'Complete & ready for review'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 max-h-60 overflow-y-auto pr-1">
+                        {completedOutputs.map((entry) => (
+                          <div
+                            key={entry.output.id}
+                            className="rounded-lg border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0F1629] p-3 text-xs space-y-1"
+                          >
+                            <div className="font-semibold text-slate-800 dark:text-slate-100">
+                              Step {entry.step}: {entry.title}{' '}
+                              <span className="font-normal text-slate-500 dark:text-slate-400">
+                                — {entry.agent}
+                              </span>
+                            </div>
+                            <p className="text-slate-600 dark:text-slate-300 line-clamp-3 whitespace-pre-wrap">
+                              {entry.output.content}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                      {missingTasks.length > 0 && (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                          Still pending/missing: {missingTasks.map((t) => `${t.title} (${t.status})`).join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div className="px-6 py-3.5 border-t border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#090E1C]/60 flex flex-wrap items-center justify-between gap-3">
                   <span className="text-xs text-slate-500 dark:text-slate-400">
                     Share this business plan with your team or followers

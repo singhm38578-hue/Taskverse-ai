@@ -208,14 +208,19 @@ export function NoticeStrip({
 }) {
   const cls =
     tone === 'warning'
-      ? 'border-amber-200 bg-amber-50/70 text-amber-950 dark:border-amber-800/50 dark:bg-amber-950/25 dark:text-amber-100'
-      : 'border-violet-200 bg-violet-50/60 text-slate-900 dark:border-violet-800/40 dark:bg-violet-950/20 dark:text-slate-100';
+      ? 'border-amber-200 bg-amber-50/80 text-amber-950 dark:border-amber-800/50 dark:bg-amber-950/25 dark:text-amber-100'
+      : 'border-slate-200 bg-slate-50/80 text-slate-700 dark:border-[#1E2942] dark:bg-[#0F1629] dark:text-slate-300';
+
+  const iconCls =
+    tone === 'warning'
+      ? 'text-amber-600 dark:text-amber-400'
+      : 'text-violet-600 dark:text-violet-400';
 
   const Icon = tone === 'warning' ? AlertTriangle : Info;
 
   return (
     <div className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${cls}`}>
-      <Icon className="h-4 w-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+      <Icon className={`h-4 w-4 mt-0.5 shrink-0 ${iconCls}`} />
       <div className="min-w-0">
         <span className="font-semibold">{title}: </span>
         <span className="opacity-90">{message}</span>
@@ -229,11 +234,13 @@ export function SafeImage({
   alt,
   className,
   fallbackTitle,
+  eager = false,
 }: {
   src: string;
   alt: string;
   className?: string;
   fallbackTitle?: string;
+  eager?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
 
@@ -252,6 +259,8 @@ export function SafeImage({
     <img
       src={src}
       alt={alt}
+      loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}

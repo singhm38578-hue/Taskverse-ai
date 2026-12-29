@@ -340,7 +340,7 @@ export function MarketplacePage({
       setAgentTestResult({
         text: data.result?.output || data.result?.content || JSON.stringify(data.result, null, 2),
         isSimulated: Boolean(data.result?.isSimulated),
-        provider: data.result?.provider || (testMode === 'live' ? 'Gemini' : 'Simulated Demo'),
+        provider: data.result?.provider || (testMode === 'live' ? 'AI Engine' : 'Simulated Demo'),
       });
       if (data.agent) {
         setCatalog((prev) => prev.map((a) => (a.id === data.agent.id ? data.agent : a)));
@@ -1170,7 +1170,7 @@ export function MarketplacePage({
                   >
                     <option value="demo_simulated">Simulated Demo</option>
                     <option value="live" disabled={!providerStatus?.configured}>
-                      Live Gemini AI {providerStatus?.configured ? '' : '(not configured)'}
+                      Live AI Engine {providerStatus?.configured ? '' : '(not configured)'}
                     </option>
                   </select>
                 </div>

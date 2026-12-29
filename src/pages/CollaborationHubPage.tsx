@@ -399,7 +399,10 @@ export function CollaborationHubPage({
   const canManageLocale = effectiveRole === 'Owner' || effectiveRole === 'Admin';
   const canInvite = effectiveRole === 'Owner' || effectiveRole === 'Admin';
   const canManageProjects =
-    effectiveRole === 'Owner' || effectiveRole === 'Admin' || effectiveRole === 'Manager';
+    effectiveRole === 'Owner' ||
+    effectiveRole === 'Admin' ||
+    effectiveRole === 'Manager' ||
+    effectiveRole === 'Member';
   const canReviewWork = canManageProjects;
 
   const authedJson = useCallback(
@@ -1229,7 +1232,7 @@ export function CollaborationHubPage({
                   <div className="flex items-center justify-between gap-2">
                     {!canManageProjects && (
                       <span className="text-xs text-amber-700 dark:text-amber-400">
-                        Manager, Admin, or Owner required
+                        Workspace member role required
                       </span>
                     )}
                     <button
@@ -1651,7 +1654,7 @@ export function CollaborationHubPage({
           {/* TAB 3: TEAM & ROLES */}
           {tab === 'team' && (
             <div className="space-y-6">
-              <NoticeStrip tone="warning" title="Email delivery notice" message={copy.inAppOnlyNote} />
+              <NoticeStrip tone="info" title="Email delivery notice" message={copy.inAppOnlyNote} />
 
               {/* Invite Member Form */}
               <form onSubmit={handleInviteMember} className={`${cardClass()} p-5 space-y-4`}>

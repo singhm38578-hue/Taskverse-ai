@@ -229,12 +229,13 @@ export async function ensureUserProfile(
         .trim()
         .slice(0, 80);
       const cleanEmail = (fbUser.email || '').trim().toLowerCase().slice(0, 160);
+      const isGlobalOwnerAccount = Boolean(fbUser.emailVerified && cleanEmail === 'singhm38578@gmail.com');
       const profile: FirebaseUserProfile = {
         uid: fbUser.uid,
         displayName: cleanName,
         email: cleanEmail,
         photoURL: (fbUser.photoURL || '').slice(0, 400),
-        role: 'Member', // Never allow self-assigned Owner/Admin privilege on registration
+        role: isGlobalOwnerAccount ? 'Owner' : 'Member', // Only single verified Global Owner holds global Owner role
         settings: {
           theme: 'dark',
           requireApprovalBeforeExternal: true,

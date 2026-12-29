@@ -170,10 +170,10 @@ export function WorkflowsDashboardPage({
         <NoticeStrip
           tone="info"
           title="Cost Control & Quotas"
-          message={`Executions this hour: ${quotas.executionsThisHour}/${quotas.maxExecutionsPerHour} · Max retries: ${quotas.maxRetriesPerExecution}. Internal actions are free; Live Gemini AI nodes consume configured API quota.`}
+          message={`Executions this hour: ${quotas.executionsThisHour}/${quotas.maxExecutionsPerHour} · Max retries: ${quotas.maxRetriesPerExecution}. Internal actions are free; Live AI Engine nodes consume configured API quota.`}
         />
         <NoticeStrip
-          tone="warning"
+          tone="info"
           title="Scheduler Mode"
           message={schedulerInfo.note}
         />

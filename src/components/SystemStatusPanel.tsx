@@ -101,7 +101,7 @@ export function SystemStatusPanel({
       detail: !providerStatus
         ? 'Probing /api/ai/status…'
         : providerStatus.configured
-        ? `Gemini (${providerStatus.model})`
+        ? `AI Engine (${providerStatus.model})`
         : providerStatus.message || 'Unconfigured',
     },
     {

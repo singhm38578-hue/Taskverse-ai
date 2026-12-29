@@ -593,7 +593,7 @@ export function VoiceCommandPage({
       return;
     }
     if (!status?.configured) {
-      onNotify('warning', 'BLOCKED: GEMINI_API_KEY is not configured on the server.');
+      onNotify('warning', 'BLOCKED: AI Engine API key is not configured on the server.');
       return;
     }
     setExtractingTasks(true);
@@ -1041,7 +1041,7 @@ export function VoiceCommandPage({
         userId: user?.id || 'local-user',
         speakerType: 'system',
         speakerName: 'System',
-        text: `BLOCKED: No live AI provider is configured on the server. Add GEMINI_API_KEY in Settings > Secrets to receive real AI replies (no simulated voice replies are fabricated).`,
+        text: `BLOCKED: No live AI provider is configured on the server. Add an AI Engine API key in Settings > Secrets to receive real AI replies (no simulated voice replies are fabricated).`,
         language,
         mode,
         provider: 'system',
@@ -1258,7 +1258,7 @@ export function VoiceCommandPage({
       return;
     }
     if (!status?.configured) {
-      onNotify('warning', 'BLOCKED: GEMINI_API_KEY is not configured on the server.');
+      onNotify('warning', 'BLOCKED: AI Engine API key is not configured on the server.');
       return;
     }
 
@@ -1654,7 +1654,7 @@ export function VoiceCommandPage({
           <NoticeStrip
             tone="warning"
             title="AI Backend BLOCKED"
-            message="No live GEMINI_API_KEY is configured on the server. Add it in Settings > Secrets to enable real Voice Command, AI Manager, and Team Meeting replies. No fake AI responses will be generated."
+            message="No live AI Engine API key is configured on the server. Add it in Settings > Secrets to enable real Voice Command, AI Manager, and Team Meeting replies. No fake AI responses will be generated."
           />
         )}
         {!speech.isOnline && (
@@ -1666,9 +1666,9 @@ export function VoiceCommandPage({
         )}
         {!speech.recognitionSupported && (
           <NoticeStrip
-            tone="warning"
-            title="Speech Recognition Unsupported"
-            message="This browser does not expose SpeechRecognition / webkitSpeechRecognition. Voice input is honestly disabled — use the text input fallback below (or open in Chrome, Edge, or Safari)."
+            tone="info"
+            title="Voice Input Unavailable"
+            message="This browser does not expose SpeechRecognition. Use the text input below, or open in Chrome, Edge, or Safari for microphone dictation."
           />
         )}
         {speech.error && (

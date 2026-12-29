@@ -108,7 +108,7 @@ export function ReviewsPage({
               onChange={(e) => setRerunMode(e.target.value as ExecutionMode)}
               className="rounded-lg border border-slate-300 dark:border-[#2A3856] bg-white dark:bg-[#090E1C] px-3 py-2 text-xs font-medium text-slate-900 dark:text-slate-100"
             >
-              <option value="live">Live Gemini</option>
+              <option value="live">Live AI Engine</option>
               <option value="demo_simulated">Simulated Demo</option>
             </select>
           </div>

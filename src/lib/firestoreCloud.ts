@@ -1,6 +1,7 @@
 import {
   Timestamp,
   Unsubscribe,
+  arrayRemove,
   arrayUnion,
   collection,
   deleteDoc,
@@ -420,9 +421,10 @@ export function subscribeToWorkspaceCollections(
   const watch = <T>(
     colName: string,
     mapper: (id: string, d: Record<string, unknown>) => T,
-    deliver: (items: T[]) => void
+    deliver: (items: T[]) => void,
+    maxDocs = MAX_QUERY
   ) => {
-    const q = query(collection(db, colName), where('workspaceId', '==', safeWs), limit(MAX_QUERY));
+    const q = query(collection(db, colName), where('workspaceId', '==', safeWs), limit(maxDocs));
     unsubs.push(
       onSnapshot(
         q,
@@ -438,12 +440,12 @@ export function subscribeToWorkspaceCollections(
   watch('projects', mapProject, (items) => cb.onProjects(sortByIsoDesc(items)));
   watch('tasks', mapTask, (items) => cb.onTasks(sortByIsoDesc(items)));
   watch('messages', mapMessage, (items) =>
-    cb.onMessages([...items].sort((a, b) => a.createdAt.localeCompare(b.createdAt)))
+    cb.onMessages(items.sort((a, b) => a.createdAt.localeCompare(b.createdAt)))
   );
   watch('notifications', mapNotification, (items) => cb.onNotifications(sortByIsoDesc(items)));
-  watch('reviews', mapReview, (items) => cb.onReviews(sortByIsoDesc(items)));
-  watch('invitations', mapInvitation, (items) => cb.onInvitations(sortByIsoDesc(items)));
-  watch('activity_logs', mapActivityLog, (items) => cb.onActivityLogs(sortByIsoDesc(items)));
+  watch('reviews', mapReview, (items) => cb.onReviews(sortByIsoDesc(items)), 40);
+  watch('invitations', mapInvitation, (items) => cb.onInvitations(sortByIsoDesc(items)), 40);
+  watch('activity_logs', mapActivityLog, (items) => cb.onActivityLogs(sortByIsoDesc(items)), 40);
 
   return () => {
     unsubs.forEach((u) => {
@@ -570,7 +572,22 @@ export async function cloudUpdateMember(
 
 export async function cloudRemoveMember(workspaceId: string, targetUserId: string): Promise<void> {
   requireAuthUser();
-  await deleteDoc(doc(db, 'workspace_members', deterministicMemberId(workspaceId, targetUserId)));
+  const wsId = sanitizeDocId(workspaceId, 'ws');
+  const memberRef = doc(db, 'workspace_members', deterministicMemberId(wsId, targetUserId));
+  const wsRef = doc(db, 'workspaces', wsId);
+  const wsSnap = await getDoc(wsRef);
+  const currentMembers = wsSnap.exists() && Array.isArray(wsSnap.data()?.memberIds)
+    ? (wsSnap.data()!.memberIds as unknown[])
+    : [];
+  const batch = writeBatch(db);
+  batch.delete(memberRef);
+  if (currentMembers.includes(targetUserId)) {
+    batch.update(wsRef, {
+      memberIds: arrayRemove(targetUserId),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  await batch.commit();
 }
 
 export async function cloudCreateInvitation(input: {

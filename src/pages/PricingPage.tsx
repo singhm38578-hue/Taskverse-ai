@@ -23,8 +23,8 @@ export function PricingPage({
         '2 starter AI Agent blueprints + Team Builder',
         'Local workspace mode (browser storage)',
         '100 demo task credits (planning & dry-runs)',
-        'Centralized Gemini queue (25 req/hr per user)',
-        'Bring Your Own Gemini API Key (AES-256-GCM)',
+        'Centralized AI Engine queue (25 req/hr per user)',
+        'Bring Your Own AI Engine API Key (AES-256-GCM)',
         'Voice Command Center (browser Web Speech API)',
       ],
     },
@@ -71,8 +71,8 @@ export function PricingPage({
 
       <NoticeStrip
         tone="info"
-        title="Demo Credits vs. Live Gemini Quota"
-        message="Demo task credits (100 included) power safe local planning and dry-runs. Live AI requests use the centralized server queue (up to 25 req/hr per user and 60 req/hr per workspace) or your own encrypted Gemini BYOK key. Do not assume ₹0 provider cost without checking your Google AI billing console."
+        title="Demo Credits vs. Live AI Engine Quota"
+        message="Demo task credits (100 included) power safe local planning and dry-runs. Live AI requests use the centralized server queue (up to 25 req/hr per user and 60 req/hr per workspace) or your own encrypted AI Engine BYOK key. Do not assume ₹0 provider cost without checking your provider billing console."
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
@@ -152,7 +152,7 @@ export function PricingPage({
                 { name: 'Workspaces', free: 'Local + 1 cloud target', growth: '5 workspaces', ent: 'Unlimited' },
                 { name: 'Demo Task Credits', free: '100 credits', growth: '1,000 credits', ent: 'Custom' },
                 { name: 'Live AI Rate Limit', free: '25 req/hr · 60/hr WS', growth: 'Expanded limits', ent: 'Custom queue' },
-                { name: 'BYOK Gemini Key', free: 'AES-256-GCM supported', growth: 'Included', ent: 'Included' },
+                { name: 'BYOK AI Engine Key', free: 'AES-256-GCM supported', growth: 'Included', ent: 'Included' },
                 { name: 'Workflow Execution', free: 'Dry-run + Live Queue', growth: 'Scheduled runners', ent: 'Isolated runners' },
               ].map((row) => (
                 <tr key={row.name}>

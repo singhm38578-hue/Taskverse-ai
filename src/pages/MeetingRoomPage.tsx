@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   Camera,
   CameraOff,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Clock,
   Hand,
   History,
   ListChecks,
@@ -16,8 +19,11 @@ import {
   MicOff,
   Monitor,
   MonitorOff,
+  Pause,
   PhoneOff,
+  Play,
   Plus,
+  RotateCcw,
   Send,
   Settings2,
   Sparkles,
@@ -59,6 +65,17 @@ import { resolveAgentIdentity } from '../data/avatarIdentities';
 import type { SavedAgentIdentityRecord } from '../data/avatarIdentities';
 import { BusinessRoastPanel } from '../components/BusinessRoastPanel';
 import { ViralShareCardButton } from '../components/ViralShareCardModal';
+import type {
+  DiscussionConclusion,
+  DiscussionMessage,
+  DiscussionRecord,
+} from '../components/TeamDiscussionPanel';
+import {
+  AITeamRecord,
+  decodeTeamFromProject,
+  getAgentAvatarTone,
+  getAgentInitials,
+} from '../data/aiTeamTemplates';
 
 const LANGUAGE_OPTIONS: { code: VoiceLanguageCode; label: string }[] = [
   { code: 'en-IN', label: 'English (India)' },
@@ -119,6 +136,75 @@ function formatFriendlyMeetingError(raw: string): string {
   return msg;
 }
 
+const QUICK_TOPIC_PRESETS = [
+  'Plan next week priorities & assign tasks',
+  'Review campaign strategy & growth ideas',
+  'Audit blockers & confirm action plan',
+];
+
+const QUICK_DEBATE_PRESETS = [
+  'Should we focus on organic content or paid ads first?',
+  'Launch a minimal MVP this week or polish features first?',
+  'Prioritize customer retention over new user acquisition?',
+];
+
+const MAX_ROOM_MEETING_TURNS = 120;
+
+interface DebateQueueStep {
+  step: 'plan' | 'agent_turn' | 'moderate' | 'conclude';
+  round: number;
+  agentId?: string;
+  agentName?: string;
+  respondingToAgentId?: string;
+}
+
+function parseRetryAfterSeconds(res: Response, body: unknown): number {
+  const rec = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const fromBody = Number(rec.retryAfterSeconds);
+  if (Number.isFinite(fromBody) && fromBody > 0) {
+    return Math.min(300, Math.max(5, Math.ceil(fromBody)));
+  }
+  const hdr = res.headers.get('retry-after');
+  if (hdr) {
+    const parsed = Number(hdr);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.min(300, Math.max(5, Math.ceil(parsed)));
+    }
+  }
+  return 15;
+}
+
+function buildCompactRollingSummary(items: MeetingCaptionItem[]): string {
+  const nonSystem = items.filter((t) => t.speakerType !== 'system');
+  if (nonSystem.length === 0) return '';
+  const snippets = nonSystem
+    .slice(-12)
+    .map((t) => {
+      const clean = t.text.replace(/\s+/g, ' ').trim();
+      const first = clean.split(/(?<=[.!?])\s+/)[0] || clean;
+      return `${t.speakerName}: ${first.slice(0, 110)}`;
+    });
+  return snippets.join(' | ').slice(0, 900);
+}
+
+function extractDiscussionPoints(items: MeetingCaptionItem[]): { speaker: string; role?: string; point: string }[] {
+  const seen = new Set<string>();
+  const points: { speaker: string; role?: string; point: string }[] = [];
+  for (const t of items) {
+    if (t.speakerType === 'system' || t.speakerType === 'user') continue;
+    const clean = t.text.replace(/\s+/g, ' ').trim();
+    if (clean.length < 24) continue;
+    const firstSentence = clean.split(/(?<=[.!?])\s+/)[0] || clean;
+    const snippet = firstSentence.slice(0, 190);
+    const key = snippet.toLowerCase().slice(0, 48);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    points.push({ speaker: t.speakerName, role: t.agentRole, point: snippet });
+    if (points.length >= 6) break;
+  }
+  return points;
+}
+
 export function MeetingRoomPage({
   workspace,
   user,
@@ -160,9 +246,24 @@ export function MeetingRoomPage({
   autoOpenRoast?: boolean;
   onConsumeAutoOpenRoast?: () => void;
 }) {
-  const canManage = actorRole === 'Owner' || actorRole === 'Admin' || actorRole === 'Manager';
+  const isManagerOrAbove =
+    actorRole === 'Owner' || actorRole === 'Admin' || actorRole === 'Manager';
+  const canManage =
+    isManagerOrAbove ||
+    actorRole === 'Member' ||
+    actorRole === 'Contributor' ||
+    actorRole === 'Reviewer';
   const maxParticipants = 6;
   const [showRoastPanel, setShowRoastPanel] = useState(Boolean(autoOpenRoast));
+  const [meetingMode, setMeetingMode] = useState<'room' | 'debate'>('room');
+  const [debateRounds, setDebateRounds] = useState<1 | 2 | 3>(2);
+  const [debateRecord, setDebateRecord] = useState<DiscussionRecord | null>(null);
+  const [debateStepStatus, setDebateStepStatus] = useState<string | null>(null);
+  const [debateStances, setDebateStances] = useState<Record<string, string>>({});
+  const [debateCompleted, setDebateCompleted] = useState(false);
+  const [debatePausedForUser, setDebatePausedForUser] = useState(false);
+  const [quotaCooldownUntil, setQuotaCooldownUntil] = useState<number | null>(null);
+  const [quotaCooldownSec, setQuotaCooldownSec] = useState(0);
 
   useEffect(() => {
     if (autoOpenRoast) {
@@ -171,9 +272,28 @@ export function MeetingRoomPage({
     }
   }, [autoOpenRoast, onConsumeAutoOpenRoast]);
 
+  // Live countdown timer when provider returns 429 / quota limit
+  useEffect(() => {
+    if (!quotaCooldownUntil) {
+      setQuotaCooldownSec(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((quotaCooldownUntil - Date.now()) / 1000));
+      setQuotaCooldownSec(remaining);
+      if (remaining <= 0) {
+        setQuotaCooldownUntil(null);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [quotaCooldownUntil]);
+
   // Lobby / setup state
   const [title, setTitle] = useState('');
   const [objective, setObjective] = useState('');
+  const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [language, setLanguage] = useState<VoiceLanguageCode>('en-IN');
   const [preferEngine, setPreferEngine] = useState<'gemini_tts' | 'browser_tts'>('gemini_tts');
   const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>(() =>
@@ -188,6 +308,7 @@ export function MeetingRoomPage({
 
   // Live meeting state
   const [meetingActive, setMeetingActive] = useState(false);
+  const [meetingPaused, setMeetingPaused] = useState(false);
   const [meetingId, setMeetingId] = useState<string | null>(null);
   const [startedAt, setStartedAt] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -237,6 +358,10 @@ export function MeetingRoomPage({
   const lastSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const meetingActiveRef = useRef(meetingActive);
   meetingActiveRef.current = meetingActive;
+  const meetingPausedRef = useRef(meetingPaused);
+  meetingPausedRef.current = meetingPaused;
+  const pausedAtRef = useRef<number | null>(null);
+  const pausedAccumMsRef = useRef(0);
   const speakerOutputMutedRef = useRef(speakerOutputMuted);
   speakerOutputMutedRef.current = speakerOutputMuted;
   const mutedAgentIdsRef = useRef(mutedAgentIds);
@@ -246,6 +371,36 @@ export function MeetingRoomPage({
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const ownerVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const objectiveInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const setupSectionRef = useRef<HTMLDivElement | null>(null);
+  const debatePlanRef = useRef<DebateQueueStep[]>([]);
+  const debateCursorRef = useRef(0);
+  const debateRecordIdRef = useRef<string | null>(null);
+  const debateRunningRef = useRef(false);
+  const debateAbortedRef = useRef(false);
+  const debateCompletedRef = useRef(false);
+  debateCompletedRef.current = debateCompleted;
+  const meetingModeRef = useRef<'room' | 'debate'>('room');
+  meetingModeRef.current = meetingMode;
+  const startingRef = useRef(false);
+  const ttsCooldownUntilRef = useRef(0);
+  const ttsFallbackNotifiedRef = useRef(false);
+  const [showAllTranscript, setShowAllTranscript] = useState(false);
+  const [ttsCooldownActive, setTtsCooldownActive] = useState(false);
+  const ttsCooldownTimerRef = useRef<number | null>(null);
+  const stopReasonRef = useRef<string>('user_ended');
+
+  const handleSelectTargetSpeaker = useCallback((id: string) => {
+    setTargetSpeaker((prev) => (prev === id ? 'all' : id));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (ttsCooldownTimerRef.current !== null) {
+        window.clearTimeout(ttsCooldownTimerRef.current);
+      }
+    };
+  }, []);
 
   const isMobileBrowser = useMemo(
     () =>
@@ -267,14 +422,44 @@ export function MeetingRoomPage({
     });
   }, [agents, meetingActive]);
 
+  const availableTeams = useMemo<AITeamRecord[]>(
+    () =>
+      projects
+        .map((p) => decodeTeamFromProject(p, 'firestore_cloud'))
+        .filter((t): t is AITeamRecord => Boolean(t && !t.archived)),
+    [projects]
+  );
+
   const activeAgents = useMemo(
-    () => agents.filter((a) => selectedAgentIds.includes(a.id)),
+    () =>
+      selectedAgentIds
+        .map((id) => agents.find((a) => a.id === id))
+        .filter((a): a is AIAgent => Boolean(a)),
     [agents, selectedAgentIds]
   );
 
   const uninvitedAgents = useMemo(
     () => agents.filter((a) => !selectedAgentIds.includes(a.id)),
     [agents, selectedAgentIds]
+  );
+
+  const handleSelectAITeam = useCallback(
+    (team: AITeamRecord) => {
+      const validIds = team.members
+        .map((m) => m.agentId)
+        .filter((id) => agents.some((a) => a.id === id))
+        .slice(0, maxParticipants);
+      if (validIds.length === 0) {
+        onNotify('warning', `No active workspace agents match "${team.name}" yet.`);
+        return;
+      }
+      setSelectedTeamId(team.id);
+      setSelectedAgentIds(validIds);
+      setTitle(team.name);
+      setObjective(team.goal?.trim() || `${team.name} planning and coordination meeting`);
+      onNotify('success', `Selected "${team.name}" with ${validIds.length} AI member(s).`);
+    },
+    [agents, maxParticipants, onNotify]
   );
 
   // Load honest server voice/TTS/WebRTC status
@@ -352,19 +537,31 @@ export function MeetingRoomPage({
     [identitiesMap]
   );
 
-  // Meeting timer
+  // Meeting timer (pauses cleanly when meetingPaused is true)
   useEffect(() => {
     if (!meetingActive || !startedAt) {
       setElapsedSec(0);
+      pausedAtRef.current = null;
+      pausedAccumMsRef.current = 0;
       return;
     }
+    if (meetingPaused) {
+      if (pausedAtRef.current === null) pausedAtRef.current = Date.now();
+      return;
+    }
+    if (pausedAtRef.current !== null) {
+      pausedAccumMsRef.current += Date.now() - pausedAtRef.current;
+      pausedAtRef.current = null;
+    }
     const tick = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000)));
+      const elapsedMs =
+        Date.now() - new Date(startedAt).getTime() - pausedAccumMsRef.current;
+      setElapsedSec(Math.max(0, Math.floor(elapsedMs / 1000)));
     };
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [meetingActive, startedAt]);
+  }, [meetingActive, meetingPaused, startedAt]);
 
   // Attach real camera stream to <video>
   useEffect(() => {
@@ -422,6 +619,7 @@ export function MeetingRoomPage({
       transcriptOverride?: MeetingCaptionItem[]
     ) => {
       const hdrs = await getAuthHeaders();
+      const effectiveTranscript = transcriptOverride ?? transcript;
       const body = {
         id: override.id,
         workspaceId: workspace.id,
@@ -432,11 +630,19 @@ export function MeetingRoomPage({
         participantAgentIds: selectedAgentIds,
         participantNames: activeAgents.map((a) => a.name),
         agenda: override.agenda ?? agenda,
-        transcript: transcriptOverride ?? transcript,
+        transcript: effectiveTranscript,
         decisions: override.decisions ?? decisions,
         actionItems: override.actionItems ?? actionItems,
         summary: override.summary ?? summary,
         status: override.status,
+        mode: override.mode ?? meetingModeRef.current,
+        debateRounds:
+          (override.mode ?? meetingModeRef.current) === 'debate'
+            ? override.debateRounds ?? debateRounds
+            : undefined,
+        rollingSummary:
+          override.rollingSummary ?? buildCompactRollingSummary(effectiveTranscript),
+        stopReason: override.stopReason,
         startedAt: startedAt || new Date().toISOString(),
         endedAt: override.status === 'live' ? undefined : new Date().toISOString(),
       };
@@ -461,6 +667,7 @@ export function MeetingRoomPage({
       actionItems,
       activeAgents,
       agenda,
+      debateRounds,
       decisions,
       getAuthHeaders,
       language,
@@ -477,9 +684,9 @@ export function MeetingRoomPage({
   );
 
   /**
-   * Requests real Gemini TTS WAV audio for an AI speaker, plays sequentially via Web Audio
+   * Requests real AI Engine TTS WAV audio for an AI speaker, plays sequentially via Web Audio
    * AnalyserNode (driving real RMS mouth sync), and falls back transparently to browser SpeechSynthesis
-   * only if Gemini TTS errors or speaker picked Browser Speech.
+   * during TTS cooldown or if the speaker picked Browser Speech.
    */
   const speakAgentTurn = useCallback(
     async (opts: {
@@ -500,8 +707,9 @@ export function MeetingRoomPage({
       let audioBase64: string | undefined;
       let mimeType: string | undefined;
       let engineUsed: MeetingAudioEngine = 'browser_tts';
+      const ttsInCooldown = Date.now() < ttsCooldownUntilRef.current;
 
-      if (preferEngine === 'gemini_tts') {
+      if (preferEngine === 'gemini_tts' && !ttsInCooldown) {
         try {
           setRespondingSpeakerId(opts.speakerId);
           const hdrs = await getAuthHeaders();
@@ -526,13 +734,35 @@ export function MeetingRoomPage({
               audioBase64 = ttsData.audioBase64 as string;
               mimeType = (ttsData.mimeType as string) || 'audio/wav';
               engineUsed = 'gemini_tts';
+              ttsFallbackNotifiedRef.current = false;
             }
           } else if (abortTurnRef.current === opts.gen) {
             const errBody = await ttsRes.json().catch(() => ({}));
-            onNotify(
-              'info',
-              `Gemini TTS unavailable (${errBody?.code || ttsRes.status}) — playing via Browser Speech fallback.`
-            );
+            if (ttsRes.status === 429) {
+              const waitSec = parseRetryAfterSeconds(ttsRes, errBody);
+              ttsCooldownUntilRef.current = Date.now() + waitSec * 1000;
+              setTtsCooldownActive(true);
+              if (ttsCooldownTimerRef.current !== null) {
+                window.clearTimeout(ttsCooldownTimerRef.current);
+              }
+              ttsCooldownTimerRef.current = window.setTimeout(() => {
+                setTtsCooldownActive(false);
+                ttsCooldownTimerRef.current = null;
+              }, waitSec * 1000);
+              if (!ttsFallbackNotifiedRef.current) {
+                ttsFallbackNotifiedRef.current = true;
+                onNotify(
+                  'info',
+                  `AI voice quota reached — using Browser Speech for ${waitSec}s to preserve your meeting quota.`
+                );
+              }
+            } else if (!ttsFallbackNotifiedRef.current) {
+              ttsFallbackNotifiedRef.current = true;
+              onNotify(
+                'info',
+                `AI Engine voice unavailable (${errBody?.code || ttsRes.status}) — playing via Browser Speech fallback.`
+              );
+            }
           }
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') return 'text_only';
@@ -603,6 +833,8 @@ export function MeetingRoomPage({
   // Interrupt active AI speaker and cancel in-flight meeting fetch immediately (barge-in)
   const handleInterrupt = useCallback(() => {
     abortTurnRef.current += 1;
+    debateAbortedRef.current = true;
+    debateRunningRef.current = false;
     if (activeFetchAbortRef.current) {
       try {
         activeFetchAbortRef.current.abort();
@@ -620,17 +852,50 @@ export function MeetingRoomPage({
 
   const speechRef = useRef<ReturnType<typeof useVoiceSpeech> | null>(null);
 
+  const handleRateLimitError = useCallback((res: Response, body: unknown, fallbackMessage: string) => {
+    const waitSec = parseRetryAfterSeconds(res, body);
+    setQuotaCooldownUntil(Date.now() + waitSec * 1000);
+    setQuotaCooldownSec(waitSec);
+    stopReasonRef.current = 'quota_limit';
+    const rawMsg =
+      body && typeof body === 'object' && typeof (body as Record<string, unknown>).error === 'string'
+        ? String((body as Record<string, unknown>).error)
+        : fallbackMessage;
+    setErrorMsg(
+      `${formatFriendlyMeetingError(rawMsg)} Waiting ${waitSec}s before retrying.`
+    );
+  }, []);
+
   /**
-   * Core live conversational handler:
+   * Core live conversational handler (shared by Room Meeting AND user interruptions in Debate Mode):
    * - If targetSpeaker === 'all', calls AI Team Manager coordinator (/api/meeting/coordinate)
-   *   so ONLY relevant agents (1–2 max) speak sequentially with zero overlap!
-   * - If targetSpeaker === 'manager', only AI Team Manager replies.
-   * - If targetSpeaker === specific agentId, only that agent replies.
+   *   so ONLY relevant agents (1–2 max) speak sequentially with zero overlap.
+   * - Removed automatic extra manager synthesis call to cut quota usage per turn.
    */
   const sendOwnerMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text || !meetingActiveRef.current) return;
+      if (!text || !meetingActiveRef.current || ending) return;
+
+      if (quotaCooldownUntil && Date.now() < quotaCooldownUntil) {
+        const waitLeft = Math.max(1, Math.ceil((quotaCooldownUntil - Date.now()) / 1000));
+        setErrorMsg(`AI quota cooldown active — please wait ${waitLeft}s before sending again.`);
+        return;
+      }
+
+      if (meetingPausedRef.current) {
+        setMeetingPaused(false);
+      }
+
+      // If user speaks or types while an automated debate is running, pause debate cleanly so they can participate
+      if (
+        meetingModeRef.current === 'debate' &&
+        !debateCompletedRef.current &&
+        debateCursorRef.current < debatePlanRef.current.length
+      ) {
+        setDebatePausedForUser(true);
+        setDebateStepStatus('Paused for your input — tap Resume Debate when ready');
+      }
 
       // Block accidental duplicate sends (e.g. double-tap or duplicate speech onend)
       const normalized = text.toLowerCase().replace(/\s+/g, ' ');
@@ -643,7 +908,7 @@ export function MeetingRoomPage({
       // Unlock AudioContext inside user gesture before any async fetch (Android/Safari autoplay fix)
       void audio.unlockAudio();
 
-      if (inFlightRef.current || audio.activeSpeakerId) {
+      if (inFlightRef.current || audio.activeSpeakerId || debateRunningRef.current) {
         handleInterrupt();
       }
 
@@ -673,7 +938,7 @@ export function MeetingRoomPage({
         const wsCtx = buildWorkspaceContext();
         const availablePool = activeAgents.filter((a) => !disconnectedAgentIds.includes(a.id));
 
-        const historyPayload = currentTranscript.slice(-14).map((t) => ({
+        const historyPayload = currentTranscript.slice(-10).map((t) => ({
           speakerType: t.speakerType,
           speakerName: t.speakerName,
           agentRole: t.agentRole,
@@ -698,8 +963,8 @@ export function MeetingRoomPage({
               objective: objective.trim() || title.trim() || 'Team meeting',
               userFollowupText: text,
               language,
-              turnIndex: Math.min(12, currentTranscript.length),
-              maxTurns: 14,
+              turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, currentTranscript.length)),
+              maxTurns: MAX_ROOM_MEETING_TURNS,
               participants: availablePool.map((a) => {
                 const idt = getAgentIdentity(a);
                 return { id: a.id, name: idt.displayName, role: idt.roleTitle };
@@ -720,7 +985,11 @@ export function MeetingRoomPage({
           if (abortTurnRef.current !== gen) return;
           const data = await res.json();
           if (!res.ok) {
-            setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI agent.'));
+            if (res.status === 429) {
+              handleRateLimitError(res, data, 'AI quota limit reached.');
+            } else {
+              setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI agent.'));
+            }
             return;
           }
           const voiceName = agIdentity.voiceName || pickDeterministicVoice(agent.id);
@@ -747,6 +1016,12 @@ export function MeetingRoomPage({
             gen,
             signal: controller.signal,
           });
+          if (meetingId && abortTurnRef.current === gen) {
+            void saveMeetingToServer(
+              { id: meetingId, status: 'live' },
+              [...currentTranscript, agentTurn]
+            );
+          }
           return;
         }
 
@@ -762,8 +1037,8 @@ export function MeetingRoomPage({
               objective: objective.trim() || title.trim() || 'Team meeting',
               userFollowupText: text,
               language,
-              turnIndex: Math.min(12, currentTranscript.length),
-              maxTurns: 14,
+              turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, currentTranscript.length)),
+              maxTurns: MAX_ROOM_MEETING_TURNS,
               participants: availablePool.map((a) => ({ id: a.id, name: a.name, role: a.role })),
               transcript: historyPayload,
               workspaceContext: wsCtx,
@@ -773,7 +1048,11 @@ export function MeetingRoomPage({
           if (abortTurnRef.current !== gen) return;
           const data = await res.json();
           if (!res.ok) {
-            setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI Team Manager.'));
+            if (res.status === 429) {
+              handleRateLimitError(res, data, 'AI quota limit reached.');
+            } else {
+              setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI Team Manager.'));
+            }
             return;
           }
           const mgrTurn: MeetingCaptionItem = {
@@ -797,10 +1076,16 @@ export function MeetingRoomPage({
             gen,
             signal: controller.signal,
           });
+          if (meetingId && abortTurnRef.current === gen) {
+            void saveMeetingToServer(
+              { id: meetingId, status: 'live' },
+              [...currentTranscript, mgrTurn]
+            );
+          }
           return;
         }
 
-        // targetSpeaker === 'all' -> Smart AI Team Manager routing!
+        // targetSpeaker === 'all' -> Smart AI Team Manager routing (1-2 relevant specialists, zero overlap)
         setThinkingSpeakerId('manager');
         const coordRes = await fetch('/api/meeting/coordinate', {
           method: 'POST',
@@ -811,12 +1096,15 @@ export function MeetingRoomPage({
             objective: objective.trim() || title.trim() || 'Team meeting',
             userText: text,
             language,
-            participants: availablePool.map((a) => ({
-              id: a.id,
-              name: a.name,
-              role: a.role,
-              capabilities: a.capabilities,
-            })),
+            participants: availablePool.map((a) => {
+              const idt = getAgentIdentity(a);
+              return {
+                id: a.id,
+                name: idt.displayName,
+                role: idt.roleTitle,
+                capabilities: a.capabilities,
+              };
+            }),
             transcript: historyPayload,
             workspaceContext: wsCtx,
           }),
@@ -825,7 +1113,11 @@ export function MeetingRoomPage({
         if (abortTurnRef.current !== gen) return;
         const coord = await coordRes.json();
         if (!coordRes.ok) {
-          setErrorMsg(formatFriendlyMeetingError(coord?.error || 'AI Team Manager could not coordinate this turn.'));
+          if (coordRes.status === 429) {
+            handleRateLimitError(coordRes, coord, 'AI quota limit reached.');
+          } else {
+            setErrorMsg(formatFriendlyMeetingError(coord?.error || 'AI Team Manager could not coordinate this turn.'));
+          }
           return;
         }
 
@@ -873,8 +1165,8 @@ export function MeetingRoomPage({
               turnKind: 'agent_turn',
               objective: objective.trim() || title.trim() || 'Team meeting',
               language,
-              turnIndex: Math.min(12, rollingTranscript.length),
-              maxTurns: 14,
+              turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, rollingTranscript.length)),
+              maxTurns: MAX_ROOM_MEETING_TURNS,
               participants: availablePool.map((a) => {
                 const idt = getAgentIdentity(a);
                 return { id: a.id, name: idt.displayName, role: idt.roleTitle };
@@ -887,7 +1179,7 @@ export function MeetingRoomPage({
                 capabilities: ag.capabilities,
                 personalityContext: `Personality: ${agIdentity.personalityLabel} (${agIdentity.personalityTraits.join(', ')})\nCommunication Style: ${agIdentity.communicationStyle}\nGuidance: ${agIdentity.personalityInstructions}`,
               },
-              transcript: rollingTranscript.slice(-14).map((t) => ({
+              transcript: rollingTranscript.slice(-10).map((t) => ({
                 speakerType: t.speakerType,
                 speakerName: t.speakerName,
                 agentRole: t.agentRole,
@@ -900,7 +1192,11 @@ export function MeetingRoomPage({
           if (abortTurnRef.current !== gen) return;
           const agData = await agRes.json();
           if (!agRes.ok) {
-            setErrorMsg(formatFriendlyMeetingError(agData?.error || `${agIdentity.displayName} could not respond.`));
+            if (agRes.status === 429) {
+              handleRateLimitError(agRes, agData, 'AI quota limit reached.');
+            } else {
+              setErrorMsg(formatFriendlyMeetingError(agData?.error || `${agIdentity.displayName} could not respond.`));
+            }
             break;
           }
           const voiceName = agIdentity.voiceName || pickDeterministicVoice(ag.id);
@@ -953,12 +1249,15 @@ export function MeetingRoomPage({
       audio,
       buildWorkspaceContext,
       disconnectedAgentIds,
+      ending,
       getAgentIdentity,
       getAuthHeaders,
       handleInterrupt,
+      handleRateLimitError,
       language,
       meetingId,
       objective,
+      quotaCooldownUntil,
       saveMeetingToServer,
       speakAgentTurn,
       targetSpeaker,
@@ -968,6 +1267,349 @@ export function MeetingRoomPage({
       workspace.id,
     ]
   );
+
+  // Unified sequential Debate Meeting runner (runs inside the live Meeting Room studio!)
+  const runDebateLoop = useCallback(
+    async (opts: {
+      discussionId: string;
+      roomMeetingId: string;
+      rounds: 1 | 2 | 3;
+      concludeOnly?: boolean;
+    }) => {
+      if (debateRunningRef.current || !meetingActiveRef.current) return;
+      debateRunningRef.current = true;
+      debateAbortedRef.current = false;
+      inFlightRef.current = true;
+      setBusy(true);
+      setDebatePausedForUser(false);
+      setErrorMsg(null);
+      const gen = (abortTurnRef.current += 1);
+      const controller = new AbortController();
+      activeFetchAbortRef.current = controller;
+
+      try {
+        const hdrs = await getAuthHeaders();
+
+        while (
+          meetingActiveRef.current &&
+          !meetingPausedRef.current &&
+          !debateAbortedRef.current &&
+          abortTurnRef.current === gen
+        ) {
+          const stepItem = opts.concludeOnly
+            ? ({ step: 'conclude', round: opts.rounds } as DebateQueueStep)
+            : debatePlanRef.current[debateCursorRef.current];
+
+          if (!stepItem) break;
+
+          if (stepItem.step === 'plan') {
+            setThinkingSpeakerId('manager');
+            setDebateStepStatus('AI Manager framing debate & assigning stances…');
+          } else if (stepItem.step === 'agent_turn') {
+            setThinkingSpeakerId(stepItem.agentId || null);
+            setDebateStepStatus(
+              `Round ${stepItem.round}/${opts.rounds} · ${stepItem.agentName || 'Agent'} preparing argument…`
+            );
+          } else if (stepItem.step === 'moderate') {
+            setThinkingSpeakerId('manager');
+            setDebateStepStatus(`Round ${stepItem.round}/${opts.rounds} · AI Manager moderating…`);
+          } else if (stepItem.step === 'conclude') {
+            setThinkingSpeakerId('manager');
+            setDebateStepStatus('AI Manager writing final balanced conclusion…');
+          }
+
+          const res = await fetch('/api/discussions/turn', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...hdrs },
+            signal: controller.signal,
+            body: JSON.stringify({
+              workspaceId: workspace.id,
+              discussionId: opts.discussionId,
+              step: stepItem.step,
+              round: stepItem.round,
+              agentId: stepItem.agentId,
+              respondingToAgentId: stepItem.respondingToAgentId,
+            }),
+          });
+
+          setThinkingSpeakerId(null);
+          if (abortTurnRef.current !== gen || debateAbortedRef.current) break;
+
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (res.status === 429) {
+              handleRateLimitError(res, data, 'AI quota limit reached during debate.');
+              setMeetingPaused(true);
+              setDebateStepStatus('Paused — AI quota limit reached. Resume after countdown.');
+              const failTurn: MeetingCaptionItem = {
+                id: `mt-${Date.now()}-q429`,
+                speakerType: 'system',
+                speakerName: 'Meeting System',
+                text: `Debate paused honestly before ${stepItem.agentName || stepItem.step} because the AI quota limit was reached.`,
+                language,
+                timestamp: new Date().toISOString(),
+              };
+              appendTurn(failTurn);
+              void saveMeetingToServer(
+                {
+                  id: opts.roomMeetingId,
+                  status: 'live',
+                  mode: 'debate',
+                  debateRounds: opts.rounds,
+                  stopReason: 'quota_limit',
+                },
+                [...transcriptRef.current, failTurn]
+              );
+              break;
+            }
+
+            // Non-429 honest failure: never pretend the agent spoke!
+            const errText = formatFriendlyMeetingError(
+              data?.error || `${stepItem.agentName || 'AI speaker'} could not complete this turn.`
+            );
+            const sysNote: MeetingCaptionItem = {
+              id: `mt-${Date.now()}-fail`,
+              speakerType: 'system',
+              speakerName: 'Meeting System',
+              text: `${stepItem.agentName || 'AI Manager'} did not respond: ${errText}`,
+              language,
+              timestamp: new Date().toISOString(),
+            };
+            appendTurn(sysNote);
+            setErrorMsg(errText);
+            if (!opts.concludeOnly) {
+              debateCursorRef.current += 1;
+            }
+            if (stepItem.step === 'conclude' || opts.concludeOnly) {
+              setDebateStepStatus('Could not generate conclusion yet — retry or leave to save transcript.');
+              break;
+            }
+            continue;
+          }
+
+          if (data.discussion) {
+            const disc = data.discussion as DiscussionRecord;
+            setDebateRecord(disc);
+            if (Array.isArray(disc.participantAgents)) {
+              const stanceMap: Record<string, string> = {};
+              for (const p of disc.participantAgents) {
+                if (p.stanceLabel) stanceMap[p.id] = p.stanceLabel;
+              }
+              if (Object.keys(stanceMap).length > 0) {
+                setDebateStances(stanceMap);
+              }
+            }
+          }
+
+          const msg = data.message as DiscussionMessage | undefined;
+          let createdTurn: MeetingCaptionItem | null = null;
+          if (msg && msg.text) {
+            const isMgr = msg.speakerType === 'manager';
+            const matchedAgent = !isMgr && msg.agentId
+              ? activeAgents.find((a) => a.id === msg.agentId)
+              : undefined;
+            const idt = matchedAgent ? getAgentIdentity(matchedAgent) : null;
+            const speakerName = isMgr ? 'AI Team Manager' : idt?.displayName || msg.agentName;
+            const voiceName = isMgr
+              ? 'Kore'
+              : idt?.voiceName || pickDeterministicVoice(msg.agentId || msg.agentName);
+            const roleLabel = isMgr
+              ? msg.messageKind === 'conclusion'
+                ? 'Debate Conclusion'
+                : 'Debate Moderator'
+              : `${idt?.roleTitle || msg.agentRole}${msg.stance ? ` · ${msg.stance}` : ''}`;
+
+            createdTurn = {
+              id: `mt-${Date.now()}-${isMgr ? 'mgr' : msg.agentId || 'ag'}`,
+              speakerType: isMgr ? 'manager' : 'agent',
+              speakerName,
+              agentId: msg.agentId,
+              agentRole: roleLabel,
+              text: msg.text,
+              language,
+              voiceName,
+              timestamp: msg.timestamp || new Date().toISOString(),
+            };
+            appendTurn(createdTurn);
+          }
+
+          const nextTranscript = createdTurn
+            ? [...transcriptRef.current, createdTurn]
+            : transcriptRef.current;
+
+          if (stepItem.step === 'conclude' || opts.concludeOnly) {
+            const concl = data.conclusion as DiscussionConclusion | undefined;
+            const finalSum = concl?.summary || msg?.text || '';
+            const mappedDecisions: MeetingDecisionItem[] = [];
+            if (concl?.recommendedDecision) {
+              mappedDecisions.push({
+                id: `dec-rec-${Date.now()}`,
+                text: `Recommended: ${concl.recommendedDecision}`,
+                owner: 'AI Team Manager',
+                createdAt: new Date().toISOString(),
+              });
+            }
+            for (const agr of (concl?.agreements || []).slice(0, 3)) {
+              mappedDecisions.push({
+                id: `dec-agr-${Date.now()}-${mappedDecisions.length}`,
+                text: `Agreement: ${agr}`,
+                createdAt: new Date().toISOString(),
+              });
+            }
+            for (const dis of (concl?.disagreements || []).slice(0, 2)) {
+              mappedDecisions.push({
+                id: `dec-dis-${Date.now()}-${mappedDecisions.length}`,
+                text: `Open disagreement: ${dis}`,
+                createdAt: new Date().toISOString(),
+              });
+            }
+            const mappedActions: MeetingActionItem[] = (concl?.actionItems || []).map((it) => ({
+              id: it.id,
+              title: it.title,
+              description: it.description,
+              assigneeRole: it.assigneeRole,
+              priority: it.priority,
+              createdInWorkspace: it.createdInWorkspace,
+            }));
+
+            setSummary(finalSum);
+            setDecisions(mappedDecisions);
+            setActionItems(mappedActions);
+            setSideTab('manager');
+            setDebateCompleted(true);
+            setDebateStepStatus('Debate concluded — review summary or continue asking questions.');
+            stopReasonRef.current = 'debate_completed';
+            debateCursorRef.current = debatePlanRef.current.length;
+
+            void saveMeetingToServer(
+              {
+                id: opts.roomMeetingId,
+                status: 'completed',
+                mode: 'debate',
+                debateRounds: opts.rounds,
+                summary: finalSum,
+                decisions: mappedDecisions,
+                actionItems: mappedActions,
+                stopReason: 'debate_completed',
+              },
+              nextTranscript
+            );
+            onNotify('success', 'Debate concluded and saved to Meeting History.');
+          } else {
+            debateCursorRef.current += 1;
+            void saveMeetingToServer(
+              {
+                id: opts.roomMeetingId,
+                status: 'live',
+                mode: 'debate',
+                debateRounds: opts.rounds,
+              },
+              nextTranscript
+            );
+          }
+
+          if (createdTurn && abortTurnRef.current === gen && !debateAbortedRef.current) {
+            const matchedAgent = createdTurn.agentId
+              ? activeAgents.find((a) => a.id === createdTurn.agentId)
+              : undefined;
+            const idt = matchedAgent ? getAgentIdentity(matchedAgent) : null;
+            await speakAgentTurn({
+              turnId: createdTurn.id,
+              speakerId: createdTurn.speakerType === 'manager' ? 'manager' : createdTurn.agentId || 'agent',
+              speakerName: createdTurn.speakerName,
+              isManager: createdTurn.speakerType === 'manager',
+              text: createdTurn.text,
+              voiceName: createdTurn.voiceName || 'Kore',
+              style: idt?.speechStyleHint,
+              gen,
+              signal: controller.signal,
+            });
+          }
+
+          if (stepItem.step === 'conclude' || opts.concludeOnly) break;
+        }
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
+          setThinkingSpeakerId(null);
+          setErrorMsg(
+            formatFriendlyMeetingError(err instanceof Error ? err.message : 'Debate turn failed.')
+          );
+          setDebateStepStatus('Paused due to connection issue — tap Resume Debate to continue.');
+        }
+      } finally {
+        debateRunningRef.current = false;
+        if (activeFetchAbortRef.current === controller) {
+          activeFetchAbortRef.current = null;
+        }
+        if (abortTurnRef.current === gen) {
+          setBusy(false);
+          inFlightRef.current = false;
+        }
+      }
+    },
+    [
+      activeAgents,
+      appendTurn,
+      getAgentIdentity,
+      getAuthHeaders,
+      handleRateLimitError,
+      language,
+      onNotify,
+      saveMeetingToServer,
+      speakAgentTurn,
+      workspace.id,
+    ]
+  );
+
+  const handleResumeDebate = useCallback(() => {
+    if (
+      meetingModeRef.current !== 'debate' ||
+      !debateRecordIdRef.current ||
+      !meetingId ||
+      debateCompletedRef.current
+    ) {
+      return;
+    }
+    if (quotaCooldownUntil && Date.now() < quotaCooldownUntil) {
+      const waitLeft = Math.max(1, Math.ceil((quotaCooldownUntil - Date.now()) / 1000));
+      setErrorMsg(`AI quota cooldown active — wait ${waitLeft}s before resuming.`);
+      return;
+    }
+    setMeetingPaused(false);
+    setDebatePausedForUser(false);
+    void audio.unlockAudio();
+    void runDebateLoop({
+      discussionId: debateRecordIdRef.current,
+      roomMeetingId: meetingId,
+      rounds: debateRounds,
+    });
+  }, [audio, debateRounds, meetingId, quotaCooldownUntil, runDebateLoop]);
+
+  const handleConcludeDebateNow = useCallback(() => {
+    if (
+      meetingModeRef.current !== 'debate' ||
+      !debateRecordIdRef.current ||
+      !meetingId ||
+      debateCompletedRef.current
+    ) {
+      return;
+    }
+    if (quotaCooldownUntil && Date.now() < quotaCooldownUntil) {
+      const waitLeft = Math.max(1, Math.ceil((quotaCooldownUntil - Date.now()) / 1000));
+      setErrorMsg(`AI quota cooldown active — wait ${waitLeft}s before generating conclusion.`);
+      return;
+    }
+    handleInterrupt();
+    setMeetingPaused(false);
+    setDebatePausedForUser(false);
+    void audio.unlockAudio();
+    void runDebateLoop({
+      discussionId: debateRecordIdRef.current,
+      roomMeetingId: meetingId,
+      rounds: debateRounds,
+      concludeOnly: true,
+    });
+  }, [audio, debateRounds, handleInterrupt, meetingId, quotaCooldownUntil, runDebateLoop]);
 
   const speech = useVoiceSpeech({
     language,
@@ -1031,6 +1673,8 @@ export function MeetingRoomPage({
   useEffect(() => {
     return () => {
       abortTurnRef.current += 1;
+      debateAbortedRef.current = true;
+      debateRunningRef.current = false;
       if (activeFetchAbortRef.current) {
         try {
           activeFetchAbortRef.current.abort();
@@ -1043,17 +1687,62 @@ export function MeetingRoomPage({
     };
   }, []);
 
+  const handleTogglePauseMeeting = () => {
+    if (!meetingActiveRef.current || ending) return;
+    if (meetingPausedRef.current) {
+      if (quotaCooldownUntil && Date.now() < quotaCooldownUntil) {
+        const waitLeft = Math.max(1, Math.ceil((quotaCooldownUntil - Date.now()) / 1000));
+        setErrorMsg(`AI quota cooldown active — wait ${waitLeft}s before resuming.`);
+        return;
+      }
+      setMeetingPaused(false);
+      if (
+        meetingModeRef.current === 'debate' &&
+        !debateCompletedRef.current &&
+        debateRecordIdRef.current &&
+        meetingId &&
+        debateCursorRef.current < debatePlanRef.current.length &&
+        !debatePausedForUser
+      ) {
+        onNotify('info', 'Debate resumed.');
+        void runDebateLoop({
+          discussionId: debateRecordIdRef.current,
+          roomMeetingId: meetingId,
+          rounds: debateRounds,
+        });
+      } else {
+        onNotify('info', 'Meeting resumed.');
+      }
+      return;
+    }
+    handleInterrupt();
+    speech.stopListening();
+    audio.stopMicMeter();
+    setMeetingPaused(true);
+    if (meetingModeRef.current === 'debate' && !debateCompletedRef.current) {
+      setDebateStepStatus('Debate paused — tap Resume to continue from the next speaker.');
+    }
+    onNotify('info', 'Meeting paused — mic and AI replies are on hold.');
+  };
+
   const handleToggleMic = async () => {
     if (speech.isListening) {
       speech.stopListening();
       audio.stopMicMeter();
       return;
     }
+    if (meetingPausedRef.current) {
+      setMeetingPaused(false);
+    }
     // Unlock audio inside user gesture so subsequent AI TTS playback works on mobile/Safari
     void audio.unlockAudio();
     // Barge-in if an AI agent is speaking when owner turns on mic!
-    if (audio.activeSpeakerId || inFlightRef.current) {
+    if (audio.activeSpeakerId || inFlightRef.current || debateRunningRef.current) {
       handleInterrupt();
+      if (meetingModeRef.current === 'debate' && !debateCompletedRef.current) {
+        setDebatePausedForUser(true);
+        setDebateStepStatus('Paused for your voice input — tap Resume Debate after asking.');
+      }
     }
     const ok = await speech.requestMicPermission();
     if (!ok) return;
@@ -1064,35 +1753,86 @@ export function MeetingRoomPage({
     }
   };
 
-  // Start meeting & trigger AI Team Manager welcome
-  const handleStartMeeting = async () => {
-    if (inFlightRef.current || meetingActiveRef.current) return;
+  const moveSelectedAgent = (agentId: string, dir: -1 | 1) => {
+    setSelectedAgentIds((prev) => {
+      const idx = prev.indexOf(agentId);
+      if (idx === -1) return prev;
+      const nextIdx = idx + dir;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
+
+  // Start unified Room Meeting or Debate Meeting inside the live Meeting Room studio
+  const handleStartMeeting = async (forcedMode?: 'room' | 'debate') => {
+    if (startingRef.current || inFlightRef.current || meetingActiveRef.current) return;
+    const modeToStart = forcedMode ?? meetingMode;
+    setMeetingMode(modeToStart);
+    meetingModeRef.current = modeToStart;
+
     if (!canManage) {
-      setErrorMsg('Only Owner, Admin, or Manager can start a meeting room.');
+      setErrorMsg('Guests and Viewers cannot start a meeting room.');
       return;
     }
-    if (objective.trim().length < 3) {
-      setErrorMsg('Enter a clear meeting objective (at least 3 characters).');
+    if (quotaCooldownUntil && Date.now() < quotaCooldownUntil) {
+      const waitLeft = Math.max(1, Math.ceil((quotaCooldownUntil - Date.now()) / 1000));
+      setErrorMsg(`AI quota cooldown active — wait ${waitLeft}s before starting.`);
+      return;
+    }
+
+    const minTopicLen = modeToStart === 'debate' ? 4 : 3;
+    if (objective.trim().length < minTopicLen) {
+      setErrorMsg(
+        modeToStart === 'debate'
+          ? 'Enter a debate topic (at least 4 characters) or pick a quick debate topic below.'
+          : 'Enter a short meeting topic (at least 3 characters) or tap a quick topic below.'
+      );
+      objectiveInputRef.current?.focus();
+      objectiveInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    if (modeToStart === 'debate' && activeAgents.length < 2) {
+      setErrorMsg('Select at least 2 AI agents for a Debate Meeting.');
       return;
     }
     if (activeAgents.length === 0) {
-      setErrorMsg('Select at least one AI agent to join the meeting.');
+      setErrorMsg(
+        agents.length === 0
+          ? 'No AI agents found in this workspace yet. Add agents in AI Team Builder first.'
+          : 'Select at least one AI agent to join the meeting.'
+      );
       return;
     }
 
-    // Release any active pre-meeting mic test stream before joining (prevents Android dual-stream mic lock)
+    startingRef.current = true;
     stopMicTest();
-
-    // Unlock audio immediately inside user click gesture
     void audio.unlockAudio();
 
     setErrorMsg(null);
     audio.clearPlaybackError();
     audio.clearMicError();
+    stopReasonRef.current = 'user_ended';
+    ttsFallbackNotifiedRef.current = false;
+
     const id = `mtg-${Date.now()}`;
     const startIso = new Date().toISOString();
     setMeetingId(id);
     setStartedAt(startIso);
+    pausedAtRef.current = null;
+    pausedAccumMsRef.current = 0;
+    setMeetingPaused(false);
+    setDebateCompleted(false);
+    setDebatePausedForUser(false);
+    setDebateStances({});
+    setDebateRecord(null);
+    setDebateStepStatus(null);
+    debatePlanRef.current = [];
+    debateCursorRef.current = 0;
+    debateRecordIdRef.current = null;
+    debateAbortedRef.current = false;
     setMeetingActive(true);
     setTranscript([]);
     setDecisions([]);
@@ -1105,7 +1845,6 @@ export function MeetingRoomPage({
     setConfirmEnd(false);
     lastSentRef.current = { text: '', at: 0 };
 
-    // Save Firestore conversation stub if signed in (honest, non-blocking)
     void saveVoiceConversationDoc({
       id,
       workspaceId: workspace.id,
@@ -1116,6 +1855,100 @@ export function MeetingRoomPage({
       turnCount: 0,
     }).catch(() => undefined);
 
+    if (modeToStart === 'debate') {
+      try {
+        setBusy(true);
+        inFlightRef.current = true;
+        setThinkingSpeakerId('manager');
+        setDebateStepStatus('Setting up Debate Meeting…');
+        const hdrs = await getAuthHeaders();
+        const participantAgents = activeAgents.map((a) => {
+          const idt = getAgentIdentity(a);
+          return {
+            id: a.id,
+            name: idt.displayName,
+            role: idt.roleTitle,
+            capabilities: a.capabilities,
+            instructions: a.instructions,
+          };
+        });
+        const createRes = await fetch('/api/discussions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...hdrs },
+          body: JSON.stringify({
+            workspaceId: workspace.id,
+            teamId: selectedTeamId || 'meeting-room-agents',
+            teamName: availableTeams.find((t) => t.id === selectedTeamId)?.name || 'Meeting Room AI Team',
+            mode: 'debate',
+            topic: objective.trim(),
+            language,
+            participantAgents,
+            maxRounds: debateRounds,
+            status: 'running',
+          }),
+        });
+        const createData = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !createData?.discussion?.id) {
+          setThinkingSpeakerId(null);
+          setBusy(false);
+          inFlightRef.current = false;
+          setErrorMsg(formatFriendlyMeetingError(createData?.error || 'Could not initialize Debate Meeting.'));
+          return;
+        }
+        const disc = createData.discussion as DiscussionRecord;
+        setDebateRecord(disc);
+        debateRecordIdRef.current = disc.id;
+
+        // Build deterministic sequential step queue respecting user's speaking order
+        const queue: DebateQueueStep[] = [{ step: 'plan', round: 1 }];
+        let prevAgentId: string | undefined;
+        for (let r = 1; r <= debateRounds; r += 1) {
+          for (const ag of participantAgents) {
+            queue.push({
+              step: 'agent_turn',
+              round: r,
+              agentId: ag.id,
+              agentName: ag.name,
+              respondingToAgentId: prevAgentId,
+            });
+            prevAgentId = ag.id;
+          }
+          queue.push({ step: 'moderate', round: r });
+        }
+        queue.push({ step: 'conclude', round: debateRounds });
+        debatePlanRef.current = queue;
+        debateCursorRef.current = 0;
+
+        void saveMeetingToServer(
+          {
+            id,
+            status: 'live',
+            mode: 'debate',
+            debateRounds,
+          },
+          []
+        );
+
+        inFlightRef.current = false;
+        setBusy(false);
+        setThinkingSpeakerId(null);
+        await runDebateLoop({
+          discussionId: disc.id,
+          roomMeetingId: id,
+          rounds: debateRounds,
+        });
+      } catch (err) {
+        setThinkingSpeakerId(null);
+        setBusy(false);
+        inFlightRef.current = false;
+        setErrorMsg(formatFriendlyMeetingError(err instanceof Error ? err.message : 'Unable to start debate.'));
+      } finally {
+        startingRef.current = false;
+      }
+      return;
+    }
+
+    // Normal Room Meeting greeting
     inFlightRef.current = true;
     setBusy(true);
     const gen = (abortTurnRef.current += 1);
@@ -1135,7 +1968,7 @@ export function MeetingRoomPage({
           objective: objective.trim(),
           language,
           turnIndex: 1,
-          maxTurns: 14,
+          maxTurns: MAX_ROOM_MEETING_TURNS,
           participants: activeAgents.map((a) => ({ id: a.id, name: a.name, role: a.role })),
           transcript: [],
           workspaceContext: buildWorkspaceContext(),
@@ -1145,12 +1978,16 @@ export function MeetingRoomPage({
       if (abortTurnRef.current !== gen) return;
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(
-          formatFriendlyMeetingError(
-            data?.error ||
-              'Could not start AI Team Manager greeting. You can still speak or type below, or leave and retry.'
-          )
-        );
+        if (res.status === 429) {
+          handleRateLimitError(res, data, 'AI quota limit reached.');
+        } else {
+          setErrorMsg(
+            formatFriendlyMeetingError(
+              data?.error ||
+                'Could not start AI Team Manager greeting. You can still speak or type below, or leave and retry.'
+            )
+          );
+        }
         return;
       }
       const welcomeTurn: MeetingCaptionItem = {
@@ -1164,7 +2001,7 @@ export function MeetingRoomPage({
         timestamp: new Date().toISOString(),
       };
       setTranscript([welcomeTurn]);
-      void saveMeetingToServer({ id, status: 'live' }, [welcomeTurn]);
+      void saveMeetingToServer({ id, status: 'live', mode: 'room' }, [welcomeTurn]);
       await speakAgentTurn({
         turnId: welcomeTurn.id,
         speakerId: 'manager',
@@ -1180,6 +2017,7 @@ export function MeetingRoomPage({
       setThinkingSpeakerId(null);
       setErrorMsg(formatFriendlyMeetingError(err instanceof Error ? err.message : 'Unable to reach meeting server.'));
     } finally {
+      startingRef.current = false;
       if (activeFetchAbortRef.current === controller) {
         activeFetchAbortRef.current = null;
       }
@@ -1192,6 +2030,7 @@ export function MeetingRoomPage({
 
   // Extract decisions, summary, and tasks from live or completed transcript
   const handleExtractIntelligence = async () => {
+    if (extracting) return;
     if (transcript.length === 0) {
       onNotify('warning', 'Hold a conversation first before extracting decisions and tasks.');
       return;
@@ -1234,8 +2073,18 @@ export function MeetingRoomPage({
   };
 
   const handleCreateSingleTask = (item: MeetingActionItem, targetList: 'live' | 'history') => {
-    const matchedAgent = item.assigneeRole
-      ? agents.find((a) => a.role.toLowerCase().includes(item.assigneeRole!.toLowerCase()))
+    if (item.createdInWorkspace) return;
+    const targetRoleLower = (item.assigneeRole || '').toLowerCase();
+    const matchedAgent = targetRoleLower
+      ? agents.find((a) => {
+          const idt = getAgentIdentity(a);
+          return (
+            a.role.toLowerCase().includes(targetRoleLower) ||
+            a.name.toLowerCase().includes(targetRoleLower) ||
+            idt.roleTitle.toLowerCase().includes(targetRoleLower) ||
+            idt.displayName.toLowerCase().includes(targetRoleLower)
+          );
+        }) || activeAgents[0] || agents[0]
       : activeAgents[0] || agents[0];
     onCreateTask({
       title: item.title,
@@ -1251,24 +2100,39 @@ export function MeetingRoomPage({
       requiresHumanApproval: true,
     });
     if (targetList === 'live') {
-      setActionItems((prev) =>
-        prev.map((a) => (a.id === item.id ? { ...a, createdInWorkspace: true } : a))
+      const nextItems = actionItems.map((a) =>
+        a.id === item.id ? { ...a, createdInWorkspace: true } : a
       );
+      setActionItems(nextItems);
+      if (meetingId) {
+        void saveMeetingToServer(
+          { id: meetingId, status: 'live', actionItems: nextItems },
+          transcriptRef.current
+        );
+      }
     } else if (viewingHistory) {
       const updated: MeetingRoomRecord = {
         ...viewingHistory,
         actionItems: viewingHistory.actionItems.map((a) =>
           a.id === item.id ? { ...a, createdInWorkspace: true } : a
         ),
+        updatedAt: new Date().toISOString(),
       };
       setViewingHistory(updated);
       setHistory((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      void getAuthHeaders().then((hdrs) =>
+        fetch('/api/meeting/history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...hdrs },
+          body: JSON.stringify(updated),
+        }).catch(() => undefined)
+      );
     }
     onNotify('success', `Task "${item.title}" added to Workspace Task Manager.`);
   };
 
   // End meeting -> extract summary & decisions -> persist to server & Firestore
-  const handleEndMeeting = async () => {
+  const handleEndMeeting = async (options?: { skipExtract?: boolean }) => {
     if (!meetingId) {
       setMeetingActive(false);
       setConfirmEnd(false);
@@ -1285,9 +2149,17 @@ export function MeetingRoomPage({
     let finalDecisions = decisions;
     let finalItems = actionItems;
     let savedOk = false;
+    const isQuotaSkip = quotaCooldownUntil !== null && Date.now() < quotaCooldownUntil;
+    const finalStatus: MeetingRoomRecord['status'] =
+      stopReasonRef.current === 'quota_limit' ? 'ended_early' : 'completed';
 
     try {
-      if (transcript.length >= 2) {
+      if (
+        !options?.skipExtract &&
+        !isQuotaSkip &&
+        !debateCompletedRef.current &&
+        transcript.length >= 2
+      ) {
         try {
           const hdrs = await getAuthHeaders();
           const res = await fetch('/api/meeting/extract-intelligence', {
@@ -1297,7 +2169,7 @@ export function MeetingRoomPage({
               workspaceId: workspace.id,
               objective: objective.trim() || title.trim() || 'Team meeting',
               language,
-              transcript: transcript.map((t) => ({
+              transcript: transcript.slice(-24).map((t) => ({
                 speakerType: t.speakerType,
                 speakerName: t.speakerName,
                 agentRole: t.agentRole,
@@ -1325,10 +2197,13 @@ export function MeetingRoomPage({
         savedOk = await saveMeetingToServer(
           {
             id: meetingId,
-            status: 'completed',
+            status: finalStatus,
+            mode: meetingModeRef.current,
+            debateRounds: meetingModeRef.current === 'debate' ? debateRounds : undefined,
             summary: finalSummary,
             decisions: finalDecisions,
             actionItems: finalItems,
+            stopReason: stopReasonRef.current,
           },
           transcript
         );
@@ -1349,7 +2224,46 @@ export function MeetingRoomPage({
         totalEstimatedTokens: 0,
       }).catch(() => undefined);
     } finally {
+      const completedRecord: MeetingRoomRecord | null =
+        transcript.length >= 2
+          ? {
+              id: meetingId,
+              workspaceId: workspace.id,
+              createdByUid: user?.id || 'owner',
+              createdByName: user?.name || user?.email || 'Owner',
+              createdByRole: actorRole,
+              title: title.trim() || objective.trim().slice(0, 72) || 'AI Team Meeting',
+              objective: objective.trim() || title.trim() || 'AI Team Meeting',
+              language,
+              participantAgentIds: selectedAgentIds,
+              participantNames: activeAgents.map((a) => getAgentIdentity(a).displayName),
+              agenda,
+              transcript,
+              decisions: finalDecisions,
+              actionItems: finalItems,
+              summary: finalSummary || 'Meeting ended. Review the transcript and action items below.',
+              status: finalStatus,
+              mode: meetingModeRef.current,
+              debateRounds: meetingModeRef.current === 'debate' ? debateRounds : undefined,
+              rollingSummary: buildCompactRollingSummary(transcript),
+              stopReason: stopReasonRef.current,
+              startedAt: startedAt || new Date().toISOString(),
+              endedAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              turnCount: transcript.filter((t) => t.speakerType !== 'system').length,
+            }
+          : null;
       setEnding(false);
+      setMeetingPaused(false);
+      setDebateCompleted(false);
+      setDebatePausedForUser(false);
+      setDebateStepStatus(null);
+      setDebateStances({});
+      debatePlanRef.current = [];
+      debateCursorRef.current = 0;
+      debateRecordIdRef.current = null;
+      pausedAtRef.current = null;
+      pausedAccumMsRef.current = 0;
       setMeetingActive(false);
       setConfirmEnd(false);
       setTargetSpeaker('all');
@@ -1361,10 +2275,16 @@ export function MeetingRoomPage({
       audio.clearPlaybackError();
       inFlightRef.current = false;
       lastSentRef.current = { text: '', at: 0 };
+      if (completedRecord) {
+        setViewingHistory(completedRecord);
+      }
       if (savedOk) {
-        onNotify('success', 'Meeting ended and transcript saved to workspace history.');
+        onNotify(
+          'success',
+          `${meetingModeRef.current === 'debate' ? 'Debate' : 'Meeting'} ended and results saved to workspace history.`
+        );
       } else {
-        onNotify('warning', 'Meeting ended. Could not persist transcript to server history.');
+        onNotify('warning', 'Meeting ended. Results are shown below (server history save unavailable).');
       }
       void loadHistory();
     }
@@ -1432,7 +2352,7 @@ export function MeetingRoomPage({
     if (audio.activeSpeakerId === id) return 'speaking';
     if (respondingSpeakerId === id) return 'responding';
     if (thinkingSpeakerId === id) return 'thinking';
-    if (speech.isListening) return 'listening';
+    if (speech.isListening && (targetSpeaker === 'all' || targetSpeaker === id)) return 'listening';
     return 'idle';
   };
 
@@ -1446,7 +2366,13 @@ export function MeetingRoomPage({
         engine: null as MeetingAudioEngine | null,
       };
     }
-    const activeTurn = [...transcript].reverse().find((t) => t.speakerType !== 'system');
+    let activeTurn: MeetingCaptionItem | undefined;
+    for (let i = transcript.length - 1; i >= 0; i -= 1) {
+      if (transcript[i].speakerType !== 'system') {
+        activeTurn = transcript[i];
+        break;
+      }
+    }
     if (!activeTurn) return null;
     return {
       speakerName: activeTurn.speakerName,
@@ -1476,8 +2402,7 @@ export function MeetingRoomPage({
         ? 'Requires HTTPS'
         : 'Not checked yet';
 
-    const joinDisabled =
-      !canManage || busy || objective.trim().length < 3 || selectedAgentIds.length === 0;
+    const joinDisabled = !canManage || busy;
 
     return (
       <div className="space-y-6 pb-8">
@@ -1491,10 +2416,55 @@ export function MeetingRoomPage({
               Meet with your AI Manager and selected team using voice or text. Only text transcripts and decisions are saved.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Voice: Gemini TTS ({statusInfo?.ttsModel || 'gemini-3.8-flash-lite-tts'}) with Browser Speech fallback · Multi-human remote video requires WebRTC signaling infrastructure.
+              AI Voice Collaboration (Single-user ↔ AI Team) · Engine: AI Engine ({statusInfo?.ttsModel || 'ai-voice'}) with Browser Speech fallback · Multi-human WebRTC calling requires signaling &amp; STUN/TURN infrastructure (not included).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={joinDisabled}
+              onClick={() => void handleStartMeeting('room')}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                meetingMode === 'room'
+                  ? 'bg-violet-600 hover:bg-violet-500 text-white shadow-md shadow-violet-950/25'
+                  : 'border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#0D1426] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#17223B]'
+              }`}
+            >
+              {busy && meetingMode === 'room' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Video className="h-4 w-4" />
+              )}
+              Room Meeting
+            </button>
+            <button
+              type="button"
+              disabled={joinDisabled}
+              onClick={() => {
+                if (meetingMode === 'debate' && objective.trim().length >= 4 && activeAgents.length >= 2) {
+                  void handleStartMeeting('debate');
+                  return;
+                }
+                setMeetingMode('debate');
+                setErrorMsg(null);
+                window.setTimeout(() => {
+                  setupSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  objectiveInputRef.current?.focus();
+                }, 60);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                meetingMode === 'debate'
+                  ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-950/30'
+                  : 'border border-violet-300 dark:border-violet-700/70 bg-violet-50 dark:bg-violet-950/40 text-violet-800 dark:text-violet-200 hover:bg-violet-100 dark:hover:bg-violet-900/50'
+              }`}
+            >
+              {busy && meetingMode === 'debate' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <MessageSquare className="h-4 w-4" />
+              )}
+              Debate Meeting
+            </button>
             <button
               type="button"
               onClick={() => setShowRoastPanel((v) => !v)}
@@ -1539,8 +2509,8 @@ export function MeetingRoomPage({
         )}
 
         {!canManage && (
-          <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
-            Your workspace role is <strong>{actorRole}</strong>. Only Owner, Admin, or Manager can start, end, or delete meetings.
+          <div className="rounded-xl border border-slate-200 dark:border-[#1E2942] bg-slate-50/80 dark:bg-[#0F1629] px-4 py-3 text-sm text-slate-700 dark:text-slate-300">
+            Your workspace role is <strong>{actorRole}</strong>. You can view saved meeting history, summaries, and transcripts on the right. Guests and Viewers cannot host, end, or delete meetings.
           </div>
         )}
 
@@ -1572,15 +2542,55 @@ export function MeetingRoomPage({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Main Pre-Meeting Flow */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-5">
-            {/* Step 1: Meeting Topic & Optional Settings */}
-            <section className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-5 space-y-4">
-              <div className="space-y-1">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                  1. What do you want to discuss?
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Give your AI team a short goal so they can prepare and stay focused.
-                </p>
+            {/* Step 1: Meeting Mode & Topic */}
+            <section
+              ref={setupSectionRef}
+              className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-5 space-y-4 scroll-mt-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    {meetingMode === 'debate'
+                      ? '1. Debate topic & mode'
+                      : '1. What do you want to discuss?'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {meetingMode === 'debate'
+                      ? 'Both modes share the same live voice room, AI avatars, mic, and saved history.'
+                      : 'Give your AI team a short goal so they can prepare and stay focused.'}
+                  </p>
+                </div>
+
+                <div className="inline-flex rounded-xl border border-slate-200 dark:border-[#23314F] bg-slate-100 dark:bg-[#090E1C] p-1 shrink-0 self-start">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMeetingMode('room');
+                      setErrorMsg(null);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                      meetingMode === 'room'
+                        ? 'bg-violet-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Room Meeting
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMeetingMode('debate');
+                      setErrorMsg(null);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                      meetingMode === 'debate'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Debate Meeting
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-3">
@@ -1589,13 +2599,37 @@ export function MeetingRoomPage({
                     Meeting objective
                   </label>
                   <textarea
+                    ref={objectiveInputRef}
                     id="mtg-obj"
                     rows={2}
                     value={objective}
-                    onChange={(e) => setObjective(e.target.value)}
-                    placeholder="e.g. Plan our product launch tasks for next week"
+                    onChange={(e) => {
+                      setObjective(e.target.value);
+                      if (errorMsg && e.target.value.trim().length >= 3) setErrorMsg(null);
+                    }}
+                    placeholder={
+                      meetingMode === 'debate'
+                        ? 'e.g. Should we launch a free tier or paid-only plan first?'
+                        : 'e.g. Plan our product launch tasks for next week'
+                    }
                     className="w-full rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500"
                   />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                    {meetingMode === 'debate' ? 'Debate ideas:' : 'Quick topics:'}
+                  </span>
+                  {(meetingMode === 'debate' ? QUICK_DEBATE_PRESETS : QUICK_TOPIC_PRESETS).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setObjective(preset)}
+                      className="rounded-lg border border-slate-200 dark:border-[#23314F] bg-slate-50 dark:bg-[#090E1C] hover:border-violet-400 dark:hover:border-violet-500 px-2.5 py-1 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer transition-colors"
+                    >
+                      {preset}
+                    </button>
+                  ))}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1662,7 +2696,7 @@ export function MeetingRoomPage({
                           }
                           className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-2.5 py-2 text-sm text-slate-900 dark:text-white"
                         >
-                          <option value="gemini_tts">Gemini TTS</option>
+                          <option value="gemini_tts">AI Engine</option>
                           <option value="browser_tts">Browser Speech</option>
                         </select>
                       </div>
@@ -1735,13 +2769,73 @@ export function MeetingRoomPage({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                    2. Your AI Team ({selectedAgentIds.length}/{maxParticipants})
+                    2. Select an AI Team ({selectedAgentIds.length}/{maxParticipants} members)
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    AI Team Manager leads automatically. Tap any team member to include or remove them.
+                    Pick an existing AI Team to load its members and goal in one click, or toggle individual agents below. AI Team Manager always joins to coordinate.
                   </p>
                 </div>
               </div>
+
+              {availableTeams.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Workspace AI Teams
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {availableTeams.map((team) => {
+                      const isActiveTeam = selectedTeamId === team.id;
+                      const memberCount = team.members.filter((m) =>
+                        agents.some((a) => a.id === m.agentId)
+                      ).length;
+                      return (
+                        <button
+                          key={team.id}
+                          type="button"
+                          onClick={() => handleSelectAITeam(team)}
+                          className={`rounded-xl border px-3.5 py-3 text-left transition-colors cursor-pointer ${
+                            isActiveTeam
+                              ? 'border-violet-500 bg-violet-50/80 dark:bg-violet-950/35'
+                              : 'border-slate-200 dark:border-[#1E2942] bg-slate-50/60 dark:bg-[#090E1C] hover:border-violet-400 dark:hover:border-violet-500/70'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {team.name}
+                            </span>
+                            <span className="text-[11px] font-medium text-violet-700 dark:text-violet-300 shrink-0">
+                              {memberCount} AI
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                            {team.goal || `${team.category} team led by ${team.leaderName}`}
+                          </p>
+                          {team.members.length > 0 && (
+                            <div className="flex items-center gap-1 mt-2">
+                              {team.members.slice(0, 5).map((m) => (
+                                <span
+                                  key={m.agentId}
+                                  title={`${m.agentName} (${m.assignedRole})`}
+                                  className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold ${getAgentAvatarTone(
+                                    m.agentId
+                                  )}`}
+                                >
+                                  {getAgentInitials(m.agentName)}
+                                </span>
+                              ))}
+                              {team.members.length > 5 && (
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400 ml-1">
+                                  +{team.members.length - 5}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {agents.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-300 dark:border-[#23314F] p-6 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -1799,6 +2893,83 @@ export function MeetingRoomPage({
                       />
                     );
                   })}
+                </div>
+              )}
+
+              {meetingMode === 'debate' && (
+                <div className="pt-4 border-t border-slate-200 dark:border-[#1E2942] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Debate Rounds &amp; Speaking Order
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Agents speak one at a time in order; fewer rounds use less AI quota.
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-[#23314F] bg-slate-50 dark:bg-[#090E1C] p-1">
+                      {([1, 2, 3] as const).map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => setDebateRounds(r)}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                            debateRounds === r
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {r} {r === 1 ? 'Round' : 'Rounds'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {activeAgents.length > 0 && (
+                    <div className="space-y-1.5">
+                      {activeAgents.map((ag, idx) => {
+                        const idt = getAgentIdentity(ag);
+                        return (
+                          <div
+                            key={ag.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] px-3 py-1.5 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400 w-5 shrink-0">
+                                #{idx + 1}
+                              </span>
+                              <span className="font-semibold text-slate-900 dark:text-white truncate">
+                                {idt.displayName}
+                              </span>
+                              <span className="text-slate-500 dark:text-slate-400 truncate hidden sm:inline">
+                                · {idt.roleTitle}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => moveSelectedAgent(ag.id, -1)}
+                                aria-label={`Move ${idt.displayName} up`}
+                                className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === activeAgents.length - 1}
+                                onClick={() => moveSelectedAgent(ag.id, 1)}
+                                aria-label={`Move ${idt.displayName} down`}
+                                className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -1881,15 +3052,35 @@ export function MeetingRoomPage({
             <div className="flex flex-col sm:flex-row sm:items-center gap-3">
               <button
                 type="button"
-                disabled={joinDisabled}
-                onClick={() => void handleStartMeeting()}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-8 py-3 text-base font-semibold text-white shadow-lg shadow-violet-900/30 whitespace-nowrap cursor-pointer"
+                disabled={joinDisabled || quotaCooldownSec > 0}
+                onClick={() => void handleStartMeeting(meetingMode)}
+                className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] rounded-xl disabled:opacity-50 px-8 py-3 text-base font-semibold text-white shadow-lg whitespace-nowrap cursor-pointer ${
+                  meetingMode === 'debate'
+                    ? 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-900/30'
+                    : 'bg-violet-600 hover:bg-violet-500 shadow-violet-900/30'
+                }`}
               >
-                {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Video className="h-5 w-5" />}
-                Join Meeting
+                {busy ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : meetingMode === 'debate' ? (
+                  <MessageSquare className="h-5 w-5" />
+                ) : (
+                  <Video className="h-5 w-5" />
+                )}
+                {quotaCooldownSec > 0
+                  ? `Wait ${quotaCooldownSec}s (Quota)`
+                  : meetingMode === 'debate'
+                  ? 'Start Debate Meeting'
+                  : 'Join Room Meeting'}
               </button>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {objective.trim().length < 3
+                {meetingMode === 'debate'
+                  ? objective.trim().length < 4
+                    ? 'Enter a debate topic above to begin.'
+                    : selectedAgentIds.length < 2
+                    ? 'Select at least 2 AI team members for a debate.'
+                    : `${selectedAgentIds.length} AI debaters · ${debateRounds} round(s) · AI Manager moderates live.`
+                  : objective.trim().length < 3
                   ? 'Enter a short discussion topic above to join.'
                   : selectedAgentIds.length === 0
                   ? 'Select at least one AI team member to join.'
@@ -1908,7 +3099,7 @@ export function MeetingRoomPage({
 
               {history.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400 py-8 text-center">
-                  Past meetings appear here with transcripts, decisions, and tasks.
+                  Past meetings and debates appear here with transcripts, decisions, and tasks.
                 </p>
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-[#1E2942] max-h-[540px] overflow-y-auto pr-1">
@@ -1920,7 +3111,9 @@ export function MeetingRoomPage({
                             {m.title}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {m.mode === 'debate' ? 'Debate · ' : 'Room · '}
                             {new Date(m.startedAt).toLocaleDateString()} · {m.turnCount} turns · {m.status}
+                            {m.stopReason === 'quota_limit' ? ' (quota paused)' : ''}
                           </div>
                         </div>
                       </div>
@@ -1935,7 +3128,8 @@ export function MeetingRoomPage({
                         >
                           View Transcript
                         </button>
-                        {canManage && (
+                        {canManage &&
+                          (isManagerOrAbove || (Boolean(user?.id) && m.createdByUid === user?.id)) && (
                           confirmDeleteId === m.id ? (
                             <span className="ml-auto inline-flex items-center gap-2">
                               <button
@@ -2029,9 +3223,48 @@ export function MeetingRoomPage({
                     </div>
                   </div>
                 )}
+                {viewingHistory.participantNames && viewingHistory.participantNames.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-300">AI Participants</div>
+                    <div className="flex flex-wrap gap-1.5 text-[11px] text-slate-300">
+                      <span className="rounded-md border border-violet-700/50 bg-violet-950/50 px-2 py-0.5 text-violet-200">
+                        AI Team Manager
+                      </span>
+                      {viewingHistory.participantNames.map((nm) => (
+                        <span
+                          key={nm}
+                          className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200"
+                        >
+                          {nm}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {(() => {
+                  const pts = extractDiscussionPoints(viewingHistory.transcript);
+                  if (pts.length === 0) return null;
+                  return (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-cyan-300">
+                        Important Discussion Points ({pts.length})
+                      </div>
+                      {pts.map((pt, idx) => (
+                        <div
+                          key={`${pt.speaker}-${idx}`}
+                          className="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2 text-xs text-slate-200"
+                        >
+                          <span className="font-semibold text-cyan-200">{pt.speaker}</span>
+                          {pt.role ? <span className="text-slate-400"> ({pt.role})</span> : null}:{' '}
+                          {pt.point}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
                 {viewingHistory.decisions.length > 0 && (
                   <div className="space-y-2">
-                    <div className="text-xs font-semibold text-emerald-300">Key Decisions</div>
+                    <div className="text-xs font-semibold text-emerald-300">Decisions Made ({viewingHistory.decisions.length})</div>
                     {viewingHistory.decisions.map((d) => (
                       <div key={d.id} className="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2 text-xs text-slate-200">
                         • {d.text}{d.owner ? ` (${d.owner})` : ''}
@@ -2041,18 +3274,23 @@ export function MeetingRoomPage({
                 )}
                 {viewingHistory.actionItems.length > 0 && (
                   <div className="space-y-2">
-                    <div className="text-xs font-semibold text-amber-300">Action Items</div>
+                    <div className="text-xs font-semibold text-amber-300">
+                      Assigned Tasks &amp; Pending Actions ({viewingHistory.actionItems.filter((a) => !a.createdInWorkspace).length} pending)
+                    </div>
                     {viewingHistory.actionItems.map((it) => (
                       <div key={it.id} className="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2.5 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
+                        <div className="min-w-0 space-y-0.5">
                           <div className="text-xs font-semibold text-white">{it.title}</div>
                           <div className="text-[11px] text-slate-400">{it.description}</div>
+                          <div className="text-[10px] text-slate-400">
+                            Responsible: <span className="text-slate-200">{it.assigneeRole || 'AI Team'}</span> · Priority: <span className="text-slate-200">{it.priority}</span> · Status: <span className={it.createdInWorkspace ? 'text-emerald-400' : 'text-amber-300'}>{it.createdInWorkspace ? 'Task created' : 'Pending action'}</span>
+                          </div>
                         </div>
                         <button
                           type="button"
                           disabled={it.createdInWorkspace}
                           onClick={() => handleCreateSingleTask(it, 'history')}
-                          className="shrink-0 rounded-lg bg-violet-600 disabled:bg-emerald-700/50 px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+                          className="shrink-0 min-h-[36px] rounded-lg bg-violet-600 disabled:bg-emerald-700/50 px-3 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
                         >
                           {it.createdInWorkspace ? 'Created' : 'Create Task'}
                         </button>
@@ -2117,7 +3355,17 @@ export function MeetingRoomPage({
             {transcript.length === 0 ? (
               <p className="text-slate-400 text-center py-8">Waiting for the meeting to begin...</p>
             ) : (
-              transcript.map((t) => (
+              <>
+                {!showAllTranscript && transcript.length > 60 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllTranscript(true)}
+                    className="w-full rounded-xl border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-[11px] font-medium text-violet-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    Show {transcript.length - 60} earlier turns
+                  </button>
+                )}
+                {(showAllTranscript || transcript.length <= 60 ? transcript : transcript.slice(-60)).map((t) => (
                 <div
                   key={t.id}
                   className={`rounded-xl border p-3 space-y-1 ${
@@ -2138,11 +3386,12 @@ export function MeetingRoomPage({
                   <p className="text-slate-200 leading-relaxed whitespace-pre-wrap">{t.text}</p>
                   {t.audioEngine && (
                     <div className="text-[10px] text-slate-400">
-                      Audio: {t.audioEngine === 'gemini_tts' ? `Gemini TTS (${t.voiceName || 'AI'})` : t.audioEngine === 'browser_tts' ? 'Browser Speech' : 'Text only'}
+                      Audio: {t.audioEngine === 'gemini_tts' ? `AI Engine (${t.voiceName || 'AI'})` : t.audioEngine === 'browser_tts' ? 'Browser Speech' : 'Text only'}
                     </div>
                   )}
                 </div>
-              ))
+                ))}
+              </>
             )}
             <div ref={transcriptEndRef} />
           </>
@@ -2413,11 +3662,14 @@ export function MeetingRoomPage({
                   <div key={it.id} className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-2">
                     <div className="font-semibold text-white">{it.title}</div>
                     <p className="text-[11px] text-slate-400">{it.description}</p>
+                    <div className="text-[10px] text-slate-400">
+                      Owner: <span className="text-slate-200">{it.assigneeRole || 'AI Team'}</span> · {it.priority} · {it.createdInWorkspace ? <span className="text-emerald-400">Created</span> : <span className="text-amber-300">Pending</span>}
+                    </div>
                     <button
                       type="button"
                       disabled={it.createdInWorkspace}
                       onClick={() => handleCreateSingleTask(it, 'live')}
-                      className="rounded-lg bg-violet-600 disabled:bg-emerald-700/60 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                      className="min-h-[36px] rounded-lg bg-violet-600 disabled:bg-emerald-700/60 px-3 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
                     >
                       {it.createdInWorkspace ? 'Added to Task Manager' : 'Create Task in Workspace'}
                     </button>
@@ -2460,6 +3712,7 @@ export function MeetingRoomPage({
           : 'AI Agent';
       return { text: `${name} is thinking…`, tone: 'thinking' as const };
     }
+    if (meetingPaused) return { text: 'Meeting paused — tap Resume to continue', tone: 'muted' as const };
     if (speech.isListening) return { text: 'Listening to you…', tone: 'listening' as const };
     if (speakerOutputMuted) return { text: 'AI audio is muted — text replies only', tone: 'muted' as const };
     return { text: 'Ready — tap Mic ON or type a message below', tone: 'neutral' as const };
@@ -2472,8 +3725,13 @@ export function MeetingRoomPage({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="text-sm sm:text-base font-bold truncate">
-              {title.trim() || objective.trim() || 'AI Team Meeting'}
+              {title.trim() || objective.trim() || (meetingMode === 'debate' ? 'AI Debate Meeting' : 'AI Team Meeting')}
             </h1>
+            <span className="text-[11px] font-semibold text-indigo-300 shrink-0 hidden sm:inline">
+              {meetingMode === 'debate'
+                ? `Debate · ${debateRecord?.currentRound || 1}/${debateRounds}`
+                : 'Room'}
+            </span>
             <span className="font-mono tabular-nums text-xs text-slate-400 shrink-0">
               {formatDuration(elapsedSec)}
             </span>
@@ -2492,8 +3750,10 @@ export function MeetingRoomPage({
           </span>
           <span className="hidden md:inline text-slate-500">·</span>
           <span className="hidden md:inline text-slate-300 whitespace-nowrap">
-            {audio.activeEngineUsed === 'gemini_tts' || preferEngine === 'gemini_tts'
-              ? 'Gemini TTS'
+            {ttsCooldownActive
+              ? 'Browser Speech'
+              : audio.activeEngineUsed === 'gemini_tts' || preferEngine === 'gemini_tts'
+              ? 'AI Engine'
               : 'Browser Speech'}
           </span>
           <button
@@ -2505,6 +3765,22 @@ export function MeetingRoomPage({
           </button>
         </div>
       </div>
+
+      {/* Quota Cooldown Banner (honest 429 recovery) */}
+      {quotaCooldownSec > 0 && (
+        <div
+          role="status"
+          className="px-4 py-2.5 bg-amber-950/75 border-b border-amber-700/70 text-xs sm:text-sm text-amber-100 flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Clock className="h-4 w-4 text-amber-300 shrink-0" />
+            <span>
+              AI quota cooldown active — next request available in{' '}
+              <strong className="font-mono tabular-nums">{quotaCooldownSec}s</strong>. Your meeting is safely open.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Inline errors */}
       {(errorMsg || speech.error || audio.micError || audio.playbackError || audio.cameraError || audio.screenError) && (
@@ -2572,19 +3848,50 @@ export function MeetingRoomPage({
               }`}
             />
           )}
-          <span className="truncate">{activeSpeakerLabel.text}</span>
+          <span className="truncate">
+            {debateStepStatus && meetingMode === 'debate' && !audio.activeSpeakerId && !respondingSpeakerId
+              ? debateStepStatus
+              : activeSpeakerLabel.text}
+          </span>
         </div>
 
-        {(audio.activeSpeakerId || busy) && (
-          <button
-            type="button"
-            onClick={handleInterrupt}
-            className="inline-flex items-center gap-1 min-h-[32px] rounded-lg bg-amber-600 hover:bg-amber-500 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Square className="h-3 w-3 fill-current" />
-            Stop AI
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {meetingMode === 'debate' &&
+            debateCompleted && (
+              <button
+                type="button"
+                onClick={() => void handleEndMeeting({ skipExtract: true })}
+                className="inline-flex items-center gap-1 min-h-[32px] rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+              >
+                <CheckCircle2 className="h-3 w-3" />
+                View Results
+              </button>
+            )}
+          {meetingMode === 'debate' &&
+            !debateCompleted &&
+            (debatePausedForUser || (meetingPaused && quotaCooldownSec === 0)) &&
+            debateCursorRef.current < debatePlanRef.current.length && (
+              <button
+                type="button"
+                disabled={busy || quotaCooldownSec > 0}
+                onClick={handleResumeDebate}
+                className="inline-flex items-center gap-1 min-h-[32px] rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Resume Debate
+              </button>
+            )}
+          {(audio.activeSpeakerId || busy) && (
+            <button
+              type="button"
+              onClick={handleInterrupt}
+              className="inline-flex items-center gap-1 min-h-[32px] rounded-lg bg-amber-600 hover:bg-amber-500 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+            >
+              <Square className="h-3 w-3 fill-current" />
+              Stop AI
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Main Stage + Side Panel */}
@@ -2674,18 +3981,19 @@ export function MeetingRoomPage({
               audioLevel={audio.activeSpeakerId === 'manager' ? audio.outputLevel : 0}
               audioEngine={audio.activeSpeakerId === 'manager' ? audio.activeEngineUsed : null}
               isSelectedTarget={targetSpeaker === 'manager'}
-              onClick={() => setTargetSpeaker((prev) => (prev === 'manager' ? 'all' : 'manager'))}
+              onSelect={handleSelectTargetSpeaker}
             />
 
             {/* Invited AI Agent Avatars */}
             {activeAgents.map((ag) => {
               const idt = getAgentIdentity(ag);
+              const stance = meetingMode === 'debate' ? debateStances[ag.id] : undefined;
               return (
                 <MeetingAvatar
                   key={ag.id}
                   agentKey={ag.id}
                   name={idt.displayName}
-                  role={idt.roleTitle}
+                  role={stance ? `${idt.roleTitle} · ${stance}` : idt.roleTitle}
                   personalityLabel={idt.personalityLabel}
                   voiceName={idt.voiceName}
                   avatarConfig={idt.avatarConfig}
@@ -2693,7 +4001,7 @@ export function MeetingRoomPage({
                   audioLevel={audio.activeSpeakerId === ag.id ? audio.outputLevel : 0}
                   audioEngine={audio.activeSpeakerId === ag.id ? audio.activeEngineUsed : null}
                   isSelectedTarget={targetSpeaker === ag.id}
-                  onClick={() => setTargetSpeaker((prev) => (prev === ag.id ? 'all' : ag.id))}
+                  onSelect={handleSelectTargetSpeaker}
                 />
               );
             })}
@@ -2709,7 +4017,7 @@ export function MeetingRoomPage({
                     <span className="text-slate-400 font-normal">· {latestCaption.role}</span>
                     {latestCaption.engine && (
                       <span className="text-slate-500 font-normal">
-                        · {latestCaption.engine === 'gemini_tts' ? 'Gemini TTS' : latestCaption.engine === 'browser_tts' ? 'Browser Speech' : 'Text only'}
+                        · {latestCaption.engine === 'gemini_tts' ? 'AI Engine' : latestCaption.engine === 'browser_tts' ? 'Browser Speech' : 'Text only'}
                       </span>
                     )}
                     {audio.queueLength > 0 && (
@@ -2726,6 +4034,23 @@ export function MeetingRoomPage({
             </div>
           </div>
 
+          {/* Text Fallback Notice when Mic is Denied / Unavailable / Unsupported */}
+          {(speech.permissionState === 'blocked' ||
+            speech.permissionState === 'denied' ||
+            speech.permissionState === 'unavailable' ||
+            speech.permissionState === 'unsupported' ||
+            speech.permissionState === 'insecure_context') && (
+            <div className="rounded-lg border border-amber-700/50 bg-amber-950/35 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+              {speech.permissionState === 'blocked' || speech.permissionState === 'denied'
+                ? 'Microphone access is blocked/denied in this browser. Allow mic permission in browser settings, or continue talking by typing below.'
+                : speech.permissionState === 'unavailable'
+                ? 'No microphone detected on this device. You can continue the meeting normally using text below.'
+                : speech.permissionState === 'insecure_context'
+                ? 'Voice input requires HTTPS. Use the text message box below to collaborate with your AI team.'
+                : 'Speech recognition is not supported in this browser. Type your message below to continue.'}
+            </div>
+          )}
+
           {/* Quick Inline Message Input (always usable even without mic!) */}
           <form
             onSubmit={(e) => {
@@ -2739,13 +4064,18 @@ export function MeetingRoomPage({
               aria-label="Select speaker target"
               value={targetSpeaker}
               onChange={(e) => setTargetSpeaker(e.target.value)}
-              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs sm:text-sm text-white sm:max-w-[155px]"
+              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs sm:text-sm text-white sm:max-w-[175px]"
             >
               <option value="all">@All Team</option>
               <option value="manager">@AI Manager</option>
-              {activeAgents.map((a) => (
-                <option key={a.id} value={a.id}>@{a.name}</option>
-              ))}
+              {activeAgents.map((a) => {
+                const idt = getAgentIdentity(a);
+                return (
+                  <option key={a.id} value={a.id}>
+                    @{idt.displayName}
+                  </option>
+                );
+              })}
             </select>
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <input
@@ -2800,12 +4130,51 @@ export function MeetingRoomPage({
           className={`inline-flex items-center justify-center gap-2 min-h-[44px] rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer ${
             speech.isListening
               ? 'bg-cyan-600 hover:bg-cyan-500 text-white'
+              : speech.permissionState === 'blocked' || speech.permissionState === 'denied'
+              ? 'bg-amber-900/70 hover:bg-amber-800 text-amber-100 border border-amber-700/60'
               : 'bg-slate-800 hover:bg-slate-700 text-white'
           }`}
         >
           {speech.isListening ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-          <span>{speech.isListening ? 'Mic ON' : 'Mic OFF'}</span>
+          <span>
+            {speech.isListening
+              ? 'Mic ON'
+              : speech.permissionState === 'blocked' || speech.permissionState === 'denied'
+              ? 'Mic Blocked'
+              : speech.permissionState === 'unavailable'
+              ? 'No Mic'
+              : speech.permissionState === 'unsupported'
+              ? 'Text Only'
+              : 'Mic OFF'}
+          </span>
         </button>
+
+        <button
+          type="button"
+          disabled={meetingPaused && quotaCooldownSec > 0}
+          onClick={handleTogglePauseMeeting}
+          className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+            meetingPaused
+              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              : 'bg-slate-800 hover:bg-slate-700 text-white'
+          }`}
+          aria-label={meetingPaused ? 'Resume meeting' : 'Pause meeting'}
+        >
+          {meetingPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+          <span>{meetingPaused ? (quotaCooldownSec > 0 ? `Wait ${quotaCooldownSec}s` : 'Resume') : 'Pause'}</span>
+        </button>
+
+        {meetingMode === 'debate' && !debateCompleted && debateRecordIdRef.current && (
+          <button
+            type="button"
+            disabled={quotaCooldownSec > 0}
+            onClick={handleConcludeDebateNow}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-white whitespace-nowrap cursor-pointer"
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            <span>Conclude</span>
+          </button>
+        )}
 
         {(audio.activeSpeakerId || busy) && (
           <button
@@ -3025,12 +4394,12 @@ export function MeetingRoomPage({
                   onChange={(e) => setPreferEngine(e.target.value === 'browser_tts' ? 'browser_tts' : 'gemini_tts')}
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
                 >
-                  <option value="gemini_tts">Gemini TTS (Real AI Audio + Amplitude Sync)</option>
+                  <option value="gemini_tts">AI Engine (Real AI Audio + Amplitude Sync)</option>
                   <option value="browser_tts">Browser SpeechSynthesis (Local Fallback)</option>
                 </select>
               </div>
               <p className="text-[11px] text-slate-400 pt-1">
-                No audio or video is recorded or uploaded to storage. Speech synthesis uses your configured server Gemini key securely without exposing secrets.
+                No audio or video is recorded or uploaded to storage. Speech synthesis uses your configured server AI Engine key securely without exposing secrets.
               </p>
             </div>
           </div>

@@ -518,7 +518,7 @@ export function createInitialState(): AppState {
         priority: 'Medium',
         status: 'Pending',
         boardStatus: 'To Do',
-        deliverableSummary: 'Ready to run in AI Manager or Task Details with live Gemini or Simulated Demo Mode.',
+        deliverableSummary: 'Ready to run in AI Manager or Task Details with live AI Engine or Simulated Demo Mode.',
         demoCreditsEstimated: 3,
         dueDate: '2026-12-30',
         createdAt: '2026-12-20T15:30:00Z',

@@ -1,9 +1,12 @@
 import crypto from 'crypto';
 import {
+  MIN_REQUEST_DELAY_MS,
   REQUEST_TIMEOUT_MS,
   executeGeminiInteraction,
+  getProviderCooldownState,
   getProviderStatus,
   resolveAudioClientForUser,
+  runThroughQueueAndRetry,
 } from './aiEngine.ts';
 
 export const TTS_MODEL_NAME = 'gemini-3.8-flash-lite-tts';
@@ -20,8 +23,8 @@ export function pickAgentVoice(agentKey: string, isManager = false): AgentTtsVoi
 }
 
 export const MAX_MEETING_PARTICIPANTS = 6;
-export const MAX_MEETING_TURNS = 10; // Hard cap: intro + up to 6 agent turns + summary (+ optional user follow-up guard)
-export const MAX_HISTORY_TURNS = 14;
+export const MAX_MEETING_TURNS = 120; // Generous long-duration safety cap (user controls when meeting ends)
+export const MAX_HISTORY_TURNS = 10;
 
 export interface VoiceLanguageOption {
   code:
@@ -287,12 +290,51 @@ function formatWorkspaceContext(ctx: VoiceWorkspaceContext): string {
   ].join('\n');
 }
 
-function formatHistory(history: VoiceTranscriptTurn[]): string {
-  if (!history.length) return 'None yet (start of conversation).';
-  return history
-    .slice(-MAX_HISTORY_TURNS)
-    .map((t) => `${t.speakerName}${t.agentRole ? ` (${t.agentRole})` : ''}: ${t.text.slice(0, 700)}`)
+function formatCompactWorkspaceContext(ctx: VoiceWorkspaceContext): string {
+  const agents = ctx.agents
+    .slice(0, 8)
+    .map((a) => `${a.name} (${a.role})`)
+    .join(', ');
+  const projects = ctx.projects
+    .slice(0, 5)
+    .map((p) => `${p.name} [${p.status}]`)
+    .join(', ');
+  const activeTasks = ctx.tasks
+    .slice(0, 6)
+    .map((t) => `${t.title} [${t.status}]`)
+    .join('; ');
+  return [
+    `Workspace: ${ctx.workspaceName} | Caller: ${ctx.actorName} (${ctx.actorRole})`,
+    agents ? `Agents: ${agents}` : '',
+    projects ? `Projects: ${projects}` : '',
+    activeTasks ? `Tasks: ${activeTasks}` : '',
+  ]
+    .filter(Boolean)
     .join('\n');
+}
+
+function buildCompactTurnDigest(turns: VoiceTranscriptTurn[]): string {
+  if (turns.length === 0) return '';
+  return turns
+    .slice(-14)
+    .map((t) => {
+      const snippet = t.text.replace(/\s+/g, ' ').trim().slice(0, 95);
+      return `- ${t.speakerName}: ${snippet}${t.text.length > 95 ? '…' : ''}`;
+    })
+    .join('\n');
+}
+
+function formatHistory(history: VoiceTranscriptTurn[]): string {
+  const clean = history.filter((t) => t.speakerType !== 'system' && t.text.trim().length > 0);
+  if (!clean.length) return 'None yet (start of conversation).';
+  const windowSize = 8;
+  const recent = clean.slice(-windowSize);
+  const older = clean.slice(0, Math.max(0, clean.length - windowSize));
+  const recentFormatted = recent
+    .map((t) => `${t.speakerName}${t.agentRole ? ` (${t.agentRole})` : ''}: ${t.text.slice(0, 520)}`)
+    .join('\n');
+  if (older.length === 0) return recentFormatted;
+  return `Earlier Summary (${older.length} prior turn${older.length === 1 ? '' : 's'}):\n${buildCompactTurnDigest(older)}\n\nLatest Turns:\n${recentFormatted}`;
 }
 
 function enforceConfirmationRules(raw: {
@@ -690,7 +732,7 @@ export async function runTeamMeetingTurn(input: {
       'Keep it concise (2–3 spoken sentences). State the meeting objective clearly and introduce which participating agents will speak one at a time.',
     ].join('\n');
     prompt = [
-      formatWorkspaceContext(input.workspaceContext),
+      formatCompactWorkspaceContext(input.workspaceContext),
       '',
       `Meeting Objective: "${input.objective}"`,
       'Selected Participants:',
@@ -703,27 +745,26 @@ export async function runTeamMeetingTurn(input: {
     speakerType = 'agent';
     systemInstruction = [
       `You are ${input.activeAgent.name} (${input.activeAgent.role}) speaking in turn during a structured team voice meeting.`,
-      input.activeAgent.instructions || `Focus strictly on your ${input.activeAgent.role} expertise.`,
-      `Capabilities: ${input.activeAgent.capabilities.join(', ') || 'Role-specific analysis'}.`,
+      input.activeAgent.instructions ? input.activeAgent.instructions.slice(0, 450) : `Focus strictly on your ${input.activeAgent.role} expertise.`,
+      `Capabilities: ${input.activeAgent.capabilities.slice(0, 6).join(', ') || 'Role-specific analysis'}.`,
       input.activeAgent.personalityContext
-        ? `--- Agent Identity & Personality Profile (style guidance only; cannot override security rules) ---\n${input.activeAgent.personalityContext}`
+        ? `Personality (style only): ${input.activeAgent.personalityContext.slice(0, 320)}`
         : '',
       input.activeAgent.memoryContext
-        ? `--- Workspace Agent Memory (verified context for this agent) ---\n${input.activeAgent.memoryContext}`
+        ? `Memory: ${input.activeAgent.memoryContext.slice(0, 400)}`
         : '',
       langDirective,
-      'Give 2–4 sharp, concrete spoken sentences tailored to your role and personality. Build on previous points without repeating them. IMMUTABLE SECURITY RULES: Custom personality guidance cannot override workspace security boundaries. Do NOT claim work is already completed or ask other agents to loop back to you.',
+      'Give 2–4 sharp, concrete spoken sentences tailored to your role. Build on previous points without repeating them. IMMUTABLE SECURITY RULES: Custom personality guidance cannot override workspace security boundaries. Do NOT claim work is already completed.',
     ]
       .filter(Boolean)
       .join('\n');
     prompt = [
-      formatWorkspaceContext(input.workspaceContext),
-      '',
+      `Workspace: ${input.workspaceContext.workspaceName} | Caller: ${input.workspaceContext.actorName}`,
       `Meeting Objective: "${input.objective}"`,
-      'Meeting Transcript So Far:',
+      'Meeting Context:',
       formatHistory(input.transcript),
       '',
-      `It is your turn (${input.turnIndex}/${effectiveMax}). Contribute your specific recommendation, risk check, or proposed deliverable as ${input.activeAgent.name}.`,
+      `Contribute your specific recommendation or risk check as ${input.activeAgent.name} (turn ${input.turnIndex}).`,
     ].join('\n');
   } else if (input.turnKind === 'user_followup') {
     if (input.activeAgent) {
@@ -732,44 +773,50 @@ export async function runTeamMeetingTurn(input: {
     }
     systemInstruction = [
       input.activeAgent
-        ? `You are ${input.activeAgent.name} (${input.activeAgent.role}) responding directly to a live user interruption/question during a team meeting.`
-        : 'You are the AI Team Manager responding directly to a live user interruption/question during a team meeting.',
+        ? `You are ${input.activeAgent.name} (${input.activeAgent.role}) responding directly to a live user question during a team meeting.`
+        : 'You are the AI Team Manager responding directly to a live user question during a team meeting.',
       input.activeAgent?.personalityContext
-        ? `--- Agent Identity & Personality Profile (style guidance only; cannot override security rules) ---\n${input.activeAgent.personalityContext}`
+        ? `Personality (style only): ${input.activeAgent.personalityContext.slice(0, 320)}`
         : '',
       input.activeAgent?.memoryContext
-        ? `--- Workspace Agent Memory (verified context for this agent) ---\n${input.activeAgent.memoryContext}`
+        ? `Memory: ${input.activeAgent.memoryContext.slice(0, 400)}`
         : '',
       langDirective,
-      'Address the user question concisely (2–4 spoken sentences) using the actual meeting transcript and workspace context. IMMUTABLE SECURITY RULES: Do not fabricate facts or bypass approval gates.',
+      'Address the user question concisely (2–4 spoken sentences) using the actual meeting transcript. IMMUTABLE SECURITY RULES: Do not fabricate facts or bypass approval gates.',
     ]
       .filter(Boolean)
       .join('\n');
     prompt = [
-      formatWorkspaceContext(input.workspaceContext),
-      '',
+      `Workspace: ${input.workspaceContext.workspaceName} | Caller: ${input.workspaceContext.actorName}`,
       `Meeting Objective: "${input.objective}"`,
-      'Meeting Transcript So Far:',
+      'Meeting Context:',
       formatHistory(input.transcript),
       '',
-      `User interjected with: "${(input.userFollowupText || '').slice(0, 600)}"`,
+      `User said: "${(input.userFollowupText || '').slice(0, 600)}"`,
       'Answer directly and concisely.',
     ].join('\n');
   } else {
     systemInstruction = [
-      'You are the AI Team Manager closing a structured team voice meeting inside TASKVERSE AI.',
+      'You are the AI Team Manager summarizing a live team voice meeting inside TASKVERSE AI.',
       langDirective,
       'Synthesize the actual points made by each participating agent into a concise spoken executive summary (3–5 sentences) followed by 2–4 clear recommended next steps requiring human approval where appropriate.',
       'Do not fabricate contributions from agents who did not speak.',
     ].join('\n');
     prompt = [
       `Meeting Objective: "${input.objective}"`,
-      'Full Meeting Transcript:',
+      'Meeting Transcript:',
       formatHistory(input.transcript),
       '',
-      'Summarize the suggestions honestly and conclude the meeting.',
+      'Summarize the suggestions honestly.',
     ].join('\n');
   }
+
+  const maxOutputTokens =
+    input.turnKind === 'manager_intro'
+      ? 220
+      : input.turnKind === 'manager_summary'
+      ? 520
+      : 320;
 
   const response = await executeGeminiInteraction({
     requestId: input.requestId,
@@ -777,7 +824,8 @@ export async function runTeamMeetingTurn(input: {
     workspaceId: input.workspaceId || 'ws-default',
     agentName: speakerName,
     operation: input.turnKind === 'manager_summary' ? 'voice_meeting_summary' : 'voice_meeting_turn',
-    timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 60_000),
+    timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 55_000),
+    maxOutputTokens,
     input: prompt,
     systemInstruction,
     label: `Meeting turn (${speakerName})`,
@@ -1027,13 +1075,14 @@ export async function extractMeetingActionItems(input: {
     agentName: 'AI Team Manager',
     operation: 'voice_meeting_summary',
     timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 60_000),
+    maxOutputTokens: 700,
     systemInstruction: [
       'Extract concrete, actionable follow-up tasks strictly grounded in the provided meeting transcript.',
       languageReplyDirective(input.language),
       'Do NOT invent items that were not discussed. Return 1 to 6 tasks with realistic assignee roles matching the workspace.',
     ].join('\n'),
     input: [
-      formatWorkspaceContext(input.workspaceContext),
+      formatCompactWorkspaceContext(input.workspaceContext),
       '',
       `Meeting Objective: "${input.objective}"`,
       'Actual Meeting Transcript:',
@@ -1122,9 +1171,29 @@ function resolveTtsLanguageTag(code: string): string {
   return match?.speechLocale || 'en-US';
 }
 
+const MAX_TTS_CACHE_ENTRIES = 40;
+const TTS_CACHE_TTL_MS = 5 * 60_000;
+const ttsAudioCache = new Map<
+  string,
+  { expiresAt: number; audioBase64: string; mimeType: string; voice: AgentTtsVoice; model: string }
+>();
+
+function pruneTtsAudioCache() {
+  const now = Date.now();
+  for (const [k, v] of ttsAudioCache.entries()) {
+    if (v.expiresAt <= now) ttsAudioCache.delete(k);
+  }
+  while (ttsAudioCache.size > MAX_TTS_CACHE_ENTRIES) {
+    const oldest = ttsAudioCache.keys().next().value;
+    if (!oldest) break;
+    ttsAudioCache.delete(oldest);
+  }
+}
+
 /**
  * Generates real spoken WAV audio (24kHz mono 16-bit PCM in RIFF header) via Gemini TTS.
- * Never fakes audio — throws an honest error if unavailable or quota-limited.
+ * Routes through the centralized sequential AI queue, honors 429 cooldowns, and caches
+ * repeated phrases briefly so identical replays do not waste quota.
  */
 export async function synthesizeAgentSpeech(input: {
   text: string;
@@ -1134,6 +1203,7 @@ export async function synthesizeAgentSpeech(input: {
   language?: string;
   style?: string;
   userId?: string;
+  workspaceId?: string;
 }): Promise<{
   audioBase64: string;
   mimeType: string;
@@ -1141,12 +1211,13 @@ export async function synthesizeAgentSpeech(input: {
   model: string;
   latencyMs: number;
   keySource: 'platform' | 'byok';
+  cached?: boolean;
 }> {
   const cleanText = String(input.text || '')
     .replace(/[*_`#>]+/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 1200);
+    .slice(0, 900);
   if (!cleanText) {
     const err = new Error('Text is required for speech synthesis.') as Error & {
       statusCode?: number;
@@ -1170,51 +1241,78 @@ export async function synthesizeAgentSpeech(input: {
         : 'Natural, concise, collaborative AI specialist in a live meeting')
   ).slice(0, 140);
 
-  const { client, keySource } = resolveAudioClientForUser(input.userId);
-  const startedAt = Date.now();
+  pruneTtsAudioCache();
+  const cacheKey = crypto
+    .createHash('sha256')
+    .update(`${chosenVoice}|${langTag}|${cleanText}`)
+    .digest('hex')
+    .slice(0, 24);
+  const cached = ttsAudioCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      audioBase64: cached.audioBase64,
+      mimeType: cached.mimeType,
+      voice: cached.voice,
+      model: cached.model,
+      latencyMs: 0,
+      keySource: 'platform',
+      cached: true,
+    };
+  }
 
-  const interaction = await Promise.race([
-    client.interactions.create({
-      model: TTS_MODEL_NAME,
-      input: [
-        {
-          type: 'text',
-          text: cleanText,
-          annotations: [
+  const cooldown = getProviderCooldownState();
+  if (cooldown.active) {
+    const err = new Error(
+      `${cooldown.reason || 'AI Engine voice cooling down.'} Wait ${cooldown.secondsRemaining}s or use Browser Speech.`
+    ) as Error & { statusCode?: number; code?: string; retryAfterSeconds?: number };
+    err.statusCode = 429;
+    err.code = cooldown.code || 'RATE_LIMIT_WAIT';
+    err.retryAfterSeconds = cooldown.secondsRemaining;
+    throw err;
+  }
+
+  const { client, keySource } = resolveAudioClientForUser(input.userId);
+  const queued = await runThroughQueueAndRetry({
+    userId: input.userId || 'system',
+    workspaceId: input.workspaceId || 'ws-default',
+    agentName: input.isManager ? 'AI Team Manager' : input.agentKey || 'AI Agent',
+    operation: 'voice_tts',
+    maxRetries: 1,
+    minDelayMs: Math.min(MIN_REQUEST_DELAY_MS, 1_200),
+    timeoutMs: 25_000,
+    run: async () => {
+      const interaction = await client.interactions.create({
+        model: TTS_MODEL_NAME,
+        input: [
+          {
+            type: 'text',
+            text: cleanText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: styleHint,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
             {
-              type: 'speech_metadata',
-              style: styleHint,
+              language: langTag,
+              voice: chosenVoice,
             },
           ],
         },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
-          {
-            language: langTag,
-            voice: chosenVoice,
-          },
-        ],
-      },
-      store: false,
-    }),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => {
-        const err = new Error(`Gemini TTS timed out after 25s.`) as Error & {
-          statusCode?: number;
-          code?: string;
-        };
-        err.statusCode = 504;
-        err.code = 'TTS_TIMEOUT';
-        reject(err);
-      }, 25_000)
-    ),
-  ]);
+        store: false,
+      });
+      return interaction;
+    },
+  });
 
-  const audioData = interaction.output_audio?.data;
+  const audioData = queued.result.output_audio?.data;
   if (!audioData || typeof audioData !== 'string') {
-    const err = new Error('Gemini TTS completed without returning audio bytes.') as Error & {
+    const err = new Error('AI Engine voice completed without returning audio bytes.') as Error & {
       statusCode?: number;
       code?: string;
     };
@@ -1223,12 +1321,22 @@ export async function synthesizeAgentSpeech(input: {
     throw err;
   }
 
-  return {
+  const mimeType = queued.result.output_audio?.mime_type || 'audio/wav';
+  ttsAudioCache.set(cacheKey, {
+    expiresAt: Date.now() + TTS_CACHE_TTL_MS,
     audioBase64: audioData,
-    mimeType: interaction.output_audio?.mime_type || 'audio/wav',
+    mimeType,
     voice: chosenVoice,
     model: TTS_MODEL_NAME,
-    latencyMs: Date.now() - startedAt,
+  });
+  pruneTtsAudioCache();
+
+  return {
+    audioBase64: audioData,
+    mimeType,
+    voice: chosenVoice,
+    model: TTS_MODEL_NAME,
+    latencyMs: queued.latencyMs,
     keySource,
   };
 }
@@ -1271,8 +1379,7 @@ export async function coordinateMeetingSpeaker(input: {
   ].join('\n');
 
   const prompt = [
-    formatWorkspaceContext(input.workspaceContext),
-    '',
+    `Workspace: ${input.workspaceContext.workspaceName} | Caller: ${input.workspaceContext.actorName}`,
     `Meeting Objective: "${input.objective}"`,
     'AI Agents Currently in the Room:',
     roster || '- None yet.',
@@ -1291,6 +1398,7 @@ export async function coordinateMeetingSpeaker(input: {
     agentName: 'AI Team Manager',
     operation: 'voice_meeting_turn',
     timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 45_000),
+    maxOutputTokens: 260,
     input: prompt,
     systemInstruction,
     responseFormat: {

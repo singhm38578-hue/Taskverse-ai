@@ -121,15 +121,15 @@ export function getIntegrationsStatus(userId?: string): IntegrationStatusItem[] 
   return [
     {
       id: 'gemini-ai',
-      name: 'Gemini AI Engine',
+      name: 'AI Engine',
       category: 'AI',
       status: ai.configured ? 'connected' : 'unconfigured',
       configured: ai.configured,
       summary: ai.configured
         ? `Centralized server-side execution active (${ai.model}).`
-        : 'No server GEMINI_API_KEY or personal BYOK key active.',
+        : 'No server AI Engine API key or personal BYOK key active.',
       capabilities: ['AI Manager planning', 'Specialized agents', 'Prompt-to-workflow', 'Voice turns'],
-      setupNote: ai.configured ? undefined : 'Configure GEMINI_API_KEY server-side or connect a BYOK key in Settings.',
+      setupNote: ai.configured ? undefined : 'Configure an AI Engine API key server-side or connect a BYOK key in Settings.',
     },
     {
       id: 'byok-vault',
@@ -140,7 +140,7 @@ export function getIntegrationsStatus(userId?: string): IntegrationStatusItem[] 
       summary: byokPersistent
         ? 'AES-256-GCM encryption active with persistent BYOK_ENCRYPTION_KEY.'
         : 'AES-256-GCM active in ephemeral server memory (keys clear on restart).',
-      capabilities: ['Per-user Gemini API keys', 'Server-side validation', 'Masked fingerprints'],
+      capabilities: ['Per-user AI Engine API keys', 'Server-side validation', 'Masked fingerprints'],
       setupNote: byokPersistent ? undefined : 'Set BYOK_ENCRYPTION_KEY in production secrets for persistent vault storage.',
     },
     {

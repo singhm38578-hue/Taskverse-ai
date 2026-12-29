@@ -870,7 +870,7 @@ export function CommandCenterPage({
               </div>
 
               <NoticeStrip
-                tone="warning"
+                tone="info"
                 title="Live Presence Status"
                 message="Agents are never marked as online unless real heartbeat presence tracking is configured. Status below reflects configured availability or active task execution only."
               />

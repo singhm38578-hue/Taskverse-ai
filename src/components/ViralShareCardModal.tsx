@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Download, Loader2, Share2, X } from 'lucide-react';
+import { copyTextToClipboard } from '../lib/clipboard';
 import {
   ShareCardPayload,
   buildShareCaption,
@@ -103,12 +104,14 @@ export function ViralShareCardModal({
   };
 
   const handleCopyCaption = async () => {
-    try {
-      await navigator.clipboard.writeText(caption);
+    const result = await copyTextToClipboard(caption);
+    if (result.ok) {
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setShareNote('Could not access clipboard — please copy the caption manually.');
+      setShareNote('Copied successfully — ready to paste on WhatsApp or Instagram.');
+      setTimeout(() => setCopied(false), 2400);
+    } else {
+      setCopied(false);
+      setShareNote(result.error || 'Could not access clipboard — please copy the caption manually.');
     }
   };
 
@@ -195,7 +198,7 @@ export function ViralShareCardModal({
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900/60 hover:bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer"
               >
                 {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
-                {copied ? 'Caption Copied!' : 'Copy Share Caption'}
+                {copied ? 'Copied successfully' : 'Copy Share Caption'}
               </button>
             </div>
 

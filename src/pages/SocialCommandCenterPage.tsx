@@ -24,6 +24,8 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
+import { copyTextToClipboard } from '../lib/clipboard';
+import { CopyPromptButton } from '../components/CopyPromptButton';
 import type {
   AIAgent,
   PageRoute,
@@ -305,11 +307,11 @@ export function SocialCommandCenterPage({
   };
 
   const handleCopyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      notify(`Copied ${label} to clipboard.`, 'success');
-    } catch {
-      notify('Copy failed — please select and copy manually.', 'warning');
+    const res = await copyTextToClipboard(text);
+    if (res.ok) {
+      notify(`Copied successfully (${label}).`, 'success');
+    } else {
+      notify(res.error || 'Copy failed — please select and copy manually.', 'warning');
     }
   };
 
@@ -685,7 +687,7 @@ export function SocialCommandCenterPage({
 
       {snapshot && (
         <NoticeStrip
-          tone={snapshot.summary.connectedAccounts > 0 ? 'info' : 'warning'}
+          tone="info"
           title={
             snapshot.summary.connectedAccounts > 0
               ? `${snapshot.summary.connectedAccounts} official OAuth account(s) connected`
@@ -804,7 +806,7 @@ export function SocialCommandCenterPage({
                 <div className={`${clsCard} p-5`}>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">AI Social Media Team (7 Roles)</h3>
                   <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                    Live Gemini generation:{' '}
+                    Live AI Engine generation:{' '}
                     <strong className={snapshot.geminiConfigured ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}>
                       {snapshot.geminiConfigured ? 'Connected' : 'Not Configured'}
                     </strong>
@@ -1107,7 +1109,7 @@ export function SocialCommandCenterPage({
 
                 <button type="submit" disabled={!canEdit || busyKey === 'ai-gen'} className={`${btnPrimary} w-full`}>
                   {busyKey === 'ai-gen' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                  Generate with Gemini AI
+                  Generate with AI Engine
                 </button>
               </form>
 
@@ -1179,18 +1181,11 @@ export function SocialCommandCenterPage({
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             Save to Approval Queue
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopyText(
-                                `${draft.content}${draft.hashtags.length ? `\n\n${draft.hashtags.map((h) => `#${h}`).join(' ')}` : ''}`,
-                                `${PLATFORM_LABEL[draft.platform]} post`
-                              )
-                            }
-                            className={btnSecondary}
-                          >
-                            <Copy className="h-3.5 w-3.5" /> Copy Text
-                          </button>
+                          <CopyPromptButton
+                            text={`${draft.content}${draft.hashtags.length ? `\n\n${draft.hashtags.map((h) => `#${h}`).join(' ')}` : ''}`}
+                            label="Copy Prompt / Caption"
+                            size="xs"
+                          />
                         </div>
                       </div>
                     );

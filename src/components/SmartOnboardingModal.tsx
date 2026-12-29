@@ -232,7 +232,7 @@ export function SmartOnboardingModal({
                     3. Stay in Control
                   </div>
                   <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                    Approve outputs before release and see clearly when a run is Live Gemini vs Simulated Demo.
+                    Approve outputs before release and see clearly when a run is Live AI Engine vs Simulated Demo.
                   </p>
                 </div>
               </div>
@@ -404,7 +404,7 @@ export function SmartOnboardingModal({
                   {
                     n: 'Step 3',
                     title: 'Run, validate & approve output',
-                    body: 'Choose Live Gemini AI (when configured) or Simulated Demo Mode, run the output quality check, then approve or revise before marking complete.',
+                    body: 'Choose Live AI Engine (when configured) or Simulated Demo Mode, run the output quality check, then approve or revise before marking complete.',
                   },
                 ].map((item) => (
                   <li

@@ -56,6 +56,10 @@ export interface ProviderStatus {
   maxRetries: number;
   queueWaiting: number;
   queueActive: boolean;
+  cooldownActive?: boolean;
+  cooldownSecondsRemaining?: number;
+  cooldownCode?: string | null;
+  cooldownReason?: string | null;
   byokConnected?: boolean;
   byokFingerprint?: string | null;
 }
@@ -152,6 +156,8 @@ export interface GeminiExecutionContext {
     schema: Record<string, unknown>;
   };
   timeoutMs?: number;
+  maxOutputTokens?: number;
+  cacheTtlMs?: number;
   label?: string;
   bypassRateLimit?: boolean;
 }
@@ -253,7 +259,7 @@ function resolveClientForUser(userId?: string): { client: GoogleGenAI; keySource
   const platformKey = getGeminiApiKey();
   if (!platformKey) {
     const err = new Error(
-      'GEMINI_API_KEY is not configured on the server and no personal BYOK key is connected. Add a key in Settings > API Key Settings or Settings > Secrets to run live AI.'
+      'AI Engine API key is not configured on the server and no personal BYOK key is connected. Add a key in Settings > API Key Settings or Settings > Secrets to run live AI.'
     ) as Error & { statusCode?: number; code?: string };
     err.statusCode = 503;
     err.code = 'AI_PROVIDER_NOT_CONFIGURED';
@@ -295,7 +301,7 @@ export function resolveAudioClientForUser(userId?: string): { client: GoogleGenA
   const platformKey = getGeminiApiKey();
   if (!platformKey) {
     const err = new Error(
-      'GEMINI_API_KEY is not configured on the server and no personal BYOK key is connected.'
+      'AI Engine API key is not configured on the server and no personal BYOK key is connected.'
     ) as Error & { statusCode?: number; code?: string };
     err.statusCode = 503;
     err.code = 'AI_PROVIDER_NOT_CONFIGURED';
@@ -324,7 +330,7 @@ export function getProviderStatus(userId?: string): ProviderStatus {
       provider: 'unconfigured',
       model: MODEL_NAME,
       message:
-        'No live AI provider key detected on server. Configure GEMINI_API_KEY in Settings > Secrets or connect your own key in Settings > API Key Settings. Simulated Demo Mode remains available.',
+        'No live AI provider key detected on server. Configure an AI Engine API key in Settings > Secrets or connect your own key in Settings > API Key Settings. Simulated Demo Mode remains available.',
       rateLimitPerHour: USER_RATE_LIMIT_PER_HOUR,
       workspaceRateLimitPerHour: WORKSPACE_RATE_LIMIT_PER_HOUR,
       timeoutSeconds: Math.round(REQUEST_TIMEOUT_MS / 1000),
@@ -333,18 +339,25 @@ export function getProviderStatus(userId?: string): ProviderStatus {
       maxRetries: MAX_RETRIES,
       queueWaiting: globalQueue.length,
       queueActive: queueRunning,
+      cooldownActive: getProviderCooldownState().active,
+      cooldownSecondsRemaining: getProviderCooldownState().secondsRemaining,
+      cooldownCode: getProviderCooldownState().code,
+      cooldownReason: getProviderCooldownState().reason,
       byokConnected: false,
       byokFingerprint: null,
     };
   }
 
+  const cd = getProviderCooldownState();
   return {
     configured: true,
     provider: 'gemini',
     model: MODEL_NAME,
-    message: byok?.connected
-      ? `Central Gemini engine ready using ${MODEL_NAME} with your connected BYOK key (${byok.keyFingerprint}).`
-      : `Central Gemini engine ready using ${MODEL_NAME} (queued, sequential, max ${MAX_RETRIES} retries).`,
+    message: cd.active
+      ? `AI Engine cooling down for ${cd.secondsRemaining}s (${cd.reason || 'rate limit'}).`
+      : byok?.connected
+      ? `Central AI Engine ready using ${MODEL_NAME} with your connected BYOK key (${byok.keyFingerprint}).`
+      : `Central AI Engine ready using ${MODEL_NAME} (queued, sequential, max ${MAX_RETRIES} retries).`,
     rateLimitPerHour: USER_RATE_LIMIT_PER_HOUR,
     workspaceRateLimitPerHour: WORKSPACE_RATE_LIMIT_PER_HOUR,
     timeoutSeconds: Math.round(REQUEST_TIMEOUT_MS / 1000),
@@ -353,9 +366,88 @@ export function getProviderStatus(userId?: string): ProviderStatus {
     maxRetries: MAX_RETRIES,
     queueWaiting: globalQueue.length,
     queueActive: queueRunning,
+    cooldownActive: cd.active,
+    cooldownSecondsRemaining: cd.secondsRemaining,
+    cooldownCode: cd.code,
+    cooldownReason: cd.reason,
     byokConnected: Boolean(byok?.connected),
     byokFingerprint: byok?.keyFingerprint ?? null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Provider 429 / Quota Cooldown Circuit Breaker & Short-TTL Response Cache
+// ---------------------------------------------------------------------------
+let providerCooldownUntilMs = 0;
+let providerCooldownCode: string | null = null;
+let providerCooldownReason: string | null = null;
+
+export function getProviderCooldownState(): {
+  active: boolean;
+  secondsRemaining: number;
+  code: string | null;
+  reason: string | null;
+} {
+  const now = Date.now();
+  if (providerCooldownUntilMs <= now) {
+    providerCooldownUntilMs = 0;
+    providerCooldownCode = null;
+    providerCooldownReason = null;
+    return { active: false, secondsRemaining: 0, code: null, reason: null };
+  }
+  return {
+    active: true,
+    secondsRemaining: Math.max(1, Math.ceil((providerCooldownUntilMs - now) / 1000)),
+    code: providerCooldownCode,
+    reason: providerCooldownReason,
+  };
+}
+
+export function recordProviderCooldown(opts: {
+  durationMs: number;
+  code: string;
+  reason: string;
+}): void {
+  const clamped = Math.max(3_000, Math.min(300_000, Math.round(opts.durationMs)));
+  const targetUntil = Date.now() + clamped;
+  if (targetUntil > providerCooldownUntilMs) {
+    providerCooldownUntilMs = targetUntil;
+    providerCooldownCode = opts.code;
+    providerCooldownReason = opts.reason.slice(0, 180);
+  }
+}
+
+export function clearProviderCooldown(): void {
+  providerCooldownUntilMs = 0;
+  providerCooldownCode = null;
+  providerCooldownReason = null;
+}
+
+const MAX_RESPONSE_CACHE_ENTRIES = 120;
+const responseCache = new Map<string, { expiresAt: number; response: GeminiExecutionResponse }>();
+
+function buildResponseCacheKey(ctx: GeminiExecutionContext): string {
+  const payload = JSON.stringify({
+    op: ctx.operation,
+    sys: ctx.systemInstruction || '',
+    inp: ctx.input,
+    fmt: ctx.responseFormat || null,
+    max: ctx.maxOutputTokens || null,
+  });
+  const digest = crypto.createHash('sha256').update(payload).digest('hex').slice(0, 24);
+  return `${ctx.userId}:${ctx.workspaceId}:${ctx.operation}:${digest}`;
+}
+
+function pruneResponseCache() {
+  const now = Date.now();
+  for (const [k, v] of responseCache.entries()) {
+    if (v.expiresAt <= now) responseCache.delete(k);
+  }
+  while (responseCache.size > MAX_RESPONSE_CACHE_ENTRIES) {
+    const oldestKey = responseCache.keys().next().value;
+    if (!oldestKey) break;
+    responseCache.delete(oldestKey);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -541,7 +633,7 @@ export function getAIMetrics(workspaceId: string, userId?: string): AIMetricsSna
     estimatedCostUsd: null,
     estimatedCostInr: null,
     costDisclaimer:
-      'Actual billing cost is unavailable because Gemini provider billing API data is not connected. Do not assume ₹0 cost without verifying your Google AI / Cloud billing console.',
+      'Actual billing cost is unavailable because AI Engine provider billing API data is not connected. Do not assume ₹0 cost without verifying your provider billing console.',
     byAgent: Array.from(byAgentMap.values()).sort((a, b) => b.total - a.total),
     recentRequests: scoped.slice(0, 50).map(({ userId: _u, ...rest }) => rest),
   };
@@ -689,7 +781,7 @@ export function classifyUpstreamError(err: unknown): {
       status: 400,
       code: 'API_KEY_INVALID',
       message:
-        'The Gemini API key appears invalid. Verify GEMINI_API_KEY in Settings > Secrets or reconnect your key in Settings > API Key Settings.',
+        'The AI Engine API key appears invalid. Verify your server key in Settings > Secrets or reconnect your key in Settings > API Key Settings.',
       retryable: false,
       isDailyQuota: false,
       retryAfterMs: null,
@@ -734,7 +826,7 @@ export function classifyUpstreamError(err: unknown): {
         status: 429,
         code: 'DAILY_QUOTA_EXHAUSTED',
         message:
-          'Daily Gemini quota is exhausted. Retrying will not succeed until quota resets (midnight Pacific), you upgrade your billing tier, or you connect your own API key in Settings.',
+          'Daily AI Engine quota is exhausted. Retrying will not succeed until quota resets (midnight Pacific), you upgrade your billing tier, or you connect your own API key in Settings.',
         retryable: false,
         isDailyQuota: true,
         retryAfterMs: null,
@@ -745,7 +837,7 @@ export function classifyUpstreamError(err: unknown): {
     return {
       status: 429,
       code: 'RATE_LIMIT_WAIT',
-      message: `Gemini rate limit (429) reached. Please wait approximately ${waitSec}s before trying again (automatic retries exhausted).`,
+      message: `AI Engine rate limit (429) reached. Please wait approximately ${waitSec}s before trying again (automatic retries exhausted).`,
       retryable: true,
       isDailyQuota: false,
       retryAfterMs,
@@ -972,6 +1064,20 @@ async function processNextInQueue(): Promise<void> {
           ? makeCodedError('Request cancelled by user.', 499, 'REQUEST_CANCELLED')
           : err;
       const classified = classifyUpstreamError(normalizedErr);
+      if (classified.isDailyQuota) {
+        recordProviderCooldown({
+          durationMs: 120_000,
+          code: classified.code,
+          reason: 'Daily AI Engine quota exhausted — pausing automatic requests.',
+        });
+      } else if (classified.status === 429) {
+        const waitMs = classified.retryAfterMs !== null ? Math.max(8_000, classified.retryAfterMs) : 15_000;
+        recordProviderCooldown({
+          durationMs: waitMs,
+          code: classified.code,
+          reason: `Provider rate limit hit (429). Cooling down for ${Math.ceil(waitMs / 1000)}s.`,
+        });
+      }
       console.warn(
         `[AI-QUEUE] req=${item.requestId} op=${item.operation} agent="${item.agentName}" status=${classified.status} code=${classified.code} retries=${retryCount} queueWaitMs=${queueWaitMs}`
       );
@@ -1063,6 +1169,33 @@ export function runThroughQueueAndRetry<T>(
 export async function executeGeminiInteraction(
   ctx: GeminiExecutionContext
 ): Promise<GeminiExecutionResponse> {
+  // 1) Serve short-TTL cache hit before consuming quota or hitting queue
+  const useCache = typeof ctx.cacheTtlMs === 'number' && ctx.cacheTtlMs > 0;
+  const cacheKey = useCache ? buildResponseCacheKey(ctx) : '';
+  if (useCache) {
+    pruneResponseCache();
+    const cached = responseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return {
+        ...cached.response,
+        queueWaitMs: 0,
+        latencyMs: 0,
+        retryCount: 0,
+      };
+    }
+  }
+
+  // 2) Respect active provider 429/quota cooldown circuit breaker
+  const cooldown = getProviderCooldownState();
+  if (cooldown.active) {
+    throw makeCodedError(
+      `${cooldown.reason || 'AI Engine rate limit active.'} Please wait ${cooldown.secondsRemaining}s before resuming.`,
+      429,
+      cooldown.code || 'RATE_LIMIT_WAIT',
+      cooldown.secondsRemaining
+    );
+  }
+
   if (!ctx.bypassRateLimit) {
     const limit = checkUserAndWorkspaceRateLimit(ctx.userId, ctx.workspaceId);
     if (!limit.allowed) {
@@ -1121,6 +1254,11 @@ export async function executeGeminiInteraction(
 
   const inputTokens = estimateTokens((ctx.systemInstruction || '') + ctx.input);
 
+  const clampedMaxOutput =
+    typeof ctx.maxOutputTokens === 'number' && Number.isFinite(ctx.maxOutputTokens)
+      ? Math.max(64, Math.min(4096, Math.round(ctx.maxOutputTokens)))
+      : undefined;
+
   try {
     const queued = await runThroughQueueAndRetry({
       requestId: ctx.requestId,
@@ -1135,6 +1273,9 @@ export async function executeGeminiInteraction(
           input: ctx.input,
           ...(ctx.systemInstruction ? { system_instruction: ctx.systemInstruction } : {}),
           ...(ctx.responseFormat ? { response_format: ctx.responseFormat } : {}),
+          ...(clampedMaxOutput
+            ? { generation_config: { max_output_tokens: clampedMaxOutput } }
+            : {}),
           store: false,
         });
         return interaction;
@@ -1166,7 +1307,7 @@ export async function executeGeminiInteraction(
       timestamp: new Date().toISOString(),
     });
 
-    return {
+    const finalResult: GeminiExecutionResponse = {
       requestId: queued.requestId,
       outputText,
       provider: 'gemini',
@@ -1178,6 +1319,14 @@ export async function executeGeminiInteraction(
       estimatedOutputTokens: outputTokens,
       keySource,
     };
+    if (useCache) {
+      responseCache.set(cacheKey, {
+        expiresAt: Date.now() + (ctx.cacheTtlMs as number),
+        response: finalResult,
+      });
+      pruneResponseCache();
+    }
+    return finalResult;
   } catch (err) {
     const c = classifyUpstreamError(err);
     const meta = err as { retryCount?: number; queueWaitMs?: number };
@@ -1226,7 +1375,7 @@ export async function validateGeminiApiKey(
       'BYOK key validation'
     );
     if (!res.output_text?.trim()) {
-      return { valid: false, model: MODEL_NAME, code: 'EMPTY_RESPONSE', error: 'Key reached Gemini, but no output was returned.' };
+      return { valid: false, model: MODEL_NAME, code: 'EMPTY_RESPONSE', error: 'Key reached AI Engine, but no output was returned.' };
     }
     return { valid: true, model: MODEL_NAME };
   } catch (err) {
@@ -1234,9 +1383,9 @@ export async function validateGeminiApiKey(
     // Do not include candidate key anywhere in error response
     const safeError =
       c.code === 'API_KEY_INVALID'
-        ? 'Google rejected this API key as invalid. Double-check the key in Google AI Studio.'
+        ? 'Provider rejected this API key as invalid. Double-check the key in your AI provider console.'
         : c.code === 'PERMISSION_DENIED'
-        ? 'This API key does not have permission to call the configured Gemini model.'
+        ? 'This API key does not have permission to call the configured AI Engine model.'
         : c.code === 'DAILY_QUOTA_EXHAUSTED'
         ? 'This API key is valid format but its daily quota is currently exhausted.'
         : c.code === 'RATE_LIMIT_WAIT'
@@ -1508,7 +1657,7 @@ export async function executeAgentTask(input: TaskExecutionInput): Promise<TaskE
       `2. Recommended actions prioritized by operational impact and risk.`,
       `3. Items flagged for human verification before any external action.`,
       ``,
-      `Note: Configure GEMINI_API_KEY in Settings > Secrets or connect your own key in Settings > API Key Settings to generate real AI outputs.`,
+      `Note: Configure an AI Engine API key in Settings > Secrets or connect your own key in Settings > API Key Settings to generate real AI outputs.`,
     ].join('\n');
 
     return {
@@ -1764,7 +1913,7 @@ export function validateAgentOutput(input: {
       : 'Output originates from a live execution response.',
   });
   if (isSimulated) {
-    warnings.push('Simulated Demo output passed structural checks only; switch to Live Gemini for real AI deliverables.');
+    warnings.push('Simulated Demo output passed structural checks only; switch to Live AI Engine for real AI deliverables.');
   }
 
   const passedCount = checks.filter((c) => c.passed).length;

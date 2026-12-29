@@ -41,6 +41,7 @@ import {
   WorkflowNodeType,
 } from '../types';
 import { WORKFLOW_TEMPLATES } from '../data/workflowTemplates';
+import { CopyPromptButton } from '../components/CopyPromptButton';
 import {
   MetaLine,
   NoticeStrip,
@@ -565,7 +566,7 @@ export function AutomationStudioPage({
         loadWorkflow(data.draft as WorkflowDraft);
         setGenNotice(
           data.isSimulated
-            ? `Draft created using deterministic blueprint (${data.model}) — review nodes before saving or switching to Live Gemini.`
+            ? `Draft created using deterministic blueprint (${data.model}) — review nodes before saving or switching to Live AI Engine.`
             : `Draft generated live by ${data.provider} (${data.model}) — review & save to persist.`
         );
         if (data.validation) {
@@ -693,10 +694,13 @@ export function AutomationStudioPage({
       {/* Prompt-to-Workflow Generator */}
       <div className={`${cardClass()} p-4 flex flex-col lg:flex-row lg:items-center gap-3`}>
         <div className="flex-1 min-w-0">
-          <label htmlFor="wf-ai-prompt" className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
-            <Sparkles className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
-            Generate Workflow From Prompt ({execMode === 'live' ? 'Live Gemini' : 'Simulated Blueprint'})
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <label htmlFor="wf-ai-prompt" className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <Sparkles className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+              Generate Workflow From Prompt ({execMode === 'live' ? 'Live AI Engine' : 'Simulated Blueprint'})
+            </label>
+            <CopyPromptButton text={aiPrompt} label="Copy Prompt" size="xs" />
+          </div>
           <input
             id="wf-ai-prompt"
             type="text"
@@ -783,7 +787,7 @@ export function AutomationStudioPage({
             AI Node Mode
           </label>
           <select id="wf-mode" value={execMode} onChange={(e) => setExecMode(e.target.value as ExecutionMode)} className={inputClass()}>
-            <option value="live">Live Gemini</option>
+            <option value="live">Live AI Engine</option>
             <option value="demo_simulated">Simulated Demo</option>
           </select>
         </div>
@@ -1340,6 +1344,12 @@ export function AutomationStudioPage({
                       <option key={a.id} value={a.id}>{a.name} ({a.role})</option>
                     ))}
                   </select>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Node Prompt / Task Instructions
+                    </span>
+                    <CopyPromptButton text={selectedNode.taskInstructions || ''} label="Copy Prompt" size="xs" />
+                  </div>
                   <textarea
                     rows={3}
                     value={selectedNode.taskInstructions || ''}

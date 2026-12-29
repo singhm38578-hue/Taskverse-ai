@@ -110,7 +110,7 @@ export async function generateSocialContentWithAI(input: {
   }
   const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
   if (rawItems.length === 0) {
-    throw new Error('Gemini returned no content items. Try refining your topic or brief.');
+    throw new Error('AI Engine returned no content items. Try refining your topic or brief.');
   }
 
   const contentType: GeneratedSocialItem['contentType'] =

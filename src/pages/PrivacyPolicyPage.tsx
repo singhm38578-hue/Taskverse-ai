@@ -20,7 +20,7 @@ export function PrivacyPolicyPage({
     },
     {
       title: '3. AI Requests & Bring Your Own Key (BYOK)',
-      body: 'Live AI requests pass through our centralized server-side Gemini gateway so platform credentials remain hidden from browser code. If you connect a personal Gemini API key (BYOK), it is validated on the server and encrypted using AES-256-GCM. Raw keys are never written to Firestore, logged, or sent back to the browser.',
+      body: 'Live AI requests pass through our centralized server-side AI Engine gateway so platform credentials remain hidden from browser code. If you connect a personal AI Engine API key (BYOK), it is validated on the server and encrypted using AES-256-GCM. Raw keys are never written to Firestore, logged, or sent back to the browser.',
     },
     {
       title: '4. Voice Recognition & Microphone Access',

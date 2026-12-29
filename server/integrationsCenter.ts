@@ -506,19 +506,19 @@ export function getFullIntegrationCatalog(workspaceId: string, userId?: string):
     },
     {
       id: 'dev-gemini-ai',
-      name: 'Gemini AI Execution Engine',
+      name: 'AI Engine',
       category: 'Developer Tools',
       status: ai.configured ? 'connected' : 'requires_credentials',
       authKind: 'built_in',
       summary: ai.configured
-        ? `Live server-side Gemini execution connected (${ai.model}).`
-        : 'No server GEMINI_API_KEY or BYOK key active. Simulated Demo Mode remains available.',
+        ? `Live server-side AI Engine execution connected (${ai.model}).`
+        : 'No server AI Engine API key or BYOK key active. Simulated Demo Mode remains available.',
       capabilities: ['AI Team Manager planning', 'Agent execution', 'Prompt-to-workflow'],
       permissions: ['read_data', 'trigger_workflows'],
       externalAccountRequired: false,
       aiToolEnabled: ai.configured,
       requiresApprovalForWrite: false,
-      setupNote: ai.configured ? undefined : 'Add a BYOK Gemini key in Settings or configure GEMINI_API_KEY on the server.',
+      setupNote: ai.configured ? undefined : 'Add a BYOK AI Engine key in Settings or configure an AI Engine API key on the server.',
     },
     {
       id: 'dev-byok-vault',

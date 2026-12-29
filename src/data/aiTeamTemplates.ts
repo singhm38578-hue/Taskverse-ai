@@ -68,9 +68,46 @@ export interface AITeamRecord {
   createdAt: string;
   updatedAt: string;
   persistence: 'firestore_cloud' | 'local_workspace';
+  status?: Project['status'];
+  archived?: boolean;
 }
 
 const TEAM_NOTES_PREFIX = 'TASKVERSE_AI_TEAM:';
+
+export function normalizeTeamMembers(
+  members: AITeamMemberMeta[],
+  preferredLeaderId?: string
+): { members: AITeamMemberMeta[]; leaderAgentId: string; leaderName: string } {
+  const seen = new Set<string>();
+  const deduped: AITeamMemberMeta[] = [];
+  for (const m of members) {
+    if (!m.agentId || seen.has(m.agentId)) continue;
+    seen.add(m.agentId);
+    deduped.push({
+      agentId: m.agentId,
+      agentName: (m.agentName || 'AI Agent').trim().slice(0, 60),
+      assignedRole: (m.assignedRole || 'Specialist Agent').trim().slice(0, 60),
+      isLeader: Boolean(m.isLeader),
+    });
+    if (deduped.length >= 12) break;
+  }
+
+  const chosenLeader =
+    (preferredLeaderId && deduped.find((m) => m.agentId === preferredLeaderId)) ||
+    deduped.find((m) => m.isLeader) ||
+    deduped[0];
+
+  const normalized = deduped.map((m) => ({
+    ...m,
+    isLeader: Boolean(chosenLeader && m.agentId === chosenLeader.agentId),
+  }));
+
+  return {
+    members: normalized,
+    leaderAgentId: chosenLeader?.agentId || '',
+    leaderName: chosenLeader?.agentName || 'AI Team Manager',
+  };
+}
 
 export function encodeTeamNotes(meta: {
   category: AITeamCategory;
@@ -79,21 +116,19 @@ export function encodeTeamNotes(meta: {
   leaderAgentId: string;
   leaderName: string;
   members: AITeamMemberMeta[];
+  archived?: boolean;
 }): string {
+  const normalized = normalizeTeamMembers(meta.members, meta.leaderAgentId);
   const payload = {
     v: 1,
     kind: 'ai_team',
     category: meta.category,
-    goal: meta.goal.slice(0, 400),
+    goal: meta.goal.trim().slice(0, 400),
     templateId: meta.templateId || undefined,
-    leaderAgentId: meta.leaderAgentId,
-    leaderName: meta.leaderName.slice(0, 80),
-    members: meta.members.slice(0, 12).map((m) => ({
-      agentId: m.agentId,
-      agentName: m.agentName.slice(0, 60),
-      assignedRole: m.assignedRole.slice(0, 60),
-      isLeader: Boolean(m.isLeader),
-    })),
+    leaderAgentId: normalized.leaderAgentId,
+    leaderName: (meta.leaderName || normalized.leaderName).slice(0, 80),
+    members: normalized.members,
+    ...(meta.archived ? { archived: true } : {}),
   };
   return `${TEAM_NOTES_PREFIX}${JSON.stringify(payload)}`.slice(0, 3950);
 }
@@ -115,8 +150,10 @@ export function decodeTeamFromProject(
       leaderAgentId?: string;
       leaderName?: string;
       members?: AITeamMemberMeta[];
+      archived?: boolean;
     };
     if (parsed.kind !== 'ai_team' || !Array.isArray(parsed.members)) return null;
+    const normalized = normalizeTeamMembers(parsed.members, parsed.leaderAgentId);
     return {
       id: project.id,
       workspaceId: project.workspaceId,
@@ -124,17 +161,55 @@ export function decodeTeamFromProject(
       goal: parsed.goal || project.description || '',
       category: parsed.category || 'Productivity',
       templateId: parsed.templateId,
-      leaderAgentId: parsed.leaderAgentId || parsed.members.find((m) => m.isLeader)?.agentId || parsed.members[0]?.agentId || '',
-      leaderName: parsed.leaderName || parsed.members.find((m) => m.isLeader)?.agentName || 'AI Team Manager',
-      members: parsed.members,
+      leaderAgentId: normalized.leaderAgentId,
+      leaderName: parsed.leaderName || normalized.leaderName,
+      members: normalized.members,
       createdBy: project.ownerName || 'Owner',
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
       persistence,
+      status: project.status,
+      archived: Boolean(parsed.archived),
     };
   } catch {
     return null;
   }
+}
+
+export function canManageAITeam(role?: string): boolean {
+  return (
+    role === 'Owner' ||
+    role === 'Admin' ||
+    role === 'Manager' ||
+    role === 'Member' ||
+    role === 'Contributor'
+  );
+}
+
+const AVATAR_TONES = [
+  'bg-violet-600 text-white',
+  'bg-indigo-600 text-white',
+  'bg-sky-600 text-white',
+  'bg-emerald-600 text-white',
+  'bg-teal-600 text-white',
+  'bg-amber-600 text-white',
+  'bg-rose-600 text-white',
+  'bg-fuchsia-600 text-white',
+];
+
+export function getAgentInitials(name: string): string {
+  const cleaned = (name || 'AI').trim().split(/\s+/).filter(Boolean);
+  if (cleaned.length === 0) return 'AI';
+  if (cleaned.length === 1) return cleaned[0].slice(0, 2).toUpperCase();
+  return `${cleaned[0][0] || ''}${cleaned[1][0] || ''}`.toUpperCase();
+}
+
+export function getAgentAvatarTone(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_TONES[hash % AVATAR_TONES.length];
 }
 
 export const AI_TEAM_CATEGORIES: AITeamCategory[] = [

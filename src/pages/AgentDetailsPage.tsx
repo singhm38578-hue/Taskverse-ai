@@ -34,6 +34,7 @@ import {
   secondaryButtonClass,
 } from '../components/ui';
 import { MeetingAvatar } from '../components/MeetingAvatar';
+import { CopyPromptButton } from '../components/CopyPromptButton';
 import {
   AGENT_VOICE_OPTIONS,
   AVATAR_DESIGNS,
@@ -94,7 +95,12 @@ export function AgentDetailsPage({
   onSelectTask: (id: string) => void;
   onNavigate: (route: PageRoute) => void;
 }) {
-  const canEditIdentity = actorRole === 'Owner' || actorRole === 'Admin' || actorRole === 'Manager';
+  const canEditIdentity =
+    actorRole === 'Owner' ||
+    actorRole === 'Admin' ||
+    actorRole === 'Manager' ||
+    actorRole === 'Member' ||
+    actorRole === 'Contributor';
 
   const resolvedDefault = useMemo(
     () => (agent ? resolveAgentIdentity(agent) : null),
@@ -417,7 +423,7 @@ export function AgentDetailsPage({
           const audioEl = new Audio(url);
           testAudioRef.current = audioEl;
           setPreviewState('speaking');
-          setVoiceTestNote(`Playing real Gemini TTS voice: ${data.voice || voiceName}`);
+          setVoiceTestNote(`Playing real AI Engine voice: ${data.voice || voiceName}`);
           audioEl.onended = () => {
             setPreviewState('idle');
             setVoiceTesting(false);
@@ -436,7 +442,7 @@ export function AgentDetailsPage({
         const utt = new SpeechSynthesisUtterance(sampleText);
         utt.lang = preferredLanguage === 'hinglish' ? 'en-IN' : preferredLanguage;
         setPreviewState('speaking');
-        setVoiceTestNote('Gemini TTS unavailable — previewing with browser SpeechSynthesis.');
+        setVoiceTestNote('AI Engine voice unavailable — previewing with browser SpeechSynthesis.');
         utt.onend = () => {
           setPreviewState('idle');
           setVoiceTesting(false);
@@ -609,12 +615,12 @@ export function AgentDetailsPage({
               AI Avatar Identity &amp; Personality Studio
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Customize this agent&apos;s appearance, personality archetype, communication style, and Gemini TTS voice. Saved settings sync straight into the Meeting Room and voice turns.
+              Customize this agent&apos;s appearance, personality archetype, communication style, and AI Engine voice. Saved settings sync straight into the Meeting Room and voice turns.
             </p>
           </div>
           {!canEditIdentity && (
-            <span className="text-xs rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-amber-800 dark:text-amber-200">
-              View only — Owner, Admin, or Manager can save changes
+            <span className="text-xs rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#0F1629] px-3 py-1.5 text-slate-600 dark:text-slate-300">
+              View only — Guests and Viewers cannot edit agent settings
             </span>
           )}
         </div>
@@ -664,7 +670,7 @@ export function AgentDetailsPage({
                 ))}
               </div>
               <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Preview mode uses a gentle test wave. Inside live meetings, mouth movement tracks real Gemini TTS audio amplitude (not phoneme visemes).
+                Preview mode uses a gentle test wave. Inside live meetings, mouth movement tracks real AI Engine audio amplitude (not phoneme visemes).
               </p>
             </div>
 
@@ -841,7 +847,7 @@ export function AgentDetailsPage({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="id-voice" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Voice Identity (Gemini TTS — 5 Studio Voices)
+                  Voice Identity (AI Engine — 5 Studio Voices)
                 </label>
                 <select
                   id="id-voice"
@@ -963,9 +969,12 @@ export function AgentDetailsPage({
               System Instructions &amp; Capabilities
             </h2>
             <div>
-              <label htmlFor="ag-inst" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Instructions passed to the execution engine
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label htmlFor="ag-inst" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Instructions passed to the execution engine
+                </label>
+                <CopyPromptButton text={instructions} label="Copy Prompt" size="xs" />
+              </div>
               <textarea
                 id="ag-inst"
                 rows={4}

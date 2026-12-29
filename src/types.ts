@@ -1304,6 +1304,12 @@ export interface VoiceProviderStatus {
   ttsModel?: string;
   ttsVoices?: string[];
   ttsSupported?: boolean;
+  queueWaiting?: number;
+  queueActive?: boolean;
+  cooldownActive?: boolean;
+  cooldownSecondsRemaining?: number;
+  cooldownCode?: string | null;
+  cooldownReason?: string | null;
   webRtcRemoteHumans?: boolean;
   webRtcNote?: string;
   supportedLanguages: { code: VoiceLanguageCode; label: string; nativeLabel: string }[];
@@ -1372,6 +1378,10 @@ export interface MeetingRoomRecord {
   actionItems: MeetingActionItem[];
   summary: string;
   status: 'live' | 'completed' | 'ended_early';
+  mode?: 'room' | 'debate';
+  debateRounds?: number;
+  rollingSummary?: string;
+  stopReason?: string;
   startedAt: string;
   endedAt?: string;
   updatedAt: string;

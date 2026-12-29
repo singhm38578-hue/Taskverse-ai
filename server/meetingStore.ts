@@ -54,6 +54,10 @@ export interface StoredMeetingRecord {
   actionItems: StoredMeetingActionItem[];
   summary: string;
   status: 'live' | 'completed' | 'ended_early';
+  mode?: 'room' | 'debate';
+  debateRounds?: number;
+  rollingSummary?: string;
+  stopReason?: string;
   startedAt: string;
   endedAt?: string;
   updatedAt: string;
@@ -68,7 +72,7 @@ interface MeetingsStoreFile {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'meetings-store.json');
 const MAX_MEETINGS_PER_WORKSPACE = 50;
-const MAX_TRANSCRIPT_TURNS = 120;
+const MAX_TRANSCRIPT_TURNS = 240;
 
 let cache: MeetingsStoreFile | null = null;
 
@@ -140,6 +144,10 @@ export function upsertWorkspaceMeeting(input: {
   actionItems: StoredMeetingActionItem[];
   summary: string;
   status: 'live' | 'completed' | 'ended_early';
+  mode?: 'room' | 'debate';
+  debateRounds?: number;
+  rollingSummary?: string;
+  stopReason?: string;
   startedAt?: string;
   endedAt?: string;
 }): StoredMeetingRecord {
@@ -222,6 +230,19 @@ export function upsertWorkspaceMeeting(input: {
       input.status === 'live' || input.status === 'completed' || input.status === 'ended_early'
         ? input.status
         : 'completed',
+    mode: input.mode === 'debate' ? 'debate' : input.mode === 'room' ? 'room' : existing?.mode,
+    debateRounds:
+      typeof input.debateRounds === 'number' && Number.isFinite(input.debateRounds)
+        ? Math.max(1, Math.min(5, Math.round(input.debateRounds)))
+        : existing?.debateRounds,
+    rollingSummary:
+      typeof input.rollingSummary === 'string'
+        ? input.rollingSummary.slice(0, 1500)
+        : existing?.rollingSummary,
+    stopReason:
+      typeof input.stopReason === 'string'
+        ? input.stopReason.slice(0, 300)
+        : existing?.stopReason,
     startedAt: existing?.startedAt || input.startedAt || now,
     endedAt: input.status === 'live' ? undefined : input.endedAt || existing?.endedAt || now,
     updatedAt: now,

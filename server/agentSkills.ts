@@ -130,7 +130,7 @@ const SKILLS_IMPL: SkillImpl[] = [
     sampleInput: {
       title: 'Weekly Product Readiness Brief',
       notes:
-        'Completed custom agent builder API routes\nAll unit tests passed on staging\nRisk: Live Gemini quota monitoring needs alerting\nBlocker: Android Chrome microphone test awaits device check\nNext: Schedule owner sign-off before production release\nAction: Share QA checklist with engineering lead',
+        'Completed custom agent builder API routes\nAll unit tests passed on staging\nRisk: Live AI Engine quota monitoring needs alerting\nBlocker: Android Chrome microphone test awaits device check\nNext: Schedule owner sign-off before production release\nAction: Share QA checklist with engineering lead',
     },
     handler: (input) => {
       const title = asNonEmptyString(input.title, 160);

@@ -34,6 +34,8 @@ import {
   primaryButtonClass,
   secondaryButtonClass,
 } from '../components/ui';
+import { CopyPromptButton } from '../components/CopyPromptButton';
+import { copyTextToClipboard } from '../lib/clipboard';
 
 export function TaskDetailsPage({
   task,
@@ -131,14 +133,17 @@ export function TaskDetailsPage({
     }
   };
 
+  const [copyError, setCopyError] = useState('');
+
   const handleCopy = async () => {
     if (!latestOutput) return;
-    try {
-      await navigator.clipboard.writeText(latestOutput.content);
+    setCopyError('');
+    const result = await copyTextToClipboard(latestOutput.content);
+    if (result.ok) {
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // clipboard unavailable
+      setTimeout(() => setCopied(false), 2200);
+    } else {
+      setCopyError(result.error || 'Could not copy to clipboard.');
     }
   };
 
@@ -190,7 +195,7 @@ export function TaskDetailsPage({
                   onChange={(e) => setMode(e.target.value as ExecutionMode)}
                   className="rounded-lg border border-slate-300 dark:border-[#2A3856] bg-white dark:bg-[#090E1C] px-3 py-2 text-xs font-medium text-slate-900 dark:text-slate-100"
                 >
-                  <option value="live">Live Gemini</option>
+                  <option value="live">Live AI Engine</option>
                   <option value="demo_simulated">Simulated Demo</option>
                 </select>
                 {needsApproval ? (
@@ -231,20 +236,27 @@ export function TaskDetailsPage({
         }
       />
 
-      <MetaLine
-        items={[
-          `Status: ${task.status}`,
-          `Assignee: ${task.assigneeName} (${task.assigneeType})`,
-          `Priority: ${task.priority}`,
-          `Attempts: ${task.attempts || 0}`,
-          `Due ${task.dueDate}`,
-          task.reassignedAt ? `Reassigned ${formatTimeAgo(task.reassignedAt)}` : null,
-        ]}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <MetaLine
+          items={[
+            `Status: ${task.status}`,
+            `Assignee: ${task.assigneeName} (${task.assigneeType})`,
+            `Priority: ${task.priority}`,
+            `Attempts: ${task.attempts || 0}`,
+            `Due ${task.dueDate}`,
+            task.reassignedAt ? `Reassigned ${formatTimeAgo(task.reassignedAt)}` : null,
+          ]}
+        />
+        <CopyPromptButton
+          text={`${task.title}\n\n${task.description || ''}`.trim()}
+          label="Copy Prompt"
+          size="xs"
+        />
+      </div>
 
       {needsApproval && (
         <NoticeStrip
-          tone="warning"
+          tone="info"
           title="Human Approval Required"
           message="This task involves external messaging, publishing, spending, or irreversible action. Explicit owner approval is required before execution."
         />
@@ -252,7 +264,7 @@ export function TaskDetailsPage({
 
       {unmetDeps.length > 0 && (
         <NoticeStrip
-          tone="warning"
+          tone="info"
           title="Waiting on Prerequisite Tasks"
           message={`Complete these tasks first before executing: ${unmetDeps.map((d) => d.title).join(', ')}.`}
         />
@@ -288,10 +300,21 @@ export function TaskDetailsPage({
                 )}
               </div>
               {latestOutput && (
-                <button type="button" onClick={handleCopy} className={secondaryButtonClass()}>
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copied ? 'Copied' : 'Copy'}
-                </button>
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    className={`${secondaryButtonClass()} whitespace-nowrap relative z-10 min-h-[38px]`}
+                  >
+                    {copied ? <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copied ? 'Copied successfully' : 'Copy Output'}
+                  </button>
+                  {copyError && (
+                    <span role="alert" className="text-[11px] text-rose-700 dark:text-rose-300">
+                      {copyError}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 
@@ -303,7 +326,7 @@ export function TaskDetailsPage({
               </div>
             ) : (
               <div className="px-6 py-10 text-sm text-slate-500 dark:text-slate-400">
-                No execution output recorded yet. Run this task using Live Gemini (when configured)
+                No execution output recorded yet. Run this task using Live AI Engine (when configured)
                 or Simulated Demo Mode to capture output here.
               </div>
             )}

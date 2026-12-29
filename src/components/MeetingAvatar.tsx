@@ -22,8 +22,9 @@ export const MeetingAvatar: React.FC<{
   isSelectedTarget?: boolean;
   previewBadge?: string;
   onClick?: () => void;
+  onSelect?: (agentKey: string) => void;
   compact?: boolean;
-}> = ({
+}> = React.memo(({
   agentKey,
   name,
   role,
@@ -37,6 +38,7 @@ export const MeetingAvatar: React.FC<{
   isSelectedTarget = false,
   previewBadge,
   onClick,
+  onSelect,
   compact = false,
 }) => {
   const seed = hashIdentitySeed(agentKey || name);
@@ -120,7 +122,7 @@ export const MeetingAvatar: React.FC<{
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={onSelect ? () => onSelect(agentKey) : onClick}
       className={`group relative w-full text-left rounded-2xl border overflow-hidden transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060A14] ${
         isSpeaking
           ? 'border-emerald-400 ring-2 ring-emerald-400/50 shadow-[0_0_28px_-4px_rgba(16,185,129,0.55)]'
@@ -535,4 +537,5 @@ export const MeetingAvatar: React.FC<{
       </div>
     </button>
   );
-};
+});
+MeetingAvatar.displayName = 'MeetingAvatar';
