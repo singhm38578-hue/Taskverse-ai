@@ -88,7 +88,12 @@ import { TermsPage } from './pages/TermsPage';
 import { HelpSupportPage } from './pages/HelpSupportPage';
 import { BrandKitPage } from './pages/BrandKitPage';
 import { auth, testFirestoreConnection } from './lib/firebase';
-import { logoutFirebase, subscribeToFirebaseAuth } from './lib/firebaseAuth';
+import {
+  consumeGoogleRedirectResult,
+  ensureUserProfile,
+  logoutFirebase,
+  subscribeToFirebaseAuth,
+} from './lib/firebaseAuth';
 import { getUserProfile } from './lib/firestoreService';
 import { CloudSyncBanner } from './components/CloudSyncBanner';
 import { AuthModal } from './components/AuthModal';
@@ -119,10 +124,16 @@ import {
   subscribeToWorkspaceCollections,
 } from './lib/firestoreCloud';
 import {
+  CloudMigrationDiagnostic,
   MigrationProgress,
   MigrationRecord,
+  dismissPreviousMigrationNotice,
   getMigrationRecord,
+  inspectCloudMigrationState,
+  isMigrationNoticeDismissed,
+  resolveApiWorkspaceId,
   runLocalToFirestoreMigration,
+  shortUidTag,
 } from './lib/firestoreMigrator';
 import { trackRouteView } from './lib/monitoring';
 
@@ -232,8 +243,20 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalReason, setAuthModalReason] = useState<string | null>(null);
   const [pendingRoute, setPendingRoute] = useState<PageRoute | null>(null);
-  const [demoModeAccepted, setDemoModeAccepted] = useState(false);
+  const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
+  const [demoModeAccepted, setDemoModeAccepted] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem('taskverse_demo_mode_v1') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [openRoastMode, setOpenRoastMode] = useState(false);
   const authListenerAttachedRef = useRef(false);
+  const routeRef = useRef<PageRoute>(route);
+  const pendingRouteRef = useRef<PageRoute | null>(pendingRoute);
+  routeRef.current = route;
+  pendingRouteRef.current = pendingRoute;
   const [toast, setToast] = useState<{ type: 'success' | 'warning' | 'info'; message: string } | null>(null);
 
   // Cloud Firestore real-time state (active strictly when signed in with Firebase Auth)
@@ -252,6 +275,8 @@ export default function App() {
   const [cloudActivityLogs, setCloudActivityLogs] = useState<AuditLogEntry[]>([]);
   const [migrationRecord, setMigrationRecord] = useState<MigrationRecord | null>(null);
   const [migrationProgress, setMigrationProgress] = useState<MigrationProgress | null>(null);
+  const [migrationDiagnostic, setMigrationDiagnostic] = useState<CloudMigrationDiagnostic | null>(null);
+  const [diagnosticLoading, setDiagnosticLoading] = useState(false);
   const [migrationDismissed, setMigrationDismissed] = useState(false);
   const [activeCloudWorkspaceId, setActiveCloudWorkspaceId] = useState<string | null>(null);
 
@@ -326,7 +351,7 @@ export default function App() {
     };
   }, [authToken]);
 
-  // Verify Firestore connectivity once on boot and persist Firebase Auth state (single listener guard)
+  // Verify Firestore connectivity once on boot, handle Google redirect return, and persist Firebase Auth state (single listener guard)
   useEffect(() => {
     if (authListenerAttachedRef.current) return;
     authListenerAttachedRef.current = true;
@@ -335,35 +360,105 @@ export default function App() {
         console.warn('Firestore startup check:', res.status, res.message);
       }
     });
+
+    const resolveSafePostLoginRoute = (rawTarget: string | null | undefined): PageRoute => {
+      if (rawTarget && !PUBLIC_ROUTES.has(rawTarget as PageRoute)) {
+        return rawTarget as PageRoute;
+      }
+      return 'dashboard';
+    };
+
+    const hydrateFirebaseUser = async (
+      fbUser: import('firebase/auth').User,
+      options?: { isRedirectReturn?: boolean; targetRoute?: string | null; profileHint?: { role?: WorkspaceRole; displayName?: string } | null }
+    ) => {
+      const token = await fbUser.getIdToken();
+      setAuthToken(token);
+      let profileRole: WorkspaceRole = options?.profileHint?.role || 'Member';
+      let profileName =
+        options?.profileHint?.displayName ||
+        fbUser.displayName ||
+        fbUser.email?.split('@')[0] ||
+        'User';
+      if (!options?.profileHint) {
+        try {
+          const ensured = await ensureUserProfile(fbUser);
+          if (ensured?.role) profileRole = ensured.role;
+          if (ensured?.displayName) profileName = ensured.displayName;
+        } catch {
+          try {
+            const existing = (await getUserProfile(fbUser.uid)) as {
+              role?: WorkspaceRole;
+              displayName?: string;
+            } | null;
+            if (existing?.role) profileRole = existing.role;
+            if (existing?.displayName) profileName = existing.displayName;
+          } catch {
+            // Keep least-privilege 'Member' role when Firestore rules block profile read pre-deploy
+          }
+        }
+      }
+      setUser({
+        id: fbUser.uid,
+        name: profileName,
+        email: fbUser.email || '',
+        role: profileRole,
+        avatarUrl: fbUser.photoURL || undefined,
+        authMode: 'firebase_auth',
+      });
+      setRedirectAuthError(null);
+      setAuthModalOpen(false);
+      setAuthModalReason(null);
+
+      const shouldNavigate =
+        Boolean(options?.isRedirectReturn) ||
+        routeRef.current === 'auth';
+      if (shouldNavigate) {
+        const dest = resolveSafePostLoginRoute(
+          options?.targetRoute || pendingRouteRef.current
+        );
+        setPendingRoute(null);
+        setRoute(dest);
+        if (window.location.hash !== `#/${dest}`) {
+          window.history.pushState(null, '', `#/${dest}`);
+        }
+        if (options?.isRedirectReturn) {
+          notify('success', `Welcome back, ${profileName}.`);
+        }
+      }
+    };
+
+    void consumeGoogleRedirectResult().then(async (outcome) => {
+      if (outcome.error) {
+        setRedirectAuthError(outcome.error);
+        notify('warning', outcome.error);
+        if (routeRef.current !== 'auth') {
+          setAuthModalOpen(true);
+        }
+        return;
+      }
+      if (outcome.credential?.user) {
+        try {
+          await hydrateFirebaseUser(outcome.credential.user, {
+            isRedirectReturn: true,
+            targetRoute: outcome.targetRoute,
+            profileHint: outcome.profile,
+          });
+        } catch {
+          // onAuthStateChanged will retry hydration if momentary token error occurs
+        } finally {
+          setAuthReady(true);
+        }
+      }
+    });
+
     const unsubscribe = subscribeToFirebaseAuth(async (fbUser) => {
       if (!fbUser) {
         setAuthReady(true);
         return;
       }
       try {
-        const token = await fbUser.getIdToken();
-        setAuthToken(token);
-        let profileRole: WorkspaceRole = 'Member';
-        let profileName = fbUser.displayName || fbUser.email?.split('@')[0] || 'User';
-        try {
-          const profile = (await getUserProfile(fbUser.uid)) as {
-            role?: WorkspaceRole;
-            displayName?: string;
-          } | null;
-          if (profile?.role) profileRole = profile.role;
-          if (profile?.displayName) profileName = profile.displayName;
-        } catch {
-          // Keep least-privilege 'Member' role when Firestore rules block profile read pre-deploy
-        }
-        setUser({
-          id: fbUser.uid,
-          name: profileName,
-          email: fbUser.email || '',
-          role: profileRole,
-          avatarUrl: fbUser.photoURL || undefined,
-          authMode: 'firebase_auth',
-        });
-        setAuthModalOpen(false);
+        await hydrateFirebaseUser(fbUser);
       } catch {
         // leave existing state intact if token fetch fails momentarily
       } finally {
@@ -413,14 +508,18 @@ export default function App() {
       setActiveCloudWorkspaceId(null);
       setMigrationRecord(null);
       setMigrationProgress(null);
+      setMigrationDiagnostic(null);
+      setDiagnosticLoading(false);
       setMigrationDismissed(false);
       return;
     }
 
     setCloudStatus('loading');
     setCloudError(null);
-    setMigrationDismissed(false);
-    setMigrationRecord(getMigrationRecord(user.id));
+    setMigrationDiagnostic(null);
+    const savedRec = getMigrationRecord(user.id);
+    setMigrationRecord(savedRec);
+    setMigrationDismissed(isMigrationNoticeDismissed(savedRec));
 
     const unsubWorkspaces = subscribeToUserWorkspaces(
       user.id,
@@ -474,6 +573,7 @@ export default function App() {
     const belongsToUser = cloudWorkspaces.some((w) => w.id === activeCloudWorkspaceId);
     if (!belongsToUser) return;
 
+    setCloudError(null);
     const unsubscribe = subscribeToWorkspaceCollections(activeCloudWorkspaceId, {
       onMembers: setCloudMembers,
       onProjects: setCloudProjects,
@@ -485,12 +585,16 @@ export default function App() {
       onActivityLogs: setCloudActivityLogs,
       onError: (col, err) => {
         if (err.kind === 'permission_denied') {
-          setCloudError(`Access denied reading "${col}". ${err.message}`);
+          const uid = user?.id || 'unknown';
+          const memId = `${activeCloudWorkspaceId}_${uid}`;
+          setCloudError(
+            `Access denied reading "${col}" for workspace "${activeCloudWorkspaceId}" (UID: ${uid}, expected membership doc: workspace_members/${memId}, code: ${err.code || 'permission-denied'}). ${err.message}`
+          );
         }
       },
     });
     return unsubscribe;
-  }, [cloudActive, activeCloudWorkspaceId, cloudWorkspaces]);
+  }, [cloudActive, activeCloudWorkspaceId, cloudWorkspaces, user?.id]);
 
   // Sync Tailwind v4 class-based dark theme on <html>
   useEffect(() => {
@@ -512,16 +616,32 @@ export default function App() {
     trackRouteView(route);
   }, [route]);
 
+  const enableLocalOwnerDemo = () => {
+    setDemoModeAccepted(true);
+    try {
+      window.sessionStorage.setItem('taskverse_demo_mode_v1', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const navigate = (next: PageRoute) => {
-    if (authReady && !user && !demoModeAccepted && !PUBLIC_ROUTES.has(next)) {
-      setPendingRoute(next);
-      setAuthModalReason('Sign in to access your workspace, cloud sync, and AI agents.');
-      setAuthModalOpen(true);
-      return;
+    if (!user && !demoModeAccepted && !PUBLIC_ROUTES.has(next)) {
+      enableLocalOwnerDemo();
     }
     setRoute(next);
     if (window.location.hash !== `#/${next}`) {
       window.history.pushState(null, '', `#/${next}`);
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleStartRoast = () => {
+    if (!user) enableLocalOwnerDemo();
+    setOpenRoastMode(true);
+    setRoute('meeting-room');
+    if (window.location.hash !== '#/meeting-room') {
+      window.history.pushState(null, '', '#/meeting-room');
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
@@ -536,6 +656,26 @@ export default function App() {
   const activeCloudReady =
     cloudActive && Boolean(activeCloudWorkspaceId) && cloudWorkspaces.some((w) => w.id === activeWorkspace.id);
 
+  // Scoped workspace ID for authenticated backend API calls so unmigrated shared seed IDs
+  // (e.g. ws-studio-north) never collide across Firebase Auth accounts.
+  const effectiveApiWorkspaceId = useMemo(
+    () =>
+      resolveApiWorkspaceId(
+        activeWorkspace.id,
+        user?.authMode === 'firebase_auth' ? user.id : null,
+        activeCloudReady
+      ),
+    [activeWorkspace.id, user?.authMode, user?.id, activeCloudReady]
+  );
+
+  const effectiveApiWorkspace = useMemo(
+    () =>
+      effectiveApiWorkspaceId === activeWorkspace.id
+        ? activeWorkspace
+        : { ...activeWorkspace, id: effectiveApiWorkspaceId },
+    [activeWorkspace, effectiveApiWorkspaceId]
+  );
+
   // Load persisted Phase 4 workflow engine state whenever active workspace changes (requires auth)
   useEffect(() => {
     let active = true;
@@ -549,7 +689,7 @@ export default function App() {
           if (active) setWfEngine(null);
           return null;
         }
-        return fetch(`/api/workflows/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`, {
+        return fetch(`/api/workflows/state?workspaceId=${encodeURIComponent(effectiveApiWorkspaceId)}`, {
           headers,
         });
       })
@@ -563,7 +703,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [activeWorkspace.id, user?.id, authToken]);
+  }, [effectiveApiWorkspaceId, user?.id, authToken]);
 
   // Load persisted Phase 5 Workflow Doctor state whenever active workspace changes (requires auth)
   useEffect(() => {
@@ -578,7 +718,7 @@ export default function App() {
           if (active) setDoctorState(null);
           return null;
         }
-        return fetch(`/api/doctor/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`, {
+        return fetch(`/api/doctor/state?workspaceId=${encodeURIComponent(effectiveApiWorkspaceId)}`, {
           headers,
         });
       })
@@ -592,7 +732,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [activeWorkspace.id, user?.id, authToken]);
+  }, [effectiveApiWorkspaceId, user?.id, authToken]);
 
   const handleDoctorScan = async () => {
     try {
@@ -600,7 +740,7 @@ export default function App() {
       const res = await fetch('/api/doctor/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -626,7 +766,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           useAiAssist,
           actorName,
           actorRole,
@@ -650,7 +790,7 @@ export default function App() {
       const res = await fetch(`/api/doctor/repairs/${encodeURIComponent(suggestionId)}/request-approval`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorName, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -676,7 +816,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           decision,
           comment,
           runControlledTest,
@@ -706,7 +846,7 @@ export default function App() {
       const res = await fetch(`/api/doctor/approvals/${encodeURIComponent(approvalId)}/rollback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorName, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) return data?.error || 'Rollback rejected.';
@@ -729,7 +869,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           recoveryType,
           actorName,
           actorRole,
@@ -756,7 +896,7 @@ export default function App() {
       const res = await fetch(`/api/doctor/recoveries/${encodeURIComponent(attemptId)}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorName, actorRole }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorName, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -784,7 +924,7 @@ export default function App() {
       const res = await fetch('/api/doctor/incidents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ ...payload, workspaceId: activeWorkspace.id, actorName, actorRole }),
+        body: JSON.stringify({ ...payload, workspaceId: effectiveApiWorkspaceId, actorName, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -807,7 +947,7 @@ export default function App() {
       const res = await fetch(`/api/doctor/incidents/${encodeURIComponent(incidentId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ ...patch, workspaceId: activeWorkspace.id, actorName, actorRole }),
+        body: JSON.stringify({ ...patch, workspaceId: effectiveApiWorkspaceId, actorName, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -827,7 +967,7 @@ export default function App() {
       const res = await fetch('/api/doctor/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, settings: patch, actorName, actorRole }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, settings: patch, actorName, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) return data?.error || 'Settings save rejected.';
@@ -931,10 +1071,16 @@ export default function App() {
   const actorRole: WorkspaceRole = useMemo(() => {
     if (activeCloudReady && user?.id) {
       const mem = cloudMembers.find((m) => m.id === user.id);
-      return mem?.role || 'Member';
+      if (mem) {
+        return mem.status === 'Active' ? mem.role : 'Member';
+      }
+      if (activeWorkspace.ownerId && activeWorkspace.ownerId === user.id) {
+        return 'Owner';
+      }
+      return 'Member';
     }
     return user?.role || 'Owner';
-  }, [activeCloudReady, cloudMembers, user?.id, user?.role]);
+  }, [activeCloudReady, cloudMembers, activeWorkspace.ownerId, user?.id, user?.role]);
   const unreadNotifications = wsNotifications.filter((n) => !n.read).length;
   const pendingReviews = wsTasks.filter(
     (t) => t.status === 'In Review' || t.status === 'Changes Requested'
@@ -1003,13 +1149,13 @@ export default function App() {
   };
 
   const handleContinueDemo = () => {
-    setDemoModeAccepted(true);
+    enableLocalOwnerDemo();
     setAuthModalOpen(false);
     setAuthModalReason(null);
     const targetRoute: PageRoute =
       pendingRoute || (PUBLIC_ROUTES.has(route) ? 'dashboard' : route);
     setPendingRoute(null);
-    notify('info', 'Continuing in Local Demo Mode.');
+    notify('info', 'Continuing in Local Owner Demo Mode.');
     setRoute(targetRoute);
     if (window.location.hash !== `#/${targetRoute}`) {
       window.history.pushState(null, '', `#/${targetRoute}`);
@@ -1072,13 +1218,35 @@ export default function App() {
     notify('info', 'Local workspace reset to initial Phase 2 seed.');
   };
 
-  // Cloud migration handler (explicit user action only; never auto-mutates production data)
+  const handleCheckCloudMigrationState = async () => {
+    if (user?.authMode !== 'firebase_auth') {
+      notify('warning', 'Sign in with Firebase Auth to run a read-only Firestore check.');
+      return;
+    }
+    setDiagnosticLoading(true);
+    try {
+      const diag = await inspectCloudMigrationState(stateRef.current, user.id);
+      setMigrationDiagnostic(diag);
+    } finally {
+      setDiagnosticLoading(false);
+    }
+  };
+
+  const handleDismissMigrationBanner = () => {
+    setMigrationDismissed(true);
+    if (user?.authMode === 'firebase_auth' && migrationRecord?.status === 'partial_failed') {
+      const updated = dismissPreviousMigrationNotice(user.id);
+      if (updated) setMigrationRecord(updated);
+    }
+  };
+
   const handleRunCloudMigration = async () => {
     if (user?.authMode !== 'firebase_auth') {
       notify('warning', 'Sign in with Firebase Auth before migrating local data to Firestore.');
       return;
     }
     setMigrationDismissed(false);
+    setMigrationDiagnostic(null);
     const rec = await runLocalToFirestoreMigration(stateRef.current, (progress) => {
       setMigrationProgress(progress);
     });
@@ -1106,7 +1274,10 @@ export default function App() {
   };
 
   const handleCreateWorkspace = (data: { name: string; industry: string; description: string }) => {
-    const id = `ws-${Date.now()}`;
+    const id =
+      !cloudActive && user?.authMode === 'firebase_auth' && user.id
+        ? `ws-${Date.now()}-${shortUidTag(user.id)}`
+        : `ws-${Date.now()}`;
     if (cloudActive) {
       void cloudCreateWorkspace({ id, ...data })
         .then((created) => {
@@ -1523,7 +1694,11 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: task.workspaceId,
+          workspaceId: resolveApiWorkspaceId(
+            task.workspaceId,
+            user?.authMode === 'firebase_auth' ? user.id : null,
+            activeCloudReady && task.workspaceId === activeWorkspace.id
+          ),
           taskId: task.id,
           requestId: `${task.id}-attempt-${nextAttempt}`,
           idempotencyKey: `${task.id}-attempt-${nextAttempt}`,
@@ -2609,7 +2784,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           eventType,
           idempotencyKey,
           summary,
@@ -2641,7 +2816,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
           ...draft,
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           actorRole,
           actorName,
         }),
@@ -2666,7 +2841,7 @@ export default function App() {
       const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/duplicate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole, actorName }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorRole, actorName }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -2690,7 +2865,7 @@ export default function App() {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHdrs },
-          body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+          body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorRole }),
         }
       );
       const data = await res.json();
@@ -2709,7 +2884,7 @@ export default function App() {
       const res = await fetch(`/api/workflows/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) return data?.error || 'Delete rejected.';
@@ -2732,7 +2907,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           actorRole,
           actorName,
           mode,
@@ -2769,7 +2944,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           actorRole,
           availableAgents: getWorkflowAgentPayload(),
         }),
@@ -2795,7 +2970,7 @@ export default function App() {
       const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -2815,7 +2990,7 @@ export default function App() {
       const res = await fetch(`/api/workflows/executions/${encodeURIComponent(execId)}/pause`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorRole }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -2836,7 +3011,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           actorRole,
           availableAgents: wsAgents.map((a) => ({
             id: a.id,
@@ -2873,7 +3048,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
         body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
+          workspaceId: effectiveApiWorkspaceId,
           actorRole,
           actorName,
           decision,
@@ -2915,7 +3090,7 @@ export default function App() {
       const res = await fetch('/api/workflows/schedules', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ ...data, workspaceId: activeWorkspace.id, actorRole }),
+        body: JSON.stringify({ ...data, workspaceId: effectiveApiWorkspaceId, actorRole }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -2935,7 +3110,7 @@ export default function App() {
       const res = await fetch('/api/workflows/secrets-metadata', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, actorRole, name, scope }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, actorRole, name, scope }),
       });
       const json = await res.json();
       if (!res.ok) return json?.error || 'Secret metadata update rejected.';
@@ -3645,7 +3820,7 @@ export default function App() {
       const res = await fetch('/api/collab/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({ workspaceId: activeWorkspace.id, body }),
+        body: JSON.stringify({ workspaceId: effectiveApiWorkspaceId, body }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -3932,20 +4107,25 @@ export default function App() {
 
   const showCloudSyncBanner =
     user?.authMode === 'firebase_auth' &&
-    !migrationDismissed &&
-    (cloudStatus === 'error' ||
-      cloudStatus === 'loading' ||
-      migrationProgress !== null ||
-      migrationRecord?.status === 'partial_failed' ||
-      hasPendingLocalMigration);
+    (Boolean(cloudError) ||
+      (!migrationDismissed &&
+        (cloudStatus === 'error' ||
+          cloudStatus === 'loading' ||
+          migrationProgress !== null ||
+          migrationRecord?.status === 'partial_failed' ||
+          hasPendingLocalMigration)));
 
   const authModalElement = (
     <AuthModal
       open={authModalOpen}
       reason={authModalReason}
+      targetRoute={pendingRoute || (PUBLIC_ROUTES.has(route) ? 'dashboard' : route)}
+      externalError={redirectAuthError}
+      onClearExternalError={() => setRedirectAuthError(null)}
       onClose={() => {
         setAuthModalOpen(false);
         setAuthModalReason(null);
+        setRedirectAuthError(null);
         setPendingRoute(null);
       }}
       onAuthSuccess={handleAuthSuccess}
@@ -4000,6 +4180,7 @@ export default function App() {
             setTeamBuilderTab('builder');
             navigate('team-builder');
           }}
+          onStartRoast={handleStartRoast}
           onUseTeamTemplate={(templateId) => {
             setPendingTeamTemplateId(templateId);
             setTeamBuilderTab('builder');
@@ -4116,6 +4297,9 @@ export default function App() {
     return (
       <>
         <AuthPage
+          targetRoute={pendingRoute || 'dashboard'}
+          externalError={redirectAuthError}
+          onClearExternalError={() => setRedirectAuthError(null)}
           onAuthSuccess={handleAuthSuccess}
           onContinueDemo={handleContinueDemo}
           onNavigate={navigate}
@@ -4135,6 +4319,7 @@ export default function App() {
             setTeamBuilderTab('builder');
             navigate('team-builder');
           }}
+          onStartRoast={handleStartRoast}
           onUseTeamTemplate={(templateId) => {
             setPendingTeamTemplateId(templateId);
             setTeamBuilderTab('builder');
@@ -4147,8 +4332,12 @@ export default function App() {
         <AuthModal
           open
           reason="Please sign in to open this protected workspace page."
+          targetRoute={route}
+          externalError={redirectAuthError}
+          onClearExternalError={() => setRedirectAuthError(null)}
           onClose={() => {
             setPendingRoute(null);
+            setRedirectAuthError(null);
             setRoute('landing');
             if (window.location.hash !== '#/landing') {
               window.history.pushState(null, '', '#/landing');
@@ -4187,9 +4376,12 @@ export default function App() {
           hasLocalDataToMigrate={hasPendingLocalMigration}
           migrationRecord={migrationRecord}
           migrationProgress={migrationProgress}
+          migrationDiagnostic={migrationDiagnostic}
+          diagnosticLoading={diagnosticLoading}
           onStartMigration={() => void handleRunCloudMigration()}
+          onCheckCloudState={() => void handleCheckCloudMigrationState()}
           onRetrySync={() => setCloudRetryTick((t) => t + 1)}
-          onDismiss={() => setMigrationDismissed(true)}
+          onDismiss={handleDismissMigrationBanner}
         />
       )}
       {route === 'dashboard' && (
@@ -4212,6 +4404,7 @@ export default function App() {
             setVoiceAutoListen(true);
             navigate('voice-command');
           }}
+          onStartRoast={handleStartRoast}
           onStartOnboarding={() => setShowOnboarding(true)}
           workflowStats={{
             total: (wfEngine?.workflows || wsWorkflows).length,
@@ -4223,7 +4416,7 @@ export default function App() {
 
       {route === 'command-center' && (
         <CommandCenterPage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           workspaceName={activeWorkspace.name}
           actorRole={actorRole}
           isAuthenticated={Boolean(user)}
@@ -4252,7 +4445,7 @@ export default function App() {
               const authHdrs = await getAuthHeaders();
               if (!authHdrs.Authorization) return;
               const res = await fetch(
-                `/api/workflows/state?workspaceId=${encodeURIComponent(activeWorkspace.id)}`,
+                `/api/workflows/state?workspaceId=${encodeURIComponent(effectiveApiWorkspaceId)}`,
                 { headers: authHdrs }
               );
               if (res.ok) {
@@ -4270,7 +4463,7 @@ export default function App() {
 
       {route === 'collaboration-hub' && (
         <CollaborationHubPage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           workspaceName={activeWorkspace.name}
           actorName={user?.name || 'Workspace Member'}
           actorRole={actorRole}
@@ -4284,7 +4477,7 @@ export default function App() {
 
       {route === 'voice-command' && (
         <VoiceCommandPage
-          workspace={activeWorkspace}
+          workspace={effectiveApiWorkspace}
           user={user}
           getAuthHeaders={getAuthHeaders}
           agents={wsAgents}
@@ -4318,7 +4511,7 @@ export default function App() {
 
       {route === 'meeting-room' && (
         <MeetingRoomPage
-          workspace={activeWorkspace}
+          workspace={effectiveApiWorkspace}
           user={user}
           actorRole={actorRole}
           getAuthHeaders={getAuthHeaders}
@@ -4330,12 +4523,14 @@ export default function App() {
           onCreateTask={handleCreateTask}
           onNavigate={navigate}
           onNotify={notify}
+          autoOpenRoast={openRoastMode}
+          onConsumeAutoOpenRoast={() => setOpenRoastMode(false)}
         />
       )}
 
       {route === 'ai-manager' && (
         <AIManagerPage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           getAuthHeaders={getAuthHeaders}
           agents={wsAgents}
           tasks={wsTasks}
@@ -4412,7 +4607,7 @@ export default function App() {
         <AgentDetailsPage
           key={selectedAgent?.id || 'none'}
           agent={selectedAgent}
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           actorName={actorName}
           actorRole={actorRole}
           getAuthHeaders={getAuthHeaders}
@@ -4427,7 +4622,7 @@ export default function App() {
 
       {route === 'self-improving' && (
         <SelfImprovingWorkforcePage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           actorRole={actorRole}
           getAuthHeaders={getAuthHeaders}
           agents={wsAgents}
@@ -4441,7 +4636,7 @@ export default function App() {
 
       {route === 'social-command-center' && (
         <SocialCommandCenterPage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           actorRole={actorRole}
           getAuthHeaders={getAuthHeaders}
           agents={wsAgents}
@@ -4570,7 +4765,7 @@ export default function App() {
 
       {route === 'workflows' && (
         <WorkflowsDashboardPage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           engineState={wfEngine}
           actorRole={actorRole}
           onOpenInBuilder={(wfId) => {
@@ -4621,8 +4816,8 @@ export default function App() {
 
       {route === 'automation' && (
         <AutomationStudioPage
-          key={`${activeWorkspace.id}-${builderWorkflowId || 'default'}`}
-          workspaceId={activeWorkspace.id}
+          key={`${effectiveApiWorkspaceId}-${builderWorkflowId || 'default'}`}
+          workspaceId={effectiveApiWorkspaceId}
           workflows={wfEngine?.workflows || wsWorkflows}
           agents={wsAgents}
           members={wsMembers}
@@ -4668,7 +4863,7 @@ export default function App() {
 
       {route === 'marketplace' && (
         <MarketplacePage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           agents={wsAgents}
           aiTeams={wsProjects
             .map((p) => decodeTeamFromProject(p, activeCloudReady ? 'firestore_cloud' : 'local_workspace'))
@@ -4703,7 +4898,7 @@ export default function App() {
 
       {route === 'security' && (
         <SecurityCenterPage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           workspaceName={activeWorkspace.name}
           actorRole={actorRole}
           isAuthenticated={Boolean(user)}
@@ -4719,7 +4914,7 @@ export default function App() {
 
       {route === 'integrations' && (
         <IntegrationsCenterPage
-          workspaceId={activeWorkspace.id}
+          workspaceId={effectiveApiWorkspaceId}
           actorName={actorName}
           actorRole={actorRole}
           isAuthenticated={Boolean(user)}
@@ -4749,7 +4944,7 @@ export default function App() {
             onNotify={notify}
           />
           <IntegrationsPanel
-            workspaceId={activeWorkspace.id}
+            workspaceId={effectiveApiWorkspaceId}
             actorName={actorName}
             actorRole={actorRole}
             getAuthHeaders={getAuthHeaders}

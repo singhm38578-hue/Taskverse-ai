@@ -146,6 +146,7 @@ export interface Workspace {
   name: string;
   industry: string;
   description: string;
+  ownerId?: string;
   ownerEmail: string;
   plan: 'Free Demo Plan' | 'Growth Plan' | 'Enterprise';
   createdAt: string;

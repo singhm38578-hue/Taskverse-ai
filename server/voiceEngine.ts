@@ -803,6 +803,204 @@ export async function runTeamMeetingTurn(input: {
   };
 }
 
+export interface BusinessRoastResult {
+  title: string;
+  verdict: string;
+  burnScore: number;
+  summary: string;
+  turns: {
+    speakerName: 'Orchestra Manager' | 'Signal Scout' | 'Growth Strategist';
+    speakerRole: string;
+    text: string;
+  }[];
+  fixes: {
+    step: number;
+    title: string;
+    ownerAgent: 'Orchestra Manager' | 'Signal Scout' | 'Growth Strategist';
+    detail: string;
+  }[];
+}
+
+function parseJsonObjectSafe(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(unfenced);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(unfenced.slice(start, end + 1));
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+export async function runBusinessRoastAudit(input: {
+  idea: string;
+  language?: string;
+  requestId?: string;
+  userId?: string;
+  workspaceId?: string;
+}) {
+  const idea = input.idea.trim().slice(0, 800);
+  const lang = input.language || 'hinglish';
+  const langGuide =
+    lang === 'hinglish'
+      ? 'Write the dialogue in lively, natural Hinglish (mix of conversational Hindi written in Roman/English letters + crisp English startup terms — like Indian founders talking in a war room). Keep the verdict, titles, and fixes punchy and easy to read in Hinglish/English.'
+      : languageReplyDirective(lang);
+
+  const systemInstruction = [
+    'You are running "AI Business Roast & Audit" inside the TASKVERSE AI Meeting Room.',
+    'You play 3 AI startup panelists holding a lively, witty, sharp, brutally honest discussion:',
+    '1. Orchestra Manager (Operations & Execution Lead) — attacks unrealistic timelines, operational chaos, and execution risk.',
+    '2. Signal Scout (Market & Competitor Researcher) — attacks weak moats, existing competitors, and unverified customer demand.',
+    '3. Growth Strategist (Distribution & Unit Economics Lead) — attacks CAC, distribution illusions, pricing, and monetization gaps.',
+    '',
+    'RULES:',
+    '- Point out the REAL flaws in the business idea FIRST with witty humor, friendly tough love, and zero hate/slurs/abusive insults.',
+    '- Then end with EXACTLY 3 concrete, practical, actionable fixes.',
+    `- ${langGuide}`,
+    '- Respond with STRICT valid JSON ONLY (no markdown prose outside JSON).',
+    '- Schema:',
+    '{"title":"4-8 word punchy title","verdict":"1 crisp sharp verdict line","burnScore":7,"summary":"2-3 sentence honest summary of flaws + biggest upside","turns":[{"speakerName":"Orchestra Manager","speakerRole":"Operations & Execution Lead","text":"..."},{"speakerName":"Signal Scout","speakerRole":"Market & Competitor Researcher","text":"..."},{"speakerName":"Growth Strategist","speakerRole":"Distribution & Unit Economics Lead","text":"..."}],"fixes":[{"step":1,"title":"...","ownerAgent":"Signal Scout","detail":"..."},{"step":2,"title":"...","ownerAgent":"Growth Strategist","detail":"..."},{"step":3,"title":"...","ownerAgent":"Orchestra Manager","detail":"..."}]}',
+    '- Include 6 lively turns (2 rounds: Orchestra Manager -> Signal Scout -> Growth Strategist, then a sharper rebuttal/reality-check round).',
+  ].join('\n');
+
+  const response = await executeGeminiInteraction({
+    requestId: input.requestId,
+    userId: input.userId || 'guest_demo',
+    workspaceId: input.workspaceId || 'ws-demo-roast',
+    agentName: 'AI Business Roast Panel',
+    operation: 'voice_meeting_turn',
+    timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 55_000),
+    input: `Roast and audit this startup/business idea honestly:\n"${idea}"`,
+    systemInstruction,
+    label: 'AI Business Roast & Audit',
+  });
+
+  const parsed = parseJsonObjectSafe(response.outputText);
+  const allowedSpeakers = new Set([
+    'Orchestra Manager',
+    'Signal Scout',
+    'Growth Strategist',
+  ]);
+
+  const rawTurns = Array.isArray(parsed?.turns) ? parsed.turns : [];
+  const turns = rawTurns
+    .slice(0, 6)
+    .map((item, idx) => {
+      const obj = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+      const defaultOrder: ('Orchestra Manager' | 'Signal Scout' | 'Growth Strategist')[] = [
+        'Orchestra Manager',
+        'Signal Scout',
+        'Growth Strategist',
+      ];
+      const rawName = String(obj.speakerName || '');
+      const speakerName = (
+        allowedSpeakers.has(rawName) ? rawName : defaultOrder[idx % 3]
+      ) as 'Orchestra Manager' | 'Signal Scout' | 'Growth Strategist';
+      const defaultRole =
+        speakerName === 'Orchestra Manager'
+          ? 'Operations & Execution Lead'
+          : speakerName === 'Signal Scout'
+          ? 'Market & Competitor Researcher'
+          : 'Distribution & Unit Economics Lead';
+      return {
+        speakerName,
+        speakerRole: String(obj.speakerRole || defaultRole).slice(0, 80),
+        text: String(obj.text || '').trim().slice(0, 700),
+      };
+    })
+    .filter((t) => t.text.length > 0);
+
+  const rawFixes = Array.isArray(parsed?.fixes) ? parsed.fixes : [];
+  const fixes = rawFixes
+    .slice(0, 3)
+    .map((item, idx) => {
+      const obj = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+      const defaultOrder: ('Signal Scout' | 'Growth Strategist' | 'Orchestra Manager')[] = [
+        'Signal Scout',
+        'Growth Strategist',
+        'Orchestra Manager',
+      ];
+      const rawOwner = String(obj.ownerAgent || '');
+      const ownerAgent = (
+        allowedSpeakers.has(rawOwner) ? rawOwner : defaultOrder[idx % 3]
+      ) as 'Orchestra Manager' | 'Signal Scout' | 'Growth Strategist';
+      return {
+        step: idx + 1,
+        title: String(obj.title || `Fix step ${idx + 1}`).trim().slice(0, 100),
+        ownerAgent,
+        detail: String(obj.detail || '').trim().slice(0, 360),
+      };
+    })
+    .filter((f) => f.title.length > 0);
+
+  const roast: BusinessRoastResult = {
+    title: String(parsed?.title || 'Startup Roast & Audit').trim().slice(0, 90),
+    verdict: String(
+      parsed?.verdict || 'Strong hustle, par distribution aur unit economics pe kaam zaroori hai.'
+    )
+      .trim()
+      .slice(0, 200),
+    burnScore: Math.max(1, Math.min(10, Math.round(Number(parsed?.burnScore) || 7))),
+    summary: String(parsed?.summary || response.outputText.slice(0, 500)).trim().slice(0, 600),
+    turns:
+      turns.length > 0
+        ? turns
+        : [
+            {
+              speakerName: 'Orchestra Manager',
+              speakerRole: 'Operations & Execution Lead',
+              text: response.outputText.slice(0, 600),
+            },
+          ],
+    fixes:
+      fixes.length === 3
+        ? fixes
+        : [
+            {
+              step: 1,
+              title: 'Validate real willingness to pay',
+              ownerAgent: 'Signal Scout',
+              detail: 'Talk to 15 target customers and collect 5 pre-orders or LOIs before building.',
+            },
+            {
+              step: 2,
+              title: 'Lock one sharp distribution channel',
+              ownerAgent: 'Growth Strategist',
+              detail: 'Pick one repeatable channel (WhatsApp, Reels, or cold outreach) with clear unit economics.',
+            },
+            {
+              step: 3,
+              title: 'Ship a 7-day manual MVP',
+              ownerAgent: 'Orchestra Manager',
+              detail: 'Run the first 10 orders manually to kill operational bottlenecks before automating.',
+            },
+          ],
+  };
+
+  return {
+    roast,
+    provider: 'gemini' as const,
+    model: response.model,
+    latencyMs: response.latencyMs,
+    requestId: response.requestId,
+    estimatedInputTokens: response.estimatedInputTokens,
+    estimatedOutputTokens: response.estimatedOutputTokens,
+  };
+}
+
 export async function extractMeetingActionItems(input: {
   objective: string;
   language: string;

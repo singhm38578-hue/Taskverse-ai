@@ -57,6 +57,8 @@ import { useVoiceSpeech } from '../hooks/useVoiceSpeech';
 import { saveVoiceConversationDoc, saveVoiceMeetingDoc, saveVoiceMessageDoc } from '../lib/firestoreService';
 import { resolveAgentIdentity } from '../data/avatarIdentities';
 import type { SavedAgentIdentityRecord } from '../data/avatarIdentities';
+import { BusinessRoastPanel } from '../components/BusinessRoastPanel';
+import { ViralShareCardButton } from '../components/ViralShareCardModal';
 
 const LANGUAGE_OPTIONS: { code: VoiceLanguageCode; label: string }[] = [
   { code: 'en-IN', label: 'English (India)' },
@@ -130,6 +132,8 @@ export function MeetingRoomPage({
   onCreateTask,
   onNavigate,
   onNotify,
+  autoOpenRoast = false,
+  onConsumeAutoOpenRoast,
 }: {
   workspace: Workspace;
   user: UserAccount | null;
@@ -153,9 +157,19 @@ export function MeetingRoomPage({
   }) => void;
   onNavigate: (route: PageRoute) => void;
   onNotify: (tone: 'success' | 'info' | 'warning', message: string) => void;
+  autoOpenRoast?: boolean;
+  onConsumeAutoOpenRoast?: () => void;
 }) {
   const canManage = actorRole === 'Owner' || actorRole === 'Admin' || actorRole === 'Manager';
   const maxParticipants = 6;
+  const [showRoastPanel, setShowRoastPanel] = useState(Boolean(autoOpenRoast));
+
+  useEffect(() => {
+    if (autoOpenRoast) {
+      setShowRoastPanel(true);
+      onConsumeAutoOpenRoast?.();
+    }
+  }, [autoOpenRoast, onConsumeAutoOpenRoast]);
 
   // Lobby / setup state
   const [title, setTitle] = useState('');
@@ -1480,15 +1494,49 @@ export function MeetingRoomPage({
               Voice: Gemini TTS ({statusInfo?.ttsModel || 'gemini-3.8-flash-lite-tts'}) with Browser Speech fallback · Multi-human remote video requires WebRTC signaling infrastructure.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('voice-command')}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#0D1426] hover:bg-slate-50 dark:hover:bg-[#17223B] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Mic className="h-4 w-4" />
-            Voice Command
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowRoastPanel((v) => !v)}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl bg-gradient-to-r from-orange-500 to-rose-600 hover:from-orange-400 hover:to-rose-500 px-4 py-2 text-xs font-bold text-white shadow-md shadow-orange-950/25 whitespace-nowrap cursor-pointer"
+            >
+              <span aria-hidden="true">🔥</span>
+              {showRoastPanel ? 'Hide Roast Mode' : 'Roast My Business Idea'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('voice-command')}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#0D1426] hover:bg-slate-50 dark:hover:bg-[#17223B] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+            >
+              <Mic className="h-4 w-4" />
+              Voice Command
+            </button>
+          </div>
         </div>
+
+        {showRoastPanel && (
+          <BusinessRoastPanel
+            workspaceId={workspace.id}
+            agentNames={agents.map((a) => a.name)}
+            getAuthHeaders={getAuthHeaders}
+            onClose={() => setShowRoastPanel(false)}
+            onCreateFixTask={(fix) => {
+              const matched = agents.find((a) => a.name === fix.ownerAgent) || agents[0];
+              onCreateTask({
+                title: fix.title,
+                description: fix.detail,
+                assigneeType: matched ? 'agent' : 'human',
+                assigneeId: matched?.id || user?.id || 'mem-1',
+                assigneeName: matched?.name || user?.name || 'Owner',
+                priority: 'High',
+                dueDate: new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10),
+                demoCreditsEstimated: 5,
+                requiresHumanApproval: false,
+              });
+              onNotify('success', `Added "${fix.title}" to your Task Manager.`);
+            }}
+          />
+        )}
 
         {!canManage && (
           <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
@@ -1966,6 +2014,19 @@ export function MeetingRoomPage({
                       )}
                     </div>
                     <p className="text-sm text-slate-200 leading-relaxed">{viewingHistory.summary}</p>
+                    <div className="pt-2 border-t border-violet-700/30">
+                      <ViralShareCardButton
+                        compact
+                        payload={{
+                          kind: 'meeting',
+                          title: viewingHistory.title,
+                          subtitle: viewingHistory.objective,
+                          summary: viewingHistory.summary,
+                          highlights: viewingHistory.decisions.slice(0, 3).map((d) => d.text),
+                          agentNames: agents.map((a) => a.name),
+                        }}
+                      />
+                    </div>
                   </div>
                 )}
                 {viewingHistory.decisions.length > 0 && (
@@ -2310,6 +2371,19 @@ export function MeetingRoomPage({
                   )}
                 </div>
                 <p className="text-slate-200 leading-relaxed">{summary}</p>
+                <div className="pt-2 border-t border-violet-700/30">
+                  <ViralShareCardButton
+                    compact
+                    payload={{
+                      kind: 'meeting',
+                      title: title.trim() || objective.trim() || 'AI Team Meeting Summary',
+                      subtitle: objective.trim(),
+                      summary,
+                      highlights: decisions.slice(0, 3).map((d) => d.text),
+                      agentNames: agents.map((a) => a.name),
+                    }}
+                  />
+                </div>
               </div>
             )}
 

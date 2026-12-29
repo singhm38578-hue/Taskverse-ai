@@ -1,6 +1,18 @@
 {
   "webhooks": [
     {
+      "id": "wh-1798472136952-8b03a9",
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "name": "Bad Local",
+      "eventType": "workspace_event",
+      "tokenHash": "8f7a0de970e51ec73f6d920bdf04a8ad4e9eccf41be74d2882b00c25847a5b7a",
+      "tokenHint": "tvwh_FsE...jJxF",
+      "active": true,
+      "createdBy": "qa_owner_1798472136665@example.test",
+      "createdAt": "2026-12-28T15:35:36.959Z",
+      "triggerCount": 0
+    },
+    {
       "id": "wh-1798469746140-429464",
       "workspaceId": "ws-probe-1798469745778",
       "name": "Unsafe",

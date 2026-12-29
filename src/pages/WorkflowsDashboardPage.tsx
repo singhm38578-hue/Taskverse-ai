@@ -37,6 +37,7 @@ import {
   primaryButtonClass,
   secondaryButtonClass,
 } from '../components/ui';
+import { ViralShareCardButton } from '../components/ViralShareCardModal';
 
 export function WorkflowsDashboardPage({
   workspaceId,
@@ -484,6 +485,28 @@ export function WorkflowsDashboardPage({
                       )}
                     </div>
                   ))}
+                </div>
+              )}
+              {activeExec && (
+                <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#090E1C]/60 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    Share this workflow result as a PNG card
+                  </span>
+                  <ViralShareCardButton
+                    compact
+                    payload={{
+                      kind: 'workflow',
+                      title: activeExec.workflowName,
+                      subtitle: `Status: ${activeExec.status} · Trigger: ${activeExec.triggerEvent} · ${activeExec.durationMs}ms`,
+                      summary:
+                        activeSteps.find((s) => s.outputSnapshot)?.outputSnapshot ||
+                        `Completed ${activeSteps.filter((s) => s.status === 'Completed').length}/${activeSteps.length} workflow steps with ${activeExec.status} status.`,
+                      highlights: activeSteps
+                        .slice(0, 3)
+                        .map((s) => `${s.nodeLabel}: ${s.status}`),
+                      scoreLabel: activeExec.status,
+                    }}
+                  />
                 </div>
               )}
             </section>

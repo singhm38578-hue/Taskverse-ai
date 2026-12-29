@@ -32,6 +32,49 @@ export interface MigrationRecord {
   workspaceIdMap?: Record<string, string>;
   completedBatchKeys?: string[];
   errors: string[];
+  warnings?: string[];
+  /** Matches completedAt when the user explicitly dismisses a saved past failure notice. Never marks migration complete. */
+  dismissedForTimestamp?: string;
+}
+
+export interface WorkspaceMigrationDiagnostic {
+  localWorkspaceId: string;
+  targetCloudWorkspaceId: string;
+  expectedMembershipId: string;
+  existsInUserWorkspacesQuery: boolean;
+  workspaceDocStatus: 'owned' | 'foreign_owner' | 'missing_or_denied' | 'error';
+  memberDocStatus: 'active_owner' | 'active_member' | 'inactive' | 'missing_or_denied' | 'error';
+  workspaceOwnerId?: string;
+  workspaceErrorCode?: string;
+  memberUserId?: string;
+  memberRole?: string;
+  memberStatus?: string;
+  memberErrorCode?: string;
+  note: string;
+}
+
+function extractFirestoreErrorCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const c = String((err as { code?: unknown }).code || '').trim();
+    if (c) return c;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  if (msg.includes('permission-denied') || msg.includes('insufficient permissions')) {
+    return 'permission-denied';
+  }
+  if (msg.includes('not-found')) return 'not-found';
+  if (msg.includes('unavailable') || msg.includes('offline')) return 'unavailable';
+  if (msg.includes('unauthenticated')) return 'unauthenticated';
+  return 'unknown';
+}
+
+export interface CloudMigrationDiagnostic {
+  checkedAt: string;
+  uid: string;
+  readOnly: true;
+  ownedCloudWorkspaceIds: string[];
+  workspaces: WorkspaceMigrationDiagnostic[];
+  error?: string;
 }
 
 export interface PreparedWrite {
@@ -58,6 +101,182 @@ function saveMigrationRecord(uid: string, rec: MigrationRecord) {
 }
 
 /**
+ * Returns true when a persisted partial_failed record matches an older pre-fix format
+ * (e.g. generic "Batch 1 failed: ..." without target doc IDs, or stale unowned seed mapping).
+ */
+export function isLegacyMigrationErrorRecord(rec: MigrationRecord | null): boolean {
+  if (!rec || rec.status !== 'partial_failed') return false;
+  const firstErr = rec.errors[0] || '';
+  const hasGenericPreFixBatchMsg =
+    /^Batch\s+\d+\s+failed:/i.test(firstErr.trim());
+  const hasStaleSeedMap = Object.values(rec.workspaceIdMap || {}).some((mapped) =>
+    KNOWN_SHARED_SEED_WS_IDS.has(sanitizeDocId(String(mapped || ''), 'ws'))
+  );
+  return hasGenericPreFixBatchMsg || hasStaleSeedMap;
+}
+
+/**
+ * Returns true only if the user explicitly dismissed this exact saved failure notice timestamp.
+ * Any subsequent migration failure with a new completedAt timestamp immediately reappears.
+ */
+export function isMigrationNoticeDismissed(rec: MigrationRecord | null): boolean {
+  if (!rec || rec.status !== 'partial_failed') return false;
+  return Boolean(rec.dismissedForTimestamp && rec.dismissedForTimestamp === rec.completedAt);
+}
+
+/**
+ * Persists dismissal of a saved past failure notice WITHOUT altering status, errors,
+ * or claiming migration succeeded.
+ */
+export function dismissPreviousMigrationNotice(uid: string): MigrationRecord | null {
+  const existing = getMigrationRecord(uid);
+  if (!existing || existing.status !== 'partial_failed') return existing;
+  const updated: MigrationRecord = {
+    ...existing,
+    dismissedForTimestamp: existing.completedAt,
+  };
+  saveMigrationRecord(uid, updated);
+  return updated;
+}
+
+/**
+ * Strictly read-only diagnostic check against Cloud Firestore.
+ * NEVER writes, creates, updates, deletes, or retries migration.
+ */
+export async function inspectCloudMigrationState(
+  localState: Partial<AppState>,
+  uid: string
+): Promise<CloudMigrationDiagnostic> {
+  const checkedAt = new Date().toISOString();
+  const user = auth.currentUser;
+  if (!user || user.uid !== uid) {
+    return {
+      checkedAt,
+      uid,
+      readOnly: true,
+      ownedCloudWorkspaceIds: [],
+      workspaces: [],
+      error: 'Sign in with Firebase Auth matching this workspace account to run read-only verification.',
+    };
+  }
+
+  const previousRecord = getMigrationRecord(uid);
+  const ownedCloudWorkspaceIds = new Set<string>();
+  try {
+    const wsQuery = query(collection(db, 'workspaces'), where('memberIds', 'array-contains', uid));
+    const snap = await getDocs(wsQuery);
+    snap.docs.forEach((d) => ownedCloudWorkspaceIds.add(d.id));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const code = extractFirestoreErrorCode(err);
+    return {
+      checkedAt,
+      uid,
+      readOnly: true,
+      ownedCloudWorkspaceIds: [],
+      workspaces: [],
+      error: `Read-only workspace query blocked [code: ${code}]: ${msg.slice(0, 200)}`,
+    };
+  }
+
+  const { workspaceIdMap } = prepareMigrationWrites(
+    localState,
+    uid,
+    user.email || '',
+    user.displayName || user.email?.split('@')[0] || 'Workspace Owner',
+    {
+      ownedCloudWorkspaceIds,
+      existingWorkspaceIdMap: previousRecord?.workspaceIdMap,
+    }
+  );
+
+  const diagnostics: WorkspaceMigrationDiagnostic[] = [];
+  for (const [localWorkspaceId, targetCloudWorkspaceId] of Object.entries(workspaceIdMap)) {
+    const expectedMembershipId = deterministicMemberId(targetCloudWorkspaceId, uid);
+    const existsInQuery = ownedCloudWorkspaceIds.has(targetCloudWorkspaceId);
+
+    let workspaceDocStatus: WorkspaceMigrationDiagnostic['workspaceDocStatus'] = 'missing_or_denied';
+    let memberDocStatus: WorkspaceMigrationDiagnostic['memberDocStatus'] = 'missing_or_denied';
+    let workspaceOwnerId: string | undefined;
+    let workspaceErrorCode: string | undefined;
+    let memberUserId: string | undefined;
+    let memberRole: string | undefined;
+    let memberStatus: string | undefined;
+    let memberErrorCode: string | undefined;
+    let note = '';
+
+    try {
+      const wsSnap = await getDoc(doc(db, 'workspaces', targetCloudWorkspaceId));
+      if (wsSnap.exists()) {
+        workspaceOwnerId = String(wsSnap.data()?.ownerId || '');
+        workspaceDocStatus = workspaceOwnerId === uid ? 'owned' : 'foreign_owner';
+      } else {
+        workspaceErrorCode = 'not-found';
+      }
+    } catch (err) {
+      workspaceErrorCode = extractFirestoreErrorCode(err);
+      workspaceDocStatus = workspaceErrorCode === 'permission-denied' ? 'missing_or_denied' : 'error';
+    }
+
+    try {
+      const mSnap = await getDoc(doc(db, 'workspace_members', expectedMembershipId));
+      if (mSnap.exists()) {
+        const data = mSnap.data();
+        memberUserId = String(data?.userId || '');
+        memberRole = String(data?.role || '');
+        memberStatus = String(data?.status || '');
+        if (memberStatus === 'Active') {
+          memberDocStatus = memberRole === 'Owner' ? 'active_owner' : 'active_member';
+        } else {
+          memberDocStatus = 'inactive';
+        }
+      } else {
+        memberErrorCode = 'not-found';
+      }
+    } catch (err) {
+      memberErrorCode = extractFirestoreErrorCode(err);
+      memberDocStatus = memberErrorCode === 'permission-denied' ? 'missing_or_denied' : 'error';
+    }
+
+    if (workspaceDocStatus === 'owned' && memberDocStatus === 'active_owner') {
+      note = 'Cloud workspace and Active Owner membership both exist. Prior failure notice may be stale.';
+    } else if (workspaceDocStatus === 'owned' && memberDocStatus === 'missing_or_denied') {
+      note = `Workspace exists under your UID (${uid}), but workspace_members/${expectedMembershipId} returned ${memberErrorCode || 'missing/denied'} (firestore.rules:539 returns permission-denied on missing docs).`;
+    } else if (workspaceDocStatus === 'foreign_owner') {
+      note = `Workspace "${targetCloudWorkspaceId}" belongs to ownerId "${workspaceOwnerId}" rather than your UID "${uid}". Do not overwrite.`;
+    } else if (memberDocStatus === 'inactive') {
+      note = `Membership doc workspace_members/${expectedMembershipId} exists (role: ${memberRole || 'unknown'}, userId: ${memberUserId || 'unknown'}) but status is "${memberStatus || 'missing'}" instead of "Active".`;
+    } else {
+      note = `Target workspace "${targetCloudWorkspaceId}" was not found in your memberIds query (get workspaces/${targetCloudWorkspaceId}: ${workspaceErrorCode || 'not-found'}). Either migration has not succeeded yet or published firestore.rules blocked access.`;
+    }
+
+    diagnostics.push({
+      localWorkspaceId,
+      targetCloudWorkspaceId,
+      expectedMembershipId,
+      existsInUserWorkspacesQuery: existsInQuery,
+      workspaceDocStatus,
+      memberDocStatus,
+      workspaceOwnerId,
+      workspaceErrorCode,
+      memberUserId,
+      memberRole,
+      memberStatus,
+      memberErrorCode,
+      note,
+    });
+  }
+
+  return {
+    checkedAt,
+    uid,
+    readOnly: true,
+    ownedCloudWorkspaceIds: [...ownedCloudWorkspaceIds],
+    workspaces: diagnostics,
+  };
+}
+
+/**
  * Pure validator & mapper (safe to unit-test without network/Firestore).
  * Produces idempotent deterministic document IDs and enforces schema bounds.
  * Never trusts client-provided Owner/Admin privilege on unknown records.
@@ -69,9 +288,9 @@ export interface PrepareMigrationOptions {
   existingWorkspaceIdMap?: Record<string, string>;
 }
 
-const KNOWN_SHARED_SEED_WS_IDS = new Set(['ws-studio-north']);
+export const KNOWN_SHARED_SEED_WS_IDS = new Set(['ws-studio-north']);
 
-function shortUidTag(uid: string): string {
+export function shortUidTag(uid: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < uid.length; i += 1) {
     h ^= uid.charCodeAt(i);
@@ -80,13 +299,32 @@ function shortUidTag(uid: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-function scopeDocIdForUser(rawId: string, prefix: string, uid: string, shouldScope: boolean): string {
+export function scopeDocIdForUser(rawId: string, prefix: string, uid: string, shouldScope: boolean): string {
   const safe = sanitizeDocId(rawId, prefix);
   if (!shouldScope) return safe;
   const tag = shortUidTag(uid);
   if (safe.includes(`-${tag}-`) || safe.endsWith(`-${tag}`)) return safe;
   const base = safe.slice(0, Math.max(8, 88 - tag.length));
   return `${base}-${tag}`;
+}
+
+/**
+ * Returns the workspace ID to send to authenticated backend APIs.
+ * Cloud-backed workspaces always use their real Firestore workspace ID.
+ * Unmigrated local shared seed IDs (e.g. ws-studio-north) are deterministically
+ * scoped to the authenticated Firebase UID so they never collide with another account.
+ */
+export function resolveApiWorkspaceId(
+  rawWorkspaceId: string,
+  firebaseUid: string | null | undefined,
+  isCloudReady: boolean
+): string {
+  const safe = sanitizeDocId(rawWorkspaceId, 'ws');
+  if (isCloudReady || !firebaseUid) return safe;
+  if (KNOWN_SHARED_SEED_WS_IDS.has(safe)) {
+    return scopeDocIdForUser(safe, 'ws', firebaseUid, true);
+  }
+  return safe;
 }
 
 export function prepareMigrationWrites(
@@ -124,20 +362,25 @@ export function prepareMigrationWrites(
     const rawId = String(ws.id || '').trim();
     const safeRawId = sanitizeDocId(rawId, 'ws');
     const priorMapped = priorMap[rawId];
+    const priorSafe = priorMapped ? sanitizeDocId(priorMapped, 'ws') : '';
+    const priorIsUnownedSharedSeed =
+      Boolean(priorSafe) && KNOWN_SHARED_SEED_WS_IDS.has(priorSafe) && !ownedSet.has(priorSafe);
     let safeWsId: string;
     let scoped = false;
 
     if (ownedSet.has(safeRawId)) {
       safeWsId = safeRawId;
-    } else if (priorMapped) {
-      safeWsId = sanitizeDocId(priorMapped, 'ws');
+    } else if (priorSafe && !priorIsUnownedSharedSeed) {
+      safeWsId = priorSafe;
       scoped = safeWsId !== safeRawId;
     } else if (KNOWN_SHARED_SEED_WS_IDS.has(safeRawId)) {
       // Avoid colliding on global hardcoded seed IDs across different accounts
       safeWsId = scopeDocIdForUser(safeRawId, 'ws', ownerUid, true);
       scoped = true;
       warnings.push(
-        `Mapped shared seed workspace "${safeRawId}" to user-scoped cloud ID "${safeWsId}" to prevent cross-account collision.`
+        priorIsUnownedSharedSeed
+          ? `Replaced stale unowned mapping "${priorSafe}" with user-scoped cloud ID "${safeWsId}" to prevent cross-account permission failure.`
+          : `Mapped shared seed workspace "${safeRawId}" to user-scoped cloud ID "${safeWsId}" to prevent cross-account collision.`
       );
     } else {
       safeWsId = safeRawId;
@@ -448,7 +691,8 @@ export async function runLocalToFirestoreMigration(
     snap.docs.forEach((d) => ownedCloudWorkspaceIds.add(d.id));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    const failMsg = `Ownership pre-check failed (list workspaces): ${msg.slice(0, 200)}. No data was written. Local backup preserved.`;
+    const code = extractFirestoreErrorCode(err);
+    const failMsg = `Ownership pre-check failed (list workspaces) [code: ${code}]: ${msg.slice(0, 200)}. No data was written. Local backup preserved.`;
     const failRec: MigrationRecord = {
       status: 'partial_failed',
       uid: user.uid,
@@ -495,7 +739,8 @@ export async function runLocalToFirestoreMigration(
 
   let migrated = 0;
   let skipped = 0;
-  const errors: string[] = [...validationWarnings];
+  const warnings: string[] = [...validationWarnings];
+  const errors: string[] = [];
   const toCreate: PreparedWrite[] = [];
 
   // Phase 1: Skip workspaces already owned by this user; never blindly overwrite existing cloud docs
@@ -530,8 +775,24 @@ export async function runLocalToFirestoreMigration(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.toLowerCase().includes('permission-denied') || msg.toLowerCase().includes('insufficient permissions')) {
-        const failMsg = `Firestore rule denied "${opLabel}". Verify membership in workspace "${wsId}" and confirm published firestore.rules match local schema. Local backup preserved.`;
+      const code = extractFirestoreErrorCode(err);
+      if (code === 'permission-denied') {
+        let diagSuffix = '';
+        if (item.collection === 'workspace_members' && existingWsIds.has(wsId)) {
+          try {
+            const wsSnap = await getDoc(doc(db, 'workspaces', wsId));
+            if (wsSnap.exists()) {
+              const wsOwnerId = String(wsSnap.data()?.ownerId || '');
+              diagSuffix =
+                wsOwnerId === user.uid
+                  ? ` Workspace "${wsId}" exists and is owned by your UID (${user.uid}), so "${item.id}" appears missing or inactive in Firestore (never overwritten automatically). Inspect workspace_members/${item.id} in Firebase Console.`
+                  : ` Workspace "${wsId}" exists under ownerId "${wsOwnerId}" rather than your UID (${user.uid}).`;
+            }
+          } catch {
+            // keep base message if workspace read also fails
+          }
+        }
+        const failMsg = `Firestore rule denied "${opLabel}" [code: ${code}]. Verify membership in workspace "${wsId}" and confirm published firestore.rules match local schema.${diagSuffix} Local backup preserved.`;
         errors.push(failMsg);
         const failRec: MigrationRecord = {
           status: 'partial_failed',
@@ -543,6 +804,7 @@ export async function runLocalToFirestoreMigration(
           workspaceIdMap,
           completedBatchKeys: [...completedBatches],
           errors,
+          warnings,
         };
         saveMigrationRecord(user.uid, failRec);
         onProgress({
@@ -623,6 +885,7 @@ export async function runLocalToFirestoreMigration(
         workspaceIdMap,
         completedBatchKeys: [...completedBatches],
         errors,
+        warnings,
       });
       onProgress({
         phase: 'migrating',
@@ -636,7 +899,13 @@ export async function runLocalToFirestoreMigration(
     } catch (err) {
       const sampleTargets = chunk.slice(0, 4).map((x) => `${x.collection}/${x.id}`).join(', ');
       const msg = err instanceof Error ? err.message : String(err);
-      const errDetail = `Batch ${c + 1} (${sampleTargets}${chunk.length > 4 ? ', …' : ''}) failed: ${msg.slice(0, 200)}`;
+      const code = extractFirestoreErrorCode(err);
+      const isPermDenied = code === 'permission-denied';
+      const hint =
+        isPermDenied && chunkObj.key === 'bootstrap'
+          ? ' Possible causes: (1) a workspace or membership doc with the same ID already exists in Firestore with a different ownerId/memberIds, (2) published firestore.rules differ from local firestore.rules, or (3) required timestamp/field validation was rejected. No existing cloud docs were overwritten.'
+          : '';
+      const errDetail = `Batch ${c + 1} (${sampleTargets}${chunk.length > 4 ? ', …' : ''}) failed [code: ${code}]: ${msg.slice(0, 200)}${hint}`;
       errors.push(errDetail);
       const failRec: MigrationRecord = {
         status: 'partial_failed',
@@ -648,6 +917,7 @@ export async function runLocalToFirestoreMigration(
         workspaceIdMap,
         completedBatchKeys: [...completedBatches],
         errors,
+        warnings,
       };
       saveMigrationRecord(user.uid, failRec);
       onProgress({
@@ -704,7 +974,8 @@ export async function runLocalToFirestoreMigration(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const errMsg = `Verification read-back blocked for workspaces/${workspaceIds[0]}: ${msg.slice(0, 180)}`;
+      const code = extractFirestoreErrorCode(err);
+      const errMsg = `Verification read-back blocked for workspaces/${workspaceIds[0]} [code: ${code}]: ${msg.slice(0, 180)}`;
       const failRec: MigrationRecord = {
         status: 'partial_failed',
         uid: user.uid,
@@ -740,6 +1011,7 @@ export async function runLocalToFirestoreMigration(
     workspaceIdMap,
     completedBatchKeys: [...completedBatches],
     errors,
+    warnings,
   };
   saveMigrationRecord(user.uid, record);
   onProgress({

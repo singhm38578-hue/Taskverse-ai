@@ -167,34 +167,117 @@ export function revokeUserFromAllWorkspaces(targetUid: string): number {
   return count;
 }
 
-async function checkFirestoreWorkspaceMembership(
+export type FirestoreMembershipResult =
+  | 'member'
+  | 'owner_active'
+  | 'owner_missing_doc'
+  | 'inactive'
+  | 'unmigrated_local'
+  | 'denied'
+  | 'unavailable';
+
+export function computeShortUidTag(uid: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < uid.length; i += 1) {
+    h ^= uid.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+const warnedMissingMemberDocs = new Set<string>();
+
+function isCallerScopedLocalWorkspace(workspaceId: string, uid: string): boolean {
+  if (!uid) return false;
+  const tag = computeShortUidTag(uid);
+  return workspaceId.endsWith(`-${tag}`);
+}
+
+export async function checkFirestoreWorkspaceMembership(
   workspaceId: string,
-  caller: VerifiedCaller
-): Promise<'member' | 'denied' | 'unavailable'> {
+  caller: VerifiedCaller,
+  fetchImpl: typeof fetch = fetch
+): Promise<FirestoreMembershipResult> {
   if (caller.authSource !== 'firebase_auth') return 'unavailable';
   const safeWs = encodeURIComponent(workspaceId);
   const safeUid = encodeURIComponent(caller.uid);
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     FIREBASE_PROJECT_ID
-  )}/databases/(default)/documents/workspace_members/${safeWs}_${safeUid}`;
+  )}/databases/(default)/documents`;
+  const headers = { Authorization: `Bearer ${caller.rawToken}` };
+
+  // Step 1: Check deterministic workspace_members/{wsId}_{uid}
+  let memberCheckStatus: number | null = null;
   try {
-    const res = await fetch(url, {
+    const res = await fetchImpl(`${baseUrl}/workspace_members/${safeWs}_${safeUid}`, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${caller.rawToken}` },
+      headers,
       signal: AbortSignal.timeout(4000),
     });
+    memberCheckStatus = res.status;
     if (res.status === 200) {
       const doc = (await res.json()) as {
-        fields?: { status?: { stringValue?: string } };
+        fields?: {
+          status?: { stringValue?: string };
+          role?: { stringValue?: string };
+        };
       };
       const status = doc.fields?.status?.stringValue;
-      return status === 'Active' ? 'member' : 'denied';
+      const role = doc.fields?.role?.stringValue;
+      if (status !== 'Active') {
+        return 'inactive';
+      }
+      return role === 'Owner' ? 'owner_active' : 'member';
     }
-    if (res.status === 403) {
-      return 'denied';
-    }
-    if (res.status === 404) {
+    if (res.status !== 403 && res.status !== 404) {
       return 'unavailable';
+    }
+  } catch {
+    return 'unavailable';
+  }
+
+  // Step 2: firestore.rules evaluates existing().workspaceId on workspace_members get,
+  // so a missing doc returns HTTP 403 instead of 404. Verify ownership via workspaces/{wsId}.
+  try {
+    const wsRes = await fetchImpl(`${baseUrl}/workspaces/${safeWs}`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(4000),
+    });
+    if (wsRes.status === 200) {
+      const wsDoc = (await wsRes.json()) as {
+        fields?: {
+          ownerId?: { stringValue?: string };
+        };
+      };
+      const ownerId = wsDoc.fields?.ownerId?.stringValue;
+      if (ownerId && ownerId === caller.uid) {
+        const warnKey = `${workspaceId}:${caller.uid}`;
+        if (!warnedMissingMemberDocs.has(warnKey)) {
+          warnedMissingMemberDocs.add(warnKey);
+          console.warn(
+            `[AUTH] Verified Firestore owner "${caller.uid}" for workspace "${workspaceId}" without readable workspace_members doc (status ${memberCheckStatus}).`
+          );
+        }
+        return 'owner_missing_doc';
+      }
+      // Caller is listed in memberIds of someone else's workspace, yet their membership doc is missing/inactive/revoked.
+      return 'inactive';
+    }
+    if (wsRes.status === 404) {
+      return 'unavailable';
+    }
+    if (wsRes.status === 403) {
+      // Both workspace_members and workspaces returned 403.
+      // Allow fallback to the server-side owner registry ONLY for deterministic user-scoped unmigrated starter IDs.
+      // Any shared or foreign workspace ID remains strictly denied (403).
+      if (isCallerScopedLocalWorkspace(workspaceId, caller.uid)) {
+        const existingOwner = workspaceOwners.get(workspaceId);
+        if (!existingOwner || existingOwner === caller.uid) {
+          return 'unmigrated_local';
+        }
+      }
+      return 'denied';
     }
     return 'unavailable';
   } catch {
@@ -204,15 +287,26 @@ async function checkFirestoreWorkspaceMembership(
 
 export async function verifyWorkspaceMembership(
   workspaceId: string,
-  caller: VerifiedCaller
-): Promise<{ allowed: boolean; reason?: string }> {
+  caller: VerifiedCaller,
+  fetchImpl: typeof fetch = fetch
+): Promise<{ allowed: boolean; reason?: string; code?: string }> {
   const wsId = workspaceId.trim();
   if (!wsId || wsId.length > 100 || !/^[a-zA-Z0-9_-]+$/.test(wsId)) {
-    return { allowed: false, reason: 'Invalid workspace identifier.' };
+    return { allowed: false, code: 'INVALID_WORKSPACE_ID', reason: 'Invalid workspace identifier.' };
   }
 
   // 1) Check real Firestore membership when caller is signed in via Firebase Auth
-  const fsStatus = await checkFirestoreWorkspaceMembership(wsId, caller);
+  const fsStatus = await checkFirestoreWorkspaceMembership(wsId, caller, fetchImpl);
+  if (fsStatus === 'owner_active' || fsStatus === 'owner_missing_doc') {
+    if (!bindWorkspaceOwner(wsId, caller.uid)) {
+      return {
+        allowed: false,
+        code: 'WORKSPACE_OWNER_CONFLICT',
+        reason: 'Access denied: workspace ownership conflict.',
+      };
+    }
+    return { allowed: true };
+  }
   if (fsStatus === 'member') {
     let members = workspaceMembers.get(wsId);
     if (!members) {
@@ -222,8 +316,23 @@ export async function verifyWorkspaceMembership(
     members.add(caller.uid);
     return { allowed: true };
   }
+  if (fsStatus === 'inactive') {
+    if (!isWorkspaceOwner(wsId, caller.uid)) {
+      revokeWorkspaceMember(wsId, caller.uid);
+    }
+    return {
+      allowed: false,
+      code: 'MEMBERSHIP_INACTIVE',
+      reason: 'Your membership in this workspace is not active.',
+    };
+  }
   if (fsStatus === 'denied') {
-    return { allowed: false, reason: 'Your membership in this workspace is not active.' };
+    return {
+      allowed: false,
+      code: 'WORKSPACE_FORBIDDEN',
+      reason:
+        'Access denied: you do not have access to this workspace in Cloud Firestore. If this is a local starter workspace, migrate or create a cloud workspace first.',
+    };
   }
 
   // 2) Server-side ownership / membership registry (strict cross-user isolation)
@@ -239,6 +348,7 @@ export async function verifyWorkspaceMembership(
   }
   return {
     allowed: false,
+    code: 'WORKSPACE_FORBIDDEN',
     reason: 'Access denied: you are not a member of this workspace.',
   };
 }

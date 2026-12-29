@@ -32,6 +32,7 @@ import {
   primaryButtonClass,
   secondaryButtonClass,
 } from '../components/ui';
+import { ViralShareCardButton } from '../components/ViralShareCardModal';
 
 const EXAMPLES = [
   'Research 10 competitors, compare their pricing and prepare a business report.',
@@ -679,6 +680,25 @@ export function AIManagerPage({
                     })}
                   </div>
                 )}
+                <div className="px-6 py-3.5 border-t border-slate-200 dark:border-[#1E2942] bg-slate-50/70 dark:bg-[#090E1C]/60 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    Share this business plan with your team or followers
+                  </span>
+                  <ViralShareCardButton
+                    compact
+                    payload={{
+                      kind: 'plan',
+                      title: plan.objective,
+                      subtitle: plan.isSimulated ? 'Simulated Demo Plan' : `Live AI Plan · ${plan.model}`,
+                      summary:
+                        planTasks.find((t) => t.deliverableSummary)?.deliverableSummary ||
+                        plan.draftSteps.map((s) => s.title).join(' · ') ||
+                        plan.objective,
+                      highlights: plan.draftSteps.slice(0, 3).map((s) => `${s.title} (${s.assignedAgentName || s.assignedRole})`),
+                      agentNames: agents.map((a) => a.name),
+                    }}
+                  />
+                </div>
               </section>
             );
           })}

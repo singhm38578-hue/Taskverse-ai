@@ -104,13 +104,13 @@ export function WorkspacesPage({
       <NoticeStrip
         tone="info"
         title="Workspace Isolation Active"
-        message="Each workspace scopes its own members, AI agents, projects, tasks, messages, invitations, reviews, and audit logs. Data persists in local workspace storage until Firebase Firestore is connected."
+        message="Each workspace keeps its own members, AI agents, projects, tasks, messages, invitations, reviews, and activity logs. Signed-in cloud accounts store workspaces in Firestore; demo sessions stay in local browser storage."
       />
 
       {showForm && (
         <form onSubmit={handleSubmit} className={`${cardClass()} p-6 space-y-4 max-w-2xl`}>
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Create Local Workspace
+            Create Workspace
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

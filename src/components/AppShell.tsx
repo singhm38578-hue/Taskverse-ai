@@ -308,7 +308,8 @@ export function AppShell({
                 type="button"
                 onClick={onSignOut}
                 title="Sign out"
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-[#17223B] cursor-pointer"
+                aria-label="Sign out"
+                className="inline-flex h-10 w-10 lg:h-8 lg:w-8 items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-[#17223B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 shrink-0 cursor-pointer"
               >
                 <LogOut className="h-4 w-4" />
               </button>
@@ -317,21 +318,21 @@ export function AppShell({
             <button
               type="button"
               onClick={() => handleNav('auth')}
-              className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-[#2A3856] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#17223B] cursor-pointer"
+              className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-[#2A3856] px-3 min-h-[40px] lg:min-h-[34px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#17223B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 cursor-pointer"
             >
               <UserCheck className="h-3.5 w-3.5" />
               Sign in or register
             </button>
           )}
         </div>
-        <div className="flex items-center justify-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-          <button type="button" onClick={() => handleNav('privacy')} className="hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Privacy</button>
+        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <button type="button" onClick={() => handleNav('privacy')} className="py-1 px-0.5 hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Privacy</button>
           <span>·</span>
-          <button type="button" onClick={() => handleNav('terms')} className="hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Terms</button>
+          <button type="button" onClick={() => handleNav('terms')} className="py-1 px-0.5 hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Terms</button>
           <span>·</span>
-          <button type="button" onClick={() => handleNav('brand-kit')} className="hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Brand</button>
+          <button type="button" onClick={() => handleNav('brand-kit')} className="py-1 px-0.5 hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Brand</button>
           <span>·</span>
-          <button type="button" onClick={() => handleNav('help')} className="hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Help</button>
+          <button type="button" onClick={() => handleNav('help')} className="py-1 px-0.5 hover:text-violet-600 dark:hover:text-violet-400 cursor-pointer">Help</button>
         </div>
       </div>
     </div>

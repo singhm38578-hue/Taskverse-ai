@@ -1,5 +1,10 @@
-import { AlertTriangle, CheckCircle2, Cloud, Loader2, RefreshCw, UploadCloud } from 'lucide-react';
-import { MigrationProgress, MigrationRecord } from '../lib/firestoreMigrator';
+import { AlertTriangle, CheckCircle2, Cloud, Loader2, RefreshCw, Search, UploadCloud } from 'lucide-react';
+import {
+  CloudMigrationDiagnostic,
+  MigrationProgress,
+  MigrationRecord,
+  isLegacyMigrationErrorRecord,
+} from '../lib/firestoreMigrator';
 
 export function CloudSyncBanner({
   cloudStatus,
@@ -7,7 +12,10 @@ export function CloudSyncBanner({
   hasLocalDataToMigrate,
   migrationRecord,
   migrationProgress,
+  migrationDiagnostic,
+  diagnosticLoading,
   onStartMigration,
+  onCheckCloudState,
   onRetrySync,
   onDismiss,
 }: {
@@ -16,7 +24,10 @@ export function CloudSyncBanner({
   hasLocalDataToMigrate: boolean;
   migrationRecord: MigrationRecord | null;
   migrationProgress: MigrationProgress | null;
+  migrationDiagnostic?: CloudMigrationDiagnostic | null;
+  diagnosticLoading?: boolean;
   onStartMigration: () => void;
+  onCheckCloudState?: () => void;
   onRetrySync: () => void;
   onDismiss: () => void;
 }) {
@@ -43,8 +54,8 @@ export function CloudSyncBanner({
             : 'border-violet-300 bg-violet-50 text-violet-900 dark:border-violet-800/70 dark:bg-violet-950/40 dark:text-violet-200'
         }`}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2 min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
             {isMigrating ? (
               <Loader2 className="h-4 w-4 animate-spin shrink-0 mt-0.5" />
             ) : isErr ? (
@@ -60,7 +71,7 @@ export function CloudSyncBanner({
                   ? 'Cloud Migration Verified'
                   : 'Migrating Local Data to Firestore…'}
               </div>
-              <p className="mt-0.5 opacity-90">{migrationProgress.message}</p>
+              <p className="mt-0.5 opacity-90 break-words">{migrationProgress.message}</p>
               {isMigrating && (
                 <div className="mt-2 h-1.5 w-full max-w-sm rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
                   <div
@@ -70,7 +81,7 @@ export function CloudSyncBanner({
                 </div>
               )}
               {isErr && migrationProgress.errors.length > 0 && (
-                <ul className="mt-1.5 list-disc pl-4 space-y-0.5 opacity-90">
+                <ul className="mt-1.5 list-disc pl-4 space-y-0.5 opacity-90 break-words">
                   {migrationProgress.errors.slice(0, 3).map((e, i) => (
                     <li key={i}>{e}</li>
                   ))}
@@ -83,7 +94,7 @@ export function CloudSyncBanner({
               <button
                 type="button"
                 onClick={onStartMigration}
-                className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-rose-600 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 min-h-[36px] text-[11px] font-medium text-white hover:bg-rose-600 cursor-pointer"
               >
                 <RefreshCw className="h-3 w-3" />
                 Retry
@@ -93,7 +104,7 @@ export function CloudSyncBanner({
               <button
                 type="button"
                 onClick={onDismiss}
-                className="text-[11px] underline underline-offset-2 opacity-80 hover:opacity-100 cursor-pointer"
+                className="px-2 min-h-[36px] text-[11px] underline underline-offset-2 opacity-80 hover:opacity-100 cursor-pointer"
               >
                 Dismiss
               </button>
@@ -104,24 +115,69 @@ export function CloudSyncBanner({
     );
   }
 
-  if (cloudStatus === 'error' && cloudError) {
+  if (cloudError && (cloudStatus === 'error' || cloudStatus === 'connected')) {
     return (
       <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200 flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-2 min-w-0">
+        <div className="flex items-start gap-2 min-w-0 flex-1">
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-          <div>
-            <div className="font-semibold">Firestore Cloud Sync Unavailable</div>
-            <p className="mt-0.5 opacity-90">{cloudError}</p>
+          <div className="min-w-0 flex-1">
+            <div className="font-semibold">
+              {cloudStatus === 'error'
+                ? 'Firestore Cloud Sync Unavailable'
+                : 'Firestore Workspace Access Denied'}
+            </div>
+            <p className="mt-0.5 opacity-90 break-words">{cloudError}</p>
+            {migrationDiagnostic && (
+              <div className="mt-2 rounded-lg border border-amber-200 bg-white/80 dark:border-amber-800/60 dark:bg-[#0B1120]/70 p-2.5 text-[11px] space-y-1.5">
+                <div className="font-semibold">
+                  Read-Only Cloud Check ({new Date(migrationDiagnostic.checkedAt).toLocaleTimeString()}) · UID:{' '}
+                  <span className="font-mono text-[10px]">{migrationDiagnostic.uid}</span>
+                </div>
+                {migrationDiagnostic.error ? (
+                  <p className="break-words">{migrationDiagnostic.error}</p>
+                ) : migrationDiagnostic.workspaces.length === 0 ? (
+                  <p>No local workspaces found to check.</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {migrationDiagnostic.workspaces.map((w) => (
+                      <li key={w.localWorkspaceId} className="break-words">
+                        <span className="font-mono text-[10px]">{w.targetCloudWorkspaceId}</span>
+                        {' / '}
+                        <span className="font-mono text-[10px]">{w.expectedMembershipId}</span>
+                        {' — '}workspace: <strong>{w.workspaceDocStatus}</strong>
+                        {w.workspaceErrorCode ? ` (${w.workspaceErrorCode})` : ''}, member:{' '}
+                        <strong>{w.memberDocStatus}</strong>
+                        {w.memberRole ? ` [${w.memberRole}/${w.memberStatus || 'unknown'}]` : ''}
+                        {w.memberErrorCode ? ` (${w.memberErrorCode})` : ''}. {w.note}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onRetrySync}
-          className="inline-flex items-center gap-1 rounded-lg border border-amber-400 dark:border-amber-700 px-2.5 py-1.5 text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer shrink-0"
-        >
-          <RefreshCw className="h-3 w-3" />
-          Retry Sync
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onCheckCloudState && (
+            <button
+              type="button"
+              onClick={onCheckCloudState}
+              disabled={diagnosticLoading}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400 dark:border-amber-700 bg-white/70 dark:bg-amber-950/50 px-2.5 py-1.5 text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer disabled:opacity-60"
+            >
+              {diagnosticLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />}
+              Check Cloud State
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onRetrySync}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-400 dark:border-amber-700 px-2.5 py-1.5 text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Retry Sync
+          </button>
+        </div>
       </div>
     );
   }
@@ -136,31 +192,97 @@ export function CloudSyncBanner({
   }
 
   if (migrationRecord?.status === 'partial_failed') {
+    const isLegacyNotice = isLegacyMigrationErrorRecord(migrationRecord);
+    const savedAt = migrationRecord.completedAt
+      ? new Date(migrationRecord.completedAt).toLocaleString()
+      : null;
+
     return (
       <div className="mb-5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-2 min-w-0">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="font-semibold">Previous Cloud Migration Incomplete</div>
-              <p className="mt-0.5 opacity-90">
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>Previous Cloud Migration Incomplete</span>
+                {isLegacyNotice && (
+                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-rose-200/70 dark:bg-rose-900/60">
+                    Saved from earlier run
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 opacity-90 break-words">
                 {migrationRecord.errors[0] ||
                   `${migrationRecord.migrated} record(s) migrated, ${migrationRecord.skipped} skipped. Local backup is preserved.`}
               </p>
+              {savedAt && (
+                <p className="mt-1 text-[10px] opacity-75">
+                  Recorded in browser storage on {savedAt}. No automatic retry or cloud overwrite was performed.
+                </p>
+              )}
+              {isLegacyNotice && (
+                <p className="mt-1 text-[10px] opacity-80">
+                  This message matches a previous version&apos;s migration format. Run a read-only check below before retrying.
+                </p>
+              )}
               {migrationRecord.errors.length > 1 && (
-                <ul className="mt-1 list-disc pl-4 space-y-0.5 opacity-90">
+                <ul className="mt-1 list-disc pl-4 space-y-0.5 opacity-90 break-words">
                   {migrationRecord.errors.slice(1, 3).map((errText, idx) => (
                     <li key={idx}>{errText}</li>
                   ))}
                 </ul>
               )}
+              {migrationRecord.warnings && migrationRecord.warnings.length > 0 && (
+                <p className="mt-1 text-[10px] opacity-75 break-words">
+                  Note: {migrationRecord.warnings[0]}
+                </p>
+              )}
+              {migrationDiagnostic && (
+                <div className="mt-2 rounded-lg border border-rose-200 bg-white/80 dark:border-rose-800/60 dark:bg-[#0B1120]/70 p-2.5 text-[11px] space-y-1.5">
+                  <div className="font-semibold">
+                    Read-Only Cloud Check ({new Date(migrationDiagnostic.checkedAt).toLocaleTimeString()}) · UID:{' '}
+                    <span className="font-mono text-[10px]">{migrationDiagnostic.uid}</span>
+                  </div>
+                  {migrationDiagnostic.error ? (
+                    <p className="break-words">{migrationDiagnostic.error}</p>
+                  ) : migrationDiagnostic.workspaces.length === 0 ? (
+                    <p>No local workspaces found to check.</p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {migrationDiagnostic.workspaces.map((w) => (
+                        <li key={w.localWorkspaceId} className="break-words">
+                          <span className="font-mono text-[10px]">{w.targetCloudWorkspaceId}</span>
+                          {' / '}
+                          <span className="font-mono text-[10px]">{w.expectedMembershipId}</span>
+                          {' — '}workspace: <strong>{w.workspaceDocStatus}</strong>
+                          {w.workspaceErrorCode ? ` (${w.workspaceErrorCode})` : ''}, member:{' '}
+                          <strong>{w.memberDocStatus}</strong>
+                          {w.memberRole ? ` [${w.memberRole}/${w.memberStatus || 'unknown'}]` : ''}
+                          {w.memberErrorCode ? ` (${w.memberErrorCode})` : ''}. {w.note}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onCheckCloudState && (
+              <button
+                type="button"
+                onClick={onCheckCloudState}
+                disabled={diagnosticLoading}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-400 dark:border-rose-700 bg-white/70 dark:bg-rose-950/50 px-3 min-h-[36px] text-[11px] font-medium hover:bg-rose-100 dark:hover:bg-rose-900/50 cursor-pointer disabled:opacity-60"
+              >
+                {diagnosticLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />}
+                Check Cloud State
+              </button>
+            )}
             <button
               type="button"
               onClick={onStartMigration}
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-rose-600 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 min-h-[36px] text-[11px] font-medium text-white hover:bg-rose-600 cursor-pointer"
             >
               <RefreshCw className="h-3 w-3" />
               Retry Migration
@@ -168,7 +290,7 @@ export function CloudSyncBanner({
             <button
               type="button"
               onClick={onDismiss}
-              className="text-[11px] underline underline-offset-2 opacity-80 hover:opacity-100 cursor-pointer"
+              className="px-2 min-h-[36px] text-[11px] underline underline-offset-2 opacity-80 hover:opacity-100 cursor-pointer"
             >
               Dismiss
             </button>

@@ -42,6 +42,7 @@ export function LandingPage({
   onNavigate,
   onUseTeamTemplate,
   onStartTeamBuilder,
+  onStartRoast,
   onCreateAutomation,
   onStartOnboarding,
   agents = [],
@@ -52,6 +53,7 @@ export function LandingPage({
   onNavigate: (route: PageRoute) => void;
   onUseTeamTemplate?: (templateId: string) => void;
   onStartTeamBuilder?: () => void;
+  onStartRoast?: () => void;
   onCreateAutomation?: () => void;
   onStartOnboarding?: () => void;
   agents?: AIAgent[];
@@ -178,6 +180,14 @@ export function LandingPage({
               Create intelligent AI teams, assign roles, automate tasks, and get work done together.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => (onStartRoast ? onStartRoast() : onNavigate('meeting-room'))}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-orange-500 to-rose-600 px-5 py-3 min-h-[44px] text-sm font-semibold text-white shadow-lg shadow-orange-950/30 hover:from-orange-400 hover:to-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400/50 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span aria-hidden="true">🔥</span>
+                Roast My Business Idea
+              </button>
               <button
                 type="button"
                 onClick={handleStartBuilder}

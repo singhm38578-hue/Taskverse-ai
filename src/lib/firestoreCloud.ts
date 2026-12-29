@@ -46,6 +46,7 @@ export type CloudErrorKind =
 
 export interface CloudErrorInfo {
   kind: CloudErrorKind;
+  code?: string;
   message: string;
   raw: string;
 }
@@ -55,12 +56,13 @@ export function classifyFirestoreError(err: unknown): CloudErrorInfo {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code)
-      : '';
-  const lower = `${code} ${raw}`.toLowerCase();
+      : undefined;
+  const lower = `${code || ''} ${raw}`.toLowerCase();
 
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
     return {
       kind: 'permission_denied',
+      code: code || 'permission-denied',
       message:
         'Firestore denied this operation. Ensure hardened firestore.rules are deployed and your account has the required workspace role.',
       raw: raw.slice(0, 240),
@@ -69,6 +71,7 @@ export function classifyFirestoreError(err: unknown): CloudErrorInfo {
   if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
     return {
       kind: 'offline',
+      code: code || 'unavailable',
       message: 'Cloud Firestore is temporarily unreachable. Check your internet connection and retry.',
       raw: raw.slice(0, 240),
     };
@@ -76,6 +79,7 @@ export function classifyFirestoreError(err: unknown): CloudErrorInfo {
   if (lower.includes('unauthenticated') || lower.includes('authentication required')) {
     return {
       kind: 'unauthenticated',
+      code: code || 'unauthenticated',
       message: 'Sign in with Firebase Auth to access cloud workspace data.',
       raw: raw.slice(0, 240),
     };
@@ -83,12 +87,14 @@ export function classifyFirestoreError(err: unknown): CloudErrorInfo {
   if (lower.includes('already exists') || lower.includes('already-exists')) {
     return {
       kind: 'duplicate',
+      code: code || 'already-exists',
       message: 'A matching record already exists in this workspace.',
       raw: raw.slice(0, 240),
     };
   }
   return {
     kind: 'unknown',
+    code,
     message: raw.slice(0, 200) || 'Unexpected Firestore error.',
     raw: raw.slice(0, 240),
   };
@@ -168,6 +174,7 @@ function mapWorkspace(id: string, d: Record<string, unknown>): Workspace {
     name: clampStr(d.name, 100) || 'Untitled Workspace',
     industry: clampStr(d.industry, 80) || 'General',
     description: clampStr(d.description, 400),
+    ownerId: clampStr(d.ownerId, 128) || undefined,
     ownerEmail: clampStr(d.ownerEmail, 160),
     plan,
     createdAt: toIsoString(d.createdAt),
@@ -459,7 +466,8 @@ export async function cloudCreateWorkspace(input: {
   description: string;
 }): Promise<Workspace> {
   const user = requireAuthUser();
-  const wsId = sanitizeDocId(input.id, 'ws');
+  const maxWsLen = Math.max(8, 127 - sanitizeDocId(user.uid, 'usr').length);
+  const wsId = sanitizeDocId(input.id, 'ws').slice(0, maxWsLen);
   const memberId = deterministicMemberId(wsId, user.uid);
   const logId = `aud-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const batch = writeBatch(db);
@@ -515,6 +523,7 @@ export async function cloudCreateWorkspace(input: {
     name: clampStr(input.name, 100),
     industry: clampStr(input.industry, 80) || 'General',
     description: clampStr(input.description, 400),
+    ownerId: user.uid,
     ownerEmail: clampStr(user.email || '', 160),
     plan: 'Free Demo Plan',
     createdAt: nowIso,
@@ -821,6 +830,21 @@ export async function cloudUpdateTaskFields(taskId: string, patch: Partial<TaskI
   if (patch.reassignedAt !== undefined) payload.reassignedAt = clampStr(patch.reassignedAt, 40);
   if (patch.deliverableSummary !== undefined) {
     payload.deliverableSummary = clampStr(patch.deliverableSummary, 2000);
+  }
+  if (patch.latestOutputId !== undefined) {
+    payload.latestOutputId = clampStr(patch.latestOutputId, 80);
+  }
+  if (patch.errorMessage !== undefined) {
+    payload.errorMessage = clampStr(patch.errorMessage, 500);
+  }
+  if (typeof patch.attempts === 'number' && Number.isFinite(patch.attempts)) {
+    payload.attempts = Math.max(0, Math.min(100, Math.round(patch.attempts)));
+  }
+  if (patch.lastRunMode === 'live' || patch.lastRunMode === 'demo_simulated') {
+    payload.lastRunMode = patch.lastRunMode;
+  }
+  if (typeof patch.approvalGranted === 'boolean') {
+    payload.approvalGranted = patch.approvalGranted;
   }
   await updateDoc(doc(db, 'tasks', sanitizeDocId(taskId, 'tsk')), payload);
 }

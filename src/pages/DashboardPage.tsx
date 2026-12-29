@@ -50,6 +50,7 @@ export function DashboardPage({
   onSelectAgent,
   onSelectTask,
   onQuickVoiceCommand,
+  onStartRoast,
   onStartOnboarding,
   workflowStats,
 }: {
@@ -68,6 +69,7 @@ export function DashboardPage({
   onSelectAgent: (id: string) => void;
   onSelectTask: (id: string) => void;
   onQuickVoiceCommand?: () => void;
+  onStartRoast?: () => void;
   onStartOnboarding?: () => void;
   workflowStats?: { total: number; active: number; pendingApprovals: number };
 }) {
@@ -182,6 +184,14 @@ export function DashboardPage({
         description={`Unified Phase 3 command center for ${workspace.name}. Track human teammates, AI agents, projects, review queues, and execution activity.`}
         actions={
           <>
+            <button
+              type="button"
+              onClick={() => (onStartRoast ? onStartRoast() : onNavigate('meeting-room'))}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-orange-500 to-rose-600 px-3.5 py-2 min-h-[38px] text-xs font-semibold text-white hover:from-orange-400 hover:to-rose-500 transition-all whitespace-nowrap cursor-pointer"
+            >
+              <span aria-hidden="true">🔥</span>
+              Roast My Business Idea
+            </button>
             <button
               type="button"
               onClick={() => onNavigate('projects')}

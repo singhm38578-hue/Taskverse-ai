@@ -342,6 +342,111 @@
       "notifyOnRepairApproval": true,
       "notifyOnRecoveryOutcome": true,
       "updatedAt": "2026-12-28T15:12:03.838Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-632218ac",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T15:29:32.406Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-b97b4409",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T15:35:11.820Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T15:35:36.941Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-7aaafac1",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T16:00:33.306Z"
+    },
+    {
+      "workspaceId": "ws-studio-north-2a0396de",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T16:01:52.958Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798473716033-a7be",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T16:01:56.145Z"
+    },
+    {
+      "workspaceId": "ws-e2e-readonly-03c355ff",
+      "autoDetectEnabled": true,
+      "safeAutoRetryEnabled": false,
+      "maxAutoRetries": 2,
+      "baseBackoffMs": 1500,
+      "maxDiagnosticsPerHour": 30,
+      "diagnosticsUsedThisHour": 0,
+      "aiAssistedDiagnosticsAllowed": true,
+      "notifyOnCriticalFailure": true,
+      "notifyOnRepeatedFailures": true,
+      "notifyOnRepairApproval": true,
+      "notifyOnRecoveryOutcome": true,
+      "updatedAt": "2026-12-28T16:02:22.982Z"
     }
   ],
   "doctor_notifications": [
@@ -567,6 +672,9 @@
       1798026972756
     ],
     "ws-probe-1798469745778": [],
-    "ws-crud2-1798469793673": []
+    "ws-crud2-1798469793673": [],
+    "ws-e2e-readonly-b97b4409": [],
+    "ws-studio-north-2a0396de": [],
+    "ws-hub-1798473716033-a7be": []
   }
 }

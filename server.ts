@@ -201,6 +201,7 @@ import {
   getVoiceStatus,
   processIndividualAgentTurn,
   processVoiceCommandOrManagerTurn,
+  runBusinessRoastAudit,
   runTeamMeetingTurn,
   synthesizeAgentSpeech,
 } from './server/voiceEngine.ts';
@@ -5590,6 +5591,75 @@ app.post('/api/meeting/extract-intelligence', requireVerifiedAuth, async (req: R
       return;
     }
     const mapped = mapUpstreamError(err);
+    res.status(mapped.status).json({
+      code: mapped.code,
+      error: mapped.message,
+      retryAfterSeconds: mapped.retryAfterSeconds,
+    });
+  }
+});
+
+// Rate-limited AI Business Roast & Audit endpoint (supports frictionless guest demo + signed-in users)
+const guestRoastBuckets = new Map<string, number[]>();
+const GUEST_ROAST_LIMIT = 8;
+const GUEST_ROAST_WINDOW_MS = 15 * 60 * 1000;
+
+app.post('/api/meeting/roast', async (req: Request, res: Response) => {
+  const idea = typeof req.body?.idea === 'string' ? req.body.idea.trim().slice(0, 800) : '';
+  const rawLang = safeText(req.body?.language, 16) || 'hinglish';
+  const language = ['hinglish', 'en-IN', 'en-US', 'hi-IN'].includes(rawLang) ? rawLang : 'hinglish';
+
+  if (idea.length < 5) {
+    res.status(400).json({ error: 'Enter your business or startup idea (at least 5 characters).' });
+    return;
+  }
+
+  let userId = 'guest_demo';
+  const token = extractBearerToken(req);
+  if (token) {
+    const localUser = resolveLocalSession(token);
+    if (localUser) {
+      userId = localUser.id;
+    } else {
+      try {
+        const fb = await verifyFirebaseIdToken(token);
+        if (fb) userId = fb.uid;
+      } catch {
+        // treat as guest demo if token expired
+      }
+    }
+  }
+
+  if (userId === 'guest_demo') {
+    const ipKey = hashIpAddress(req.ip) || 'unknown-guest';
+    const now = Date.now();
+    const recent = (guestRoastBuckets.get(ipKey) || []).filter((t) => now - t < GUEST_ROAST_WINDOW_MS);
+    if (recent.length >= GUEST_ROAST_LIMIT) {
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        error: 'Guest demo roast limit reached (8 per 15 min). Please wait a few minutes or sign in.',
+      });
+      return;
+    }
+    recent.push(now);
+    guestRoastBuckets.set(ipKey, recent);
+  }
+
+  try {
+    const workspaceId =
+      userId === 'guest_demo'
+        ? 'ws-demo-roast'
+        : safeText(req.body?.workspaceId, 80) || 'ws-demo-roast';
+    const result = await runBusinessRoastAudit({
+      idea,
+      language,
+      userId,
+      workspaceId,
+    });
+    res.json(result);
+  } catch (err) {
+    const mapped = mapUpstreamError(err);
+    if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
     res.status(mapped.status).json({
       code: mapped.code,
       error: mapped.message,

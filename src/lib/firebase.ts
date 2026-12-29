@@ -1,5 +1,11 @@
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
-import { Auth, GoogleAuthProvider, getAuth } from 'firebase/auth';
+import {
+  Auth,
+  GoogleAuthProvider,
+  browserLocalPersistence,
+  getAuth,
+  setPersistence,
+} from 'firebase/auth';
 import { Firestore, doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
 export const firebaseConfig = {
@@ -16,9 +22,23 @@ export const firebaseProjectId = firebaseConfig.projectId;
 // Initialize Firebase exactly once across HMR / module reloads
 export const app: FirebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth: Auth = getAuth(app);
+
+// Explicitly persist Firebase Auth across reloads and mobile Google redirect round-trips
+export const authPersistenceReady: Promise<void> =
+  typeof window !== 'undefined'
+    ? setPersistence(auth, browserLocalPersistence).catch((err) => {
+        console.warn(
+          'Firebase Auth browserLocalPersistence fallback:',
+          err instanceof Error ? err.message : String(err)
+        );
+      })
+    : Promise.resolve();
+
 // Connect to the existing default Firestore database
 export const db: Firestore = getFirestore(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {

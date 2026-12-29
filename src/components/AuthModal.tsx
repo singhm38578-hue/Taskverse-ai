@@ -1,7 +1,9 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, KeyRound, Loader2, Shield, X } from 'lucide-react';
-import { UserAccount, WorkspaceRole } from '../types';
+import { PageRoute, UserAccount, WorkspaceRole } from '../types';
 import {
+  POPUP_RETRY_WITH_REDIRECT_CODES,
+  getFirebaseErrorCode,
   loginWithEmail,
   loginWithGoogle,
   mapFirebaseAuthError,
@@ -16,6 +18,9 @@ export function AuthModal({
   open,
   reason,
   initialTab = 'login',
+  targetRoute = 'dashboard',
+  externalError = null,
+  onClearExternalError,
   onClose,
   onAuthSuccess,
   onContinueDemo,
@@ -23,6 +28,9 @@ export function AuthModal({
   open: boolean;
   reason?: string | null;
   initialTab?: ModalTab;
+  targetRoute?: PageRoute;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
   onClose: () => void;
   onAuthSuccess: (token: string, account: UserAccount) => void;
   onContinueDemo: () => void;
@@ -33,8 +41,24 @@ export function AuthModal({
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [offerRedirectRetry, setOfferRedirectRetry] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const redirectGuardRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (externalError) {
+      setError(externalError);
+    }
+  }, [externalError]);
+
+  useEffect(() => {
+    return () => {
+      if (redirectGuardRef.current !== null) {
+        window.clearTimeout(redirectGuardRef.current);
+      }
+    };
+  }, []);
 
   if (!open) return null;
 
@@ -46,13 +70,28 @@ export function AuthModal({
     setSuccessMsg(null);
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (forceRedirect = false) => {
     if (isBusy) return;
     setError(null);
     setSuccessMsg(null);
+    setOfferRedirectRetry(false);
+    onClearExternalError?.();
     setGoogleLoading(true);
     try {
-      const { credential, profile } = await loginWithGoogle();
+      const result = await loginWithGoogle({ targetRoute, forceRedirect });
+      if (result.status === 'redirecting') {
+        setSuccessMsg('Redirecting to Google sign-in…');
+        if (redirectGuardRef.current !== null) {
+          window.clearTimeout(redirectGuardRef.current);
+        }
+        redirectGuardRef.current = window.setTimeout(() => {
+          setGoogleLoading(false);
+          setSuccessMsg(null);
+          setError('Google redirect did not open. Check that redirects/cookies are allowed and try again.');
+        }, 12000);
+        return;
+      }
+      const { credential, profile } = result;
       const token = await credential.user.getIdToken();
       const role: WorkspaceRole = profile?.role || 'Member';
       onAuthSuccess(token, {
@@ -63,9 +102,11 @@ export function AuthModal({
         avatarUrl: credential.user.photoURL || undefined,
         authMode: 'firebase_auth',
       });
+      setGoogleLoading(false);
     } catch (err) {
+      const code = getFirebaseErrorCode(err);
+      setOfferRedirectRetry(POPUP_RETRY_WITH_REDIRECT_CODES.has(code));
       setError(mapFirebaseAuthError(err));
-    } finally {
       setGoogleLoading(false);
     }
   };
@@ -215,7 +256,7 @@ export function AuthModal({
             <>
               <button
                 type="button"
-                onClick={() => void handleGoogleSignIn()}
+                onClick={() => void handleGoogleSignIn(false)}
                 disabled={isBusy}
                 className={`${secondaryButtonClass()} w-full justify-center`}
               >
@@ -241,8 +282,17 @@ export function AuthModal({
                     />
                   </svg>
                 )}
-                Continue with Google
+                {googleLoading ? 'Connecting to Google…' : 'Continue with Google'}
               </button>
+              {offerRedirectRetry && !googleLoading && (
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSignIn(true)}
+                  className="w-full text-center text-xs text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+                >
+                  Use redirect sign-in instead (recommended for mobile)
+                </button>
+              )}
 
               <div className="relative flex items-center gap-2 text-[11px] text-slate-400">
                 <div className="flex-1 border-t border-slate-200 dark:border-[#1E2942]" />

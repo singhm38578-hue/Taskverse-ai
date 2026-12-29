@@ -1,5 +1,31 @@
 [
   {
+    "workspaceId": "ws-hub-1798473716033-a7be",
+    "actorId": "usr_46f82ec24f46b4aa",
+    "actorName": "Full QA Owner",
+    "actorRole": "Owner",
+    "action": "export_csv",
+    "targetType": "report",
+    "targetId": "overview",
+    "outcome": "allowed",
+    "detail": "Exported overview CSV (18 rows, range: 30d).",
+    "id": "ccaud-1798473716268-df63",
+    "timestamp": "2026-12-28T16:01:56.268Z"
+  },
+  {
+    "workspaceId": "ws-hub-1798472136841-3c11",
+    "actorId": "usr_6eb0a3682e7e43ce",
+    "actorName": "QA Owner",
+    "actorRole": "Owner",
+    "action": "export_csv",
+    "targetType": "report",
+    "targetId": "overview",
+    "outcome": "allowed",
+    "detail": "Exported overview CSV (18 rows, range: 30d).",
+    "id": "ccaud-1798472137037-2df1",
+    "timestamp": "2026-12-28T15:35:37.038Z"
+  },
+  {
     "workspaceId": "ws-hub-sec-1798469322724",
     "actorId": "usr_24e632cc1b67780f",
     "actorName": "Hub Sec",

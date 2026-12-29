@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
-import { ArrowLeft, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Loader2, ShieldCheck } from 'lucide-react';
 import { PageRoute, UserAccount } from '../types';
 import {
+  POPUP_RETRY_WITH_REDIRECT_CODES,
+  getFirebaseErrorCode,
   loginWithEmail,
   loginWithGoogle,
   mapFirebaseAuthError,
@@ -12,10 +14,16 @@ import { firebaseProjectId } from '../lib/firebase';
 import { NoticeStrip, inputClass, primaryButtonClass, secondaryButtonClass } from '../components/ui';
 
 export function AuthPage({
+  targetRoute = 'dashboard',
+  externalError = null,
+  onClearExternalError,
   onAuthSuccess,
   onContinueDemo,
   onNavigate,
 }: {
+  targetRoute?: PageRoute;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
   onAuthSuccess: (token: string, user: UserAccount) => void;
   onContinueDemo: () => void;
   onNavigate: (route: PageRoute) => void;
@@ -27,6 +35,23 @@ export function AuthPage({
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [offerRedirectRetry, setOfferRedirectRetry] = useState(false);
+  const redirectGuardRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (externalError) {
+      setError(externalError);
+    }
+  }, [externalError]);
+
+  useEffect(() => {
+    return () => {
+      if (redirectGuardRef.current !== null) {
+        window.clearTimeout(redirectGuardRef.current);
+      }
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,11 +111,27 @@ export function AuthPage({
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (forceRedirect = false) => {
+    if (submitting || googleBusy) return;
     setError('');
-    setSubmitting(true);
+    setSuccess('');
+    setOfferRedirectRetry(false);
+    onClearExternalError?.();
+    setGoogleBusy(true);
     try {
-      const result = await loginWithGoogle();
+      const result = await loginWithGoogle({ targetRoute, forceRedirect });
+      if (result.status === 'redirecting') {
+        setSuccess('Redirecting to Google sign-in…');
+        if (redirectGuardRef.current !== null) {
+          window.clearTimeout(redirectGuardRef.current);
+        }
+        redirectGuardRef.current = window.setTimeout(() => {
+          setGoogleBusy(false);
+          setSuccess('');
+          setError('Google redirect did not open. Check that redirects/cookies are allowed and try again.');
+        }, 12000);
+        return;
+      }
       const fbUser = result.credential.user;
       const idToken = await fbUser.getIdToken();
       onAuthSuccess(idToken, {
@@ -101,10 +142,12 @@ export function AuthPage({
         avatarUrl: fbUser.photoURL || undefined,
         authMode: 'firebase_auth',
       });
+      setGoogleBusy(false);
     } catch (err) {
+      const code = getFirebaseErrorCode(err);
+      setOfferRedirectRetry(POPUP_RETRY_WITH_REDIRECT_CODES.has(code));
       setError(mapFirebaseAuthError(err));
-    } finally {
-      setSubmitting(false);
+      setGoogleBusy(false);
     }
   };
 
@@ -283,15 +326,25 @@ export function AuthPage({
               Back to Sign In
             </button>
           ) : (
-            <div className="mt-3">
+            <div className="mt-3 space-y-2">
               <button
                 type="button"
-                disabled={submitting}
-                onClick={handleGoogleSignIn}
-                className={`${secondaryButtonClass()} w-full py-2.5`}
+                disabled={submitting || googleBusy}
+                onClick={() => void handleGoogleSignIn(false)}
+                className={`${secondaryButtonClass()} w-full py-2.5 inline-flex items-center justify-center gap-2`}
               >
-                Continue with Google
+                {googleBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                {googleBusy ? 'Connecting to Google…' : 'Continue with Google'}
               </button>
+              {offerRedirectRetry && !googleBusy && (
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSignIn(true)}
+                  className="w-full text-center text-xs text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+                >
+                  Use redirect sign-in instead (recommended for mobile)
+                </button>
+              )}
             </div>
           )}
 

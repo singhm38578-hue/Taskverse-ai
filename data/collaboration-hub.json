@@ -1,6 +1,104 @@
 {
   "workspaces": [
     {
+      "id": "ws-hub-1798474651893-478e",
+      "name": "QA RBAC Workspace 1798474651511",
+      "industry": "Tech",
+      "description": "",
+      "ownerId": "usr_117000e842342e05",
+      "ownerEmail": "qa_owner_1798474651511@example.com",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T16:17:31.893Z",
+      "updatedAt": "2026-12-28T16:17:31.893Z"
+    },
+    {
+      "id": "ws-hub-1798474634236-1b8e",
+      "name": "QA RBAC Workspace 1798474633882",
+      "industry": "Tech",
+      "description": "",
+      "ownerId": "usr_4d80f2e8ee9633b3",
+      "ownerEmail": "qa_owner_1798474633882@example.com",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T16:17:14.236Z",
+      "updatedAt": "2026-12-28T16:17:14.236Z"
+    },
+    {
+      "id": "ws-hub-1798473743688-e4ee",
+      "name": "MP WS",
+      "industry": "Technology",
+      "description": "",
+      "ownerId": "usr_7f9e924739010b30",
+      "ownerEmail": "mpo_1798473743413@example.test",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T16:02:23.688Z",
+      "updatedAt": "2026-12-28T16:02:23.688Z"
+    },
+    {
+      "id": "ws-hub-1798473716033-a7be",
+      "name": "Full QA Workspace",
+      "industry": "Technology",
+      "description": "",
+      "ownerId": "usr_46f82ec24f46b4aa",
+      "ownerEmail": "full_o_1798473715654@example.test",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T16:01:56.033Z",
+      "updatedAt": "2026-12-28T16:01:56.033Z"
+    },
+    {
+      "id": "ws-hub-1798472182255-dd32",
+      "name": "QA WF",
+      "industry": "Technology",
+      "description": "",
+      "ownerId": "usr_a74580c97590d40a",
+      "ownerEmail": "qwf_1798472182169@example.test",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T15:36:22.255Z",
+      "updatedAt": "2026-12-28T15:36:22.255Z"
+    },
+    {
+      "id": "ws-hub-1798472165009-89fd",
+      "name": "QA2 WS",
+      "industry": "Technology",
+      "description": "",
+      "ownerId": "usr_154cda887560f472",
+      "ownerEmail": "q2_o_1798472164871@example.test",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T15:36:05.009Z",
+      "updatedAt": "2026-12-28T15:36:05.009Z"
+    },
+    {
+      "id": "ws-hub-1798472136841-3c11",
+      "name": "QA Test Workspace",
+      "industry": "Technology",
+      "description": "Disposable QA workspace",
+      "ownerId": "usr_6eb0a3682e7e43ce",
+      "ownerEmail": "qa_owner_1798472136665@example.test",
+      "country": "India",
+      "timezone": "Asia/Kolkata",
+      "language": "en-IN",
+      "currency": "INR",
+      "createdAt": "2026-12-28T15:35:36.841Z",
+      "updatedAt": "2026-12-28T15:35:36.841Z"
+    },
+    {
       "id": "ws-hub-1798470727220-63cd",
       "name": "Orig WS",
       "industry": "Technology",
@@ -82,10 +180,174 @@
       "timezone": "Asia/Kolkata",
       "status": "Removed",
       "joinedAt": "2026-12-28T15:12:07.220Z"
+    },
+    {
+      "id": "hmem-1798472136841-372b",
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "userId": "usr_6eb0a3682e7e43ce",
+      "name": "QA Owner",
+      "email": "qa_owner_1798472136665@example.test",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Active",
+      "joinedAt": "2026-12-28T15:35:36.841Z"
+    },
+    {
+      "id": "hmem-1798472165009-9b3d",
+      "workspaceId": "ws-hub-1798472165009-89fd",
+      "userId": "usr_154cda887560f472",
+      "name": "QA Owner",
+      "email": "q2_o_1798472164871@example.test",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Active",
+      "joinedAt": "2026-12-28T15:36:05.009Z"
+    },
+    {
+      "id": "hmem-1798472182255-344d",
+      "workspaceId": "ws-hub-1798472182255-dd32",
+      "userId": "usr_a74580c97590d40a",
+      "name": "QA WF",
+      "email": "qwf_1798472182169@example.test",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Active",
+      "joinedAt": "2026-12-28T15:36:22.255Z"
+    },
+    {
+      "id": "hmem-1798473716034-d069",
+      "workspaceId": "ws-hub-1798473716033-a7be",
+      "userId": "usr_46f82ec24f46b4aa",
+      "name": "Full QA Owner",
+      "email": "full_o_1798473715654@example.test",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Active",
+      "joinedAt": "2026-12-28T16:01:56.033Z"
+    },
+    {
+      "id": "hmem-1798473743688-7c38",
+      "workspaceId": "ws-hub-1798473743688-e4ee",
+      "userId": "usr_7f9e924739010b30",
+      "name": "MP O",
+      "email": "mpo_1798473743413@example.test",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Active",
+      "joinedAt": "2026-12-28T16:02:23.688Z"
+    },
+    {
+      "id": "hmem-1798474634236-105e",
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "userId": "usr_4d80f2e8ee9633b3",
+      "name": "QA Owner",
+      "email": "qa_owner_1798474633882@example.com",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Active",
+      "joinedAt": "2026-12-28T16:17:14.236Z"
+    },
+    {
+      "id": "hmem-1798474634279-7f9b",
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "userId": "usr_5309371eaaabfedf",
+      "name": "QA Member",
+      "email": "qa_member_1798474633882@example.com",
+      "role": "Member",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Active",
+      "joinedAt": "2026-12-28T16:17:14.279Z"
+    },
+    {
+      "id": "hmem-1798474651894-2b76",
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "userId": "usr_117000e842342e05",
+      "name": "QA Owner",
+      "email": "qa_owner_1798474651511@example.com",
+      "role": "Owner",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Active",
+      "joinedAt": "2026-12-28T16:17:31.893Z"
+    },
+    {
+      "id": "hmem-1798474651988-ef8c",
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "userId": "usr_6af89b4a3f2d3550",
+      "name": "QA Member",
+      "email": "qa_member_1798474651511@example.com",
+      "role": "Member",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "status": "Removed",
+      "joinedAt": "2026-12-28T16:17:31.989Z"
     }
   ],
-  "invitations": [],
+  "invitations": [
+    {
+      "id": "hinv-1798474651961-c749a7",
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "email": "qa_member_1798474651511@example.com",
+      "name": "QA Member",
+      "role": "Member",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "invitedById": "usr_117000e842342e05",
+      "invitedByName": "QA Owner",
+      "status": "Accepted",
+      "deliveryMode": "in_app_only",
+      "emailSent": false,
+      "createdAt": "2026-12-28T16:17:31.961Z",
+      "respondedAt": "2026-12-28T16:17:31.988Z"
+    },
+    {
+      "id": "hinv-1798474634262-cd2dd7",
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "email": "qa_member_1798474633882@example.com",
+      "name": "QA Member",
+      "role": "Member",
+      "country": "India",
+      "phoneCountryCode": "+91",
+      "timezone": "Asia/Kolkata",
+      "invitedById": "usr_4d80f2e8ee9633b3",
+      "invitedByName": "QA Owner",
+      "status": "Accepted",
+      "deliveryMode": "in_app_only",
+      "emailSent": false,
+      "createdAt": "2026-12-28T16:17:14.262Z",
+      "respondedAt": "2026-12-28T16:17:14.279Z"
+    }
+  ],
   "projects": [
+    {
+      "id": "hproj-1798472136977-4fff",
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "name": "QA Project",
+      "description": "Test",
+      "status": "Active",
+      "ownerName": "QA Owner",
+      "memberIds": [],
+      "agentIds": [],
+      "createdAt": "2026-12-28T15:35:36.977Z",
+      "updatedAt": "2026-12-28T15:35:36.977Z"
+    },
     {
       "id": "hproj-1798470727275-4bb0",
       "workspaceId": "ws-hub-1798470727220-63cd",
@@ -125,6 +387,22 @@
   ],
   "tasks": [
     {
+      "id": "htask-1798472136982-1ee5",
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "projectId": "hproj-1798472136977-4fff",
+      "title": "QA Task",
+      "description": "",
+      "assigneeType": "human",
+      "assigneeId": "usr_6eb0a3682e7e43ce",
+      "assigneeName": "QA Owner",
+      "priority": "Medium",
+      "status": "To Do",
+      "requiresApproval": false,
+      "createdBy": "QA Owner",
+      "createdAt": "2026-12-28T15:35:36.982Z",
+      "updatedAt": "2026-12-28T15:35:36.982Z"
+    },
+    {
       "id": "htask-1798470358576-c8c0",
       "workspaceId": "ws-hub-1798470358567-11fb",
       "projectId": "hproj-1798470358573-353a",
@@ -157,10 +435,97 @@
       "updatedAt": "2026-12-28T15:05:58.413Z"
     }
   ],
-  "messages": [],
+  "messages": [
+    {
+      "id": "hmsg-1798472136987-ae34",
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "channelType": "workspace",
+      "senderId": "usr_6eb0a3682e7e43ce",
+      "senderName": "QA Owner",
+      "senderRole": "Owner",
+      "senderType": "human",
+      "body": "QA message",
+      "mentions": [],
+      "createdAt": "2026-12-28T15:35:36.987Z"
+    },
+    {
+      "id": "hmsg-1798474634290-9a2e",
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "channelType": "workspace",
+      "senderId": "usr_5309371eaaabfedf",
+      "senderName": "QA Member",
+      "senderRole": "Member",
+      "senderType": "human",
+      "body": "Hello from disposable Member",
+      "mentions": [],
+      "createdAt": "2026-12-28T16:17:14.290Z"
+    },
+    {
+      "id": "hmsg-1798474652064-7e39",
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "channelType": "workspace",
+      "senderId": "usr_6af89b4a3f2d3550",
+      "senderName": "QA Member",
+      "senderRole": "Member",
+      "senderType": "human",
+      "body": "Hello from disposable Member",
+      "mentions": [],
+      "createdAt": "2026-12-28T16:17:32.064Z"
+    }
+  ],
   "comments": [],
   "files": [],
   "notifications": [
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "type": "member_joined",
+      "title": "QA Member joined as Member",
+      "detail": "India · Asia/Kolkata",
+      "targetId": "hmem-1798474651988-ef8c",
+      "id": "hntf-1798474651989-ae56",
+      "read": false,
+      "createdAt": "2026-12-28T16:17:31.989Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "type": "invitation",
+      "title": "Invitation created for QA Member",
+      "detail": "Invited qa_member_1798474651511@example.com as Member (India, Asia/Kolkata). In-app only — no email sent.",
+      "targetId": "hinv-1798474651961-c749a7",
+      "id": "hntf-1798474651961-b167",
+      "read": false,
+      "createdAt": "2026-12-28T16:17:31.961Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "type": "member_joined",
+      "title": "QA Member joined as Member",
+      "detail": "India · Asia/Kolkata",
+      "targetId": "hmem-1798474634279-7f9b",
+      "id": "hntf-1798474634279-2327",
+      "read": false,
+      "createdAt": "2026-12-28T16:17:14.279Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "type": "invitation",
+      "title": "Invitation created for QA Member",
+      "detail": "Invited qa_member_1798474633882@example.com as Member (India, Asia/Kolkata). In-app only — no email sent.",
+      "targetId": "hinv-1798474634262-cd2dd7",
+      "id": "hntf-1798474634262-85c2",
+      "read": false,
+      "createdAt": "2026-12-28T16:17:14.262Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "type": "task_assigned",
+      "title": "Task assigned to QA Owner",
+      "detail": "\"QA Task\" (Human) · Medium",
+      "targetId": "htask-1798472136982-1ee5",
+      "id": "hntf-1798472136982-a09b",
+      "read": false,
+      "createdAt": "2026-12-28T15:35:36.982Z"
+    },
     {
       "workspaceId": "ws-hub-1798470358567-11fb",
       "type": "task_assigned",
@@ -183,6 +548,236 @@
     }
   ],
   "activity": [
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "membership",
+      "action": "member_removed",
+      "detail": "Removed QA Member (qa_member_1798474651511@example.com, Member) from workspace.",
+      "id": "hact-1798474652172-3d7b",
+      "timestamp": "2026-12-28T16:17:32.172Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "preferences_updated",
+      "detail": "Locale updated to en-IN, timezone Asia/Kolkata, currency INR.",
+      "id": "hact-1798474652161-7ebf",
+      "timestamp": "2026-12-28T16:17:32.161Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "actorName": "QA Member",
+      "actorRole": "Member",
+      "category": "message",
+      "action": "team_message",
+      "detail": "Posted message.",
+      "id": "hact-1798474652064-dd59",
+      "timestamp": "2026-12-28T16:17:32.064Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "actorName": "QA Member",
+      "actorRole": "Member",
+      "category": "membership",
+      "action": "invitation_accepted",
+      "detail": "QA Member (qa_member_1798474651511@example.com) accepted invitation and joined as Member.",
+      "id": "hact-1798474651989-043c",
+      "timestamp": "2026-12-28T16:17:31.989Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "membership",
+      "action": "member_invited",
+      "detail": "Invited QA Member (qa_member_1798474651511@example.com) as Member from India.",
+      "id": "hact-1798474651961-7396",
+      "timestamp": "2026-12-28T16:17:31.961Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"QA RBAC Workspace 1798474651511\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798474651894-f0a8",
+      "timestamp": "2026-12-28T16:17:31.894Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "preferences_updated",
+      "detail": "Locale updated to en-IN, timezone Asia/Kolkata, currency INR.",
+      "id": "hact-1798474634312-9492",
+      "timestamp": "2026-12-28T16:17:14.312Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "actorName": "QA Member",
+      "actorRole": "Member",
+      "category": "message",
+      "action": "team_message",
+      "detail": "Posted message.",
+      "id": "hact-1798474634290-be84",
+      "timestamp": "2026-12-28T16:17:14.290Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "actorName": "QA Member",
+      "actorRole": "Member",
+      "category": "membership",
+      "action": "invitation_accepted",
+      "detail": "QA Member (qa_member_1798474633882@example.com) accepted invitation and joined as Member.",
+      "id": "hact-1798474634279-eaa7",
+      "timestamp": "2026-12-28T16:17:14.279Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "membership",
+      "action": "member_invited",
+      "detail": "Invited QA Member (qa_member_1798474633882@example.com) as Member from India.",
+      "id": "hact-1798474634262-9ef2",
+      "timestamp": "2026-12-28T16:17:14.262Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"QA RBAC Workspace 1798474633882\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798474634236-e382",
+      "timestamp": "2026-12-28T16:17:14.236Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798473743688-e4ee",
+      "actorName": "MP O",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"MP WS\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798473743688-e2fb",
+      "timestamp": "2026-12-28T16:02:23.688Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798473716033-a7be",
+      "actorName": "Full QA Owner",
+      "actorRole": "Owner",
+      "category": "file",
+      "action": "file_deleted",
+      "detail": "Deleted shared file \"shared-file\".",
+      "id": "hact-1798473716262-b03a",
+      "timestamp": "2026-12-28T16:01:56.262Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798473716033-a7be",
+      "actorName": "Full QA Owner",
+      "actorRole": "Owner",
+      "category": "file",
+      "action": "file_uploaded",
+      "detail": "Shared file \"shared-file\" (2 bytes, text/plain).",
+      "id": "hact-1798473716249-4c52",
+      "timestamp": "2026-12-28T16:01:56.249Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798473716033-a7be",
+      "actorName": "Full QA Owner",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"Full QA Workspace\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798473716034-7f56",
+      "timestamp": "2026-12-28T16:01:56.034Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472182255-dd32",
+      "actorName": "QA WF",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"QA WF\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798472182255-dc56",
+      "timestamp": "2026-12-28T15:36:22.255Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472165009-89fd",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"QA2 WS\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798472165009-1d71",
+      "timestamp": "2026-12-28T15:36:05.009Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "file",
+      "action": "file_deleted",
+      "detail": "Deleted shared file \"shared-file\".",
+      "id": "hact-1798472137010-b6b8",
+      "timestamp": "2026-12-28T15:35:37.010Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "file",
+      "action": "file_uploaded",
+      "detail": "Shared file \"shared-file\" (8 bytes, text/plain).",
+      "id": "hact-1798472136994-62c3",
+      "timestamp": "2026-12-28T15:35:36.994Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "message",
+      "action": "team_message",
+      "detail": "Posted message.",
+      "id": "hact-1798472136987-a712",
+      "timestamp": "2026-12-28T15:35:36.987Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "task",
+      "action": "task_assigned",
+      "detail": "Assigned \"QA Task\" to QA Owner (human).",
+      "id": "hact-1798472136982-9494",
+      "timestamp": "2026-12-28T15:35:36.982Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "project",
+      "action": "project_created",
+      "detail": "Created project \"QA Project\" with 0 human(s) and 0 AI agent(s).",
+      "id": "hact-1798472136977-3f86",
+      "timestamp": "2026-12-28T15:35:36.977Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798472136841-3c11",
+      "actorName": "QA Owner",
+      "actorRole": "Owner",
+      "category": "workspace",
+      "action": "workspace_created",
+      "detail": "Created global collaboration workspace \"QA Test Workspace\" (India, Asia/Kolkata, INR).",
+      "id": "hact-1798472136842-68d5",
+      "timestamp": "2026-12-28T15:35:36.842Z"
+    },
     {
       "workspaceId": "ws-hub-1798470727220-63cd",
       "actorName": "Orig Owner",
@@ -320,6 +915,22 @@
       "currency": "INR",
       "country": "India",
       "updatedAt": "2026-12-28T15:05:58.569Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474634236-1b8e",
+      "language": "en-IN",
+      "timezone": "Asia/Kolkata",
+      "currency": "INR",
+      "country": "India",
+      "updatedAt": "2026-12-28T16:17:14.311Z"
+    },
+    {
+      "workspaceId": "ws-hub-1798474651893-478e",
+      "language": "en-IN",
+      "timezone": "Asia/Kolkata",
+      "currency": "INR",
+      "country": "India",
+      "updatedAt": "2026-12-28T16:17:32.161Z"
     }
   ]
 }
