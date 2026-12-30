@@ -1,3 +1,4 @@
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   Timestamp,
   Unsubscribe,
@@ -33,7 +34,7 @@ import {
   WorkspaceNotification,
   WorkspaceRole,
 } from '../types';
-import { auth, db } from './firebase';
+import { appCheck, auth, db } from './firebase';
 
 const MAX_QUERY = 100;
 
@@ -50,9 +51,20 @@ export interface CloudErrorInfo {
   code?: string;
   message: string;
   raw: string;
+  authUidMatches?: boolean;
+  appCheckInitialized?: boolean;
 }
 
-export function classifyFirestoreError(err: unknown): CloudErrorInfo {
+export interface ClassifyErrorContext {
+  expectedUid?: string;
+  authUid?: string | null;
+  appCheckInitialized?: boolean;
+}
+
+export function classifyFirestoreError(
+  err: unknown,
+  ctx?: ClassifyErrorContext
+): CloudErrorInfo {
   const raw = err instanceof Error ? err.message : String(err);
   const code =
     typeof err === 'object' && err !== null && 'code' in err
@@ -60,13 +72,39 @@ export function classifyFirestoreError(err: unknown): CloudErrorInfo {
       : undefined;
   const lower = `${code || ''} ${raw}`.toLowerCase();
 
+  const resolvedAuthUid =
+    ctx && 'authUid' in ctx ? ctx.authUid : auth.currentUser?.uid ?? null;
+  const resolvedAppCheck =
+    ctx && typeof ctx.appCheckInitialized === 'boolean'
+      ? ctx.appCheckInitialized
+      : Boolean(appCheck);
+  const authUidMatches = ctx?.expectedUid
+    ? resolvedAuthUid === ctx.expectedUid
+    : resolvedAuthUid !== null;
+
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    if (ctx?.expectedUid && resolvedAuthUid !== ctx.expectedUid) {
+      return {
+        kind: 'unauthenticated',
+        code: code || 'permission-denied',
+        message:
+          'Firebase Auth session is not ready or does not match the active account. Please wait a moment or sign in again.',
+        raw: raw.slice(0, 240),
+        authUidMatches: false,
+        appCheckInitialized: resolvedAppCheck,
+      };
+    }
+    const appCheckHint = resolvedAppCheck
+      ? ''
+      : ' Also check Firebase Console → App Check → Cloud Firestore enforcement (App Check is not initialized because VITE_FIREBASE_APP_CHECK_SITE_KEY is unset).';
     return {
       kind: 'permission_denied',
       code: code || 'permission-denied',
       message:
-        'Firestore denied this operation. Confirm that the latest firestore.rules are published in Firebase Console (project taskverse-ai-118c5 → Firestore Database → Rules) and that your signed-in account has the required workspace role.',
+        `Firestore denied this operation. Confirm that the latest firestore.rules are published in Firebase Console (project taskverse-ai-118c5 → Firestore Database → Rules) and that your signed-in account has the required workspace role.${appCheckHint}`,
       raw: raw.slice(0, 240),
+      authUidMatches,
+      appCheckInitialized: resolvedAppCheck,
     };
   }
   if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
@@ -355,72 +393,163 @@ function sortByIsoDesc<T extends { createdAt?: string; timestamp?: string }>(ite
 // ---------------------------------------------------------------------------
 // Real-Time Subscriptions (always return clean unsubscribe functions)
 // ---------------------------------------------------------------------------
+export interface WorkspaceSubscriptionAdapter {
+  getCurrentUid: () => string | null;
+  observeAuthUid: (cb: (uid: string | null) => void) => Unsubscribe;
+  isAppCheckInitialized: () => boolean;
+  subscribeByMemberIds: (
+    uid: string,
+    onSnap: (workspaces: Workspace[]) => void,
+    onErr: (err: unknown) => void
+  ) => Unsubscribe;
+  subscribeByOwnerId: (
+    uid: string,
+    onSnap: (workspaces: Workspace[]) => void,
+    onErr: (err: unknown) => void
+  ) => Unsubscribe;
+}
+
+/**
+ * Pure controller that only attaches Firestore workspace listeners when the
+ * active Firebase Auth UID matches `uid`, preventing spurious permission-denied
+ * errors during login hydration, reload, or sign-out races.
+ */
+export function runWorkspaceSubscriptionWithAuthGate(
+  uid: string,
+  adapter: WorkspaceSubscriptionAdapter,
+  onData: (workspaces: Workspace[]) => void,
+  onError: (err: CloudErrorInfo) => void
+): Unsubscribe {
+  let disposed = false;
+  let activeQueryUnsub: Unsubscribe | null = null;
+  let attachedUid: string | null = null;
+
+  const stopQuery = () => {
+    if (activeQueryUnsub) {
+      try {
+        activeQueryUnsub();
+      } catch {
+        // ignore unsubscribe errors
+      }
+      activeQueryUnsub = null;
+    }
+    attachedUid = null;
+  };
+
+  const makeCtx = () => ({
+    expectedUid: uid,
+    authUid: adapter.getCurrentUid(),
+    appCheckInitialized: adapter.isAppCheckInitialized(),
+  });
+
+  const isStillAuthorized = () => !disposed && adapter.getCurrentUid() === uid;
+
+  const subscribeByOwnerFallback = () => {
+    if (!isStillAuthorized()) return;
+    activeQueryUnsub = adapter.subscribeByOwnerId(
+      uid,
+      (workspaces) => {
+        if (!isStillAuthorized()) return;
+        onData(workspaces);
+      },
+      (err) => {
+        if (!isStillAuthorized()) return;
+        onError(classifyFirestoreError(err, makeCtx()));
+      }
+    );
+  };
+
+  const startListenersForUid = () => {
+    if (!isStillAuthorized() || attachedUid === uid) return;
+    stopQuery();
+    attachedUid = uid;
+    activeQueryUnsub = adapter.subscribeByMemberIds(
+      uid,
+      (workspaces) => {
+        if (!isStillAuthorized()) return;
+        onData(workspaces);
+      },
+      (err) => {
+        if (!isStillAuthorized()) return;
+        const classified = classifyFirestoreError(err, makeCtx());
+        if (classified.kind === 'permission_denied') {
+          stopQuery();
+          attachedUid = uid;
+          subscribeByOwnerFallback();
+          return;
+        }
+        onError(classified);
+      }
+    );
+  };
+
+  if (adapter.getCurrentUid() === uid) {
+    startListenersForUid();
+  }
+
+  const unsubAuth = adapter.observeAuthUid((currentUid) => {
+    if (disposed) return;
+    if (currentUid === uid) {
+      startListenersForUid();
+    } else {
+      stopQuery();
+    }
+  });
+
+  return () => {
+    disposed = true;
+    stopQuery();
+    try {
+      unsubAuth();
+    } catch {
+      // ignore unsubscribe errors
+    }
+  };
+}
+
 export function subscribeToUserWorkspaces(
   uid: string,
   onData: (workspaces: Workspace[]) => void,
   onError: (err: CloudErrorInfo) => void
 ): Unsubscribe {
-  let disposed = false;
-  let currentUnsub: Unsubscribe | null = null;
-
-  const stopCurrent = () => {
-    if (currentUnsub) {
-      try {
-        currentUnsub();
-      } catch {
-        // ignore unsubscribe errors
-      }
-      currentUnsub = null;
-    }
-  };
-
-  const subscribeByOwnerFallback = () => {
-    if (disposed) return;
-    const ownerQuery = query(
-      collection(db, 'workspaces'),
-      where('ownerId', '==', uid),
-      limit(MAX_QUERY)
-    );
-    currentUnsub = onSnapshot(
-      ownerQuery,
-      (snap) => {
-        if (disposed) return;
-        onData(snap.docs.map((d) => mapWorkspace(d.id, d.data() as Record<string, unknown>)));
+  return runWorkspaceSubscriptionWithAuthGate(
+    uid,
+    {
+      getCurrentUid: () => auth.currentUser?.uid ?? null,
+      observeAuthUid: (cb) => onAuthStateChanged(auth, (fbUser) => cb(fbUser?.uid ?? null)),
+      isAppCheckInitialized: () => Boolean(appCheck),
+      subscribeByMemberIds: (targetUid, onSnap, onErr) => {
+        const memberQuery = query(
+          collection(db, 'workspaces'),
+          where('memberIds', 'array-contains', targetUid),
+          limit(MAX_QUERY)
+        );
+        return onSnapshot(
+          memberQuery,
+          (snap) => {
+            onSnap(snap.docs.map((d) => mapWorkspace(d.id, d.data() as Record<string, unknown>)));
+          },
+          onErr
+        );
       },
-      (err) => {
-        if (disposed) return;
-        onError(classifyFirestoreError(err));
-      }
-    );
-  };
-
-  const memberQuery = query(
-    collection(db, 'workspaces'),
-    where('memberIds', 'array-contains', uid),
-    limit(MAX_QUERY)
-  );
-  currentUnsub = onSnapshot(
-    memberQuery,
-    (snap) => {
-      if (disposed) return;
-      onData(snap.docs.map((d) => mapWorkspace(d.id, d.data() as Record<string, unknown>)));
+      subscribeByOwnerId: (targetUid, onSnap, onErr) => {
+        const ownerQuery = query(
+          collection(db, 'workspaces'),
+          where('ownerId', '==', targetUid),
+          limit(MAX_QUERY)
+        );
+        return onSnapshot(
+          ownerQuery,
+          (snap) => {
+            onSnap(snap.docs.map((d) => mapWorkspace(d.id, d.data() as Record<string, unknown>)));
+          },
+          onErr
+        );
+      },
     },
-    (err) => {
-      if (disposed) return;
-      const classified = classifyFirestoreError(err);
-      if (classified.kind === 'permission_denied') {
-        stopCurrent();
-        subscribeByOwnerFallback();
-        return;
-      }
-      onError(classified);
-    }
+    onData,
+    onError
   );
-
-  return () => {
-    disposed = true;
-    stopCurrent();
-  };
 }
 
 export function subscribeToIncomingInvitationsForEmail(
@@ -433,19 +562,62 @@ export function subscribeToIncomingInvitationsForEmail(
     onData([]);
     return () => {};
   }
-  const q = query(
-    collection(db, 'invitations'),
-    where('email', '==', norm),
-    where('status', '==', 'Pending In-App'),
-    limit(25)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(sortByIsoDesc(snap.docs.map((d) => mapInvitation(d.id, d.data() as Record<string, unknown>))));
-    },
-    (err) => onError(classifyFirestoreError(err))
-  );
+  let disposed = false;
+  let activeUnsub: Unsubscribe | null = null;
+
+  const stopActive = () => {
+    if (activeUnsub) {
+      try {
+        activeUnsub();
+      } catch {
+        // ignore unsubscribe errors
+      }
+      activeUnsub = null;
+    }
+  };
+
+  const attach = () => {
+    if (disposed || activeUnsub || !auth.currentUser) return;
+    const q = query(
+      collection(db, 'invitations'),
+      where('email', '==', norm),
+      where('status', '==', 'Pending In-App'),
+      limit(25)
+    );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (disposed || !auth.currentUser) return;
+        onData(sortByIsoDesc(snap.docs.map((d) => mapInvitation(d.id, d.data() as Record<string, unknown>))));
+      },
+      (err) => {
+        if (disposed || !auth.currentUser) return;
+        onError(classifyFirestoreError(err));
+      }
+    );
+  };
+
+  if (auth.currentUser) {
+    attach();
+  }
+  const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+    if (disposed) return;
+    if (fbUser) {
+      attach();
+    } else {
+      stopActive();
+    }
+  });
+
+  return () => {
+    disposed = true;
+    stopActive();
+    try {
+      unsubAuth();
+    } catch {
+      // ignore unsubscribe errors
+    }
+  };
 }
 
 export interface WorkspaceSnapshotCallbacks {

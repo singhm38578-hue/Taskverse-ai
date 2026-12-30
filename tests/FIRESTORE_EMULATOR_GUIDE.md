@@ -3,7 +3,7 @@
 Because JDK 11+ (`java`) and `@firebase/rules-unit-testing` are not installed in the hosted build container, the emulator test suite (`/tests/firestore.rules.test.mjs`) must be run locally or in CI with Java 11+.
 
 ## Isolated Local Test Config
-Use `/tests/firebase.emulator.json` so production configuration files are never created or modified.
+Use `/firebase.emulator.json` (project root) so Firebase CLI can resolve `firestore.rules` cleanly without altering production config or deploying rules.
 
 ## Prerequisites
 - Node.js 20+
@@ -15,14 +15,14 @@ Use `/tests/firebase.emulator.json` so production configuration files are never 
 # 1. Install the test helper temporarily (do not alter production lockfile unless desired)
 npm install --no-save @firebase/rules-unit-testing
 
-# 2. Run the Firestore Emulator with isolated local config and execute all 18 checks
-firebase emulators:exec --config tests/firebase.emulator.json \
+# 2. Run the Firestore Emulator with isolated local config and execute all 19 checks
+firebase emulators:exec --config firebase.emulator.json \
   --only firestore --project taskverse-ai-118c5 \
   "node tests/firestore.rules.test.mjs"
 ```
 
 ## Expected Result
-All 18 test suites should print `PASS` and exit with code `0`:
+All 19 test suites should print `PASS` and exit with code `0`:
 1. Unauthenticated read/write denial
 2. Cross-workspace isolation (outsider vs Workspace A)
 3. Owner cannot upgrade plan, reassign `ownerId`, or delete workspace
@@ -41,6 +41,7 @@ All 18 test suites should print `PASS` and exit with code `0`:
 16. Invitations RBAC (Admin/Owner create & revoke; Member/Manager denied; role ceilings)
 17. Raw `Reviewer` role rejected by schema (app maps Reviewer → Manager) and `Revoked` members denied all workspace access
 18. Cross-workspace isolation for all Workspace A roles (`Owner`/`Admin`/`Manager`/`Member`) against Workspace B + `createdBy`/`workspaceId` immutability
+19. Workspace `allow list` query rules (`memberIds` `array-contains`, `ownerId ==`, outsider empty result, cross-user and unscoped query denial)
 
 ## Important Rule
-Do **not** deploy production rules from this container or without explicit approval after all 18 checks pass.
+Do **not** deploy production rules from this container or without explicit approval after all 19 checks pass.

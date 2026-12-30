@@ -268,6 +268,67 @@ export function clearLoginFailures(email: string, ipHash?: string): void {
 }
 
 // ---------------------------------------------------------------------------
+// Registration Rate Limiting (In-Memory IP-Hashed Sliding Window)
+// Prevents bulk local account creation and email enumeration abuse.
+// ---------------------------------------------------------------------------
+const REGISTER_WINDOW_MS = 15 * 60 * 1000;
+const MAX_REGISTRATIONS_PER_IP = 5;
+const MAX_REGISTER_BUCKETS = 10_000;
+const registrationAttempts = new Map<string, number[]>();
+
+function pruneRegisterBucket(ipKey: string, now: number): number[] {
+  const existing = registrationAttempts.get(ipKey);
+  if (!existing) return [];
+  const active = existing.filter((t) => now - t < REGISTER_WINDOW_MS);
+  if (active.length === 0) {
+    registrationAttempts.delete(ipKey);
+  } else {
+    registrationAttempts.set(ipKey, active);
+  }
+  return active;
+}
+
+export function checkRegistrationRateLimit(ipHash?: string): {
+  limited: boolean;
+  retryAfterSeconds: number;
+  attemptsInWindow: number;
+} {
+  const key = ipHash || 'local';
+  const now = Date.now();
+  const active = pruneRegisterBucket(key, now);
+  if (active.length >= MAX_REGISTRATIONS_PER_IP) {
+    const oldest = active[0];
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + REGISTER_WINDOW_MS - now) / 1000));
+    return { limited: true, retryAfterSeconds, attemptsInWindow: active.length };
+  }
+  return { limited: false, retryAfterSeconds: 0, attemptsInWindow: active.length };
+}
+
+export function recordRegistrationAttempt(ipHash?: string): {
+  limited: boolean;
+  attemptsInWindow: number;
+} {
+  const key = ipHash || 'local';
+  const now = Date.now();
+  if (!registrationAttempts.has(key) && registrationAttempts.size >= MAX_REGISTER_BUCKETS) {
+    // Evict oldest insertion entry to keep memory strictly bounded
+    const oldestKey = registrationAttempts.keys().next().value;
+    if (oldestKey !== undefined) registrationAttempts.delete(oldestKey);
+  }
+  const active = pruneRegisterBucket(key, now);
+  active.push(now);
+  registrationAttempts.set(key, active);
+  return {
+    limited: active.length > MAX_REGISTRATIONS_PER_IP,
+    attemptsInWindow: active.length,
+  };
+}
+
+export function clearRegistrationRateLimitsForTest(): void {
+  registrationAttempts.clear();
+}
+
+// ---------------------------------------------------------------------------
 // AI Agent Permission Boundaries & Burst Monitoring
 // ---------------------------------------------------------------------------
 const agentRunBuckets = new Map<string, number[]>(); // wsId:agentId -> timestamps

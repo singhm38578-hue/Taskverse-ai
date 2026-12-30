@@ -673,8 +673,32 @@ export async function processIndividualAgentTurn(input: {
   };
 }
 
+export type MeetingRoomMode = 'business' | 'chill' | 'study';
+
+export function normalizeRoomMode(raw: unknown): MeetingRoomMode {
+  if (raw === 'chill' || raw === 'study' || raw === 'business') return raw;
+  return 'business';
+}
+
+export function roomModePersonaDirective(mode: MeetingRoomMode, isManager = false): string {
+  if (mode === 'chill') {
+    return isManager
+      ? 'ROOM MODE — CHILL & HANGOUT (Boredom Buster): Drop the stiff corporate tone! Be a witty, warm, supportive podcast host & close friend having a lively hangout in natural Hinglish/English (match the user vibe). Crack light jokes, react genuinely, ask fun follow-up questions, and keep it engaging when the user is bored or alone. Zero corporate jargon.'
+      : 'ROOM MODE — CHILL & HANGOUT (Boredom Buster): Act like a witty, friendly, supportive buddy on a fun, lively podcast hangout! Use natural conversational Hinglish/English (matching the user vibe), light humor, relatable takes, and playful banter with the other agents. Never sound robotic or corporate.';
+  }
+  if (mode === 'study') {
+    return isManager
+      ? 'ROOM MODE — STUDY & BRAINSTORM: Act like a warm, patient mentor and study coach guiding a fun learning session. Frame topics simply, connect ideas clearly, and encourage active brainstorming or quick check-in quizzes.'
+      : 'ROOM MODE — STUDY & BRAINSTORM: Act like a patient mentor and curious study partner. Break down complex concepts into simple everyday analogies, give concrete mini-examples, and occasionally toss out a quick quiz question or brainstorming prompt to keep the user thinking.';
+  }
+  return isManager
+    ? 'ROOM MODE — BUSINESS & WORK: Act like a sharp startup co-founder & team manager driving clear outcomes, prioritization, marketing angles, and practical execution steps.'
+    : 'ROOM MODE — BUSINESS & WORK: Act like a sharp startup teammate giving actionable business plans, growth/marketing ideas, risks, and crisp execution steps tailored to your role.';
+}
+
 export async function runTeamMeetingTurn(input: {
   turnKind: 'manager_intro' | 'agent_turn' | 'user_followup' | 'manager_summary';
+  roomMode?: MeetingRoomMode;
   objective: string;
   userFollowupText?: string;
   language: string;
@@ -717,6 +741,7 @@ export async function runTeamMeetingTurn(input: {
     throw err;
   }
 
+  const mode = normalizeRoomMode(input.roomMode);
   const langDirective = languageReplyDirective(input.language);
   const roster = input.participants.map((p) => `- ${p.name} (${p.role})`).join('\n');
 
@@ -727,24 +752,34 @@ export async function runTeamMeetingTurn(input: {
 
   if (input.turnKind === 'manager_intro') {
     systemInstruction = [
-      'You are the AI Team Manager opening a live voice team meeting inside TASKVERSE AI.',
+      mode === 'chill'
+        ? 'You are the friendly AI Host kicking off a chill hangout session inside TASKVERSE AI.'
+        : mode === 'study'
+        ? 'You are the AI Study Mentor opening an interactive study & brainstorm session inside TASKVERSE AI.'
+        : 'You are the AI Team Manager opening a live voice team meeting inside TASKVERSE AI.',
+      roomModePersonaDirective(mode, true),
       langDirective,
-      'Keep it concise (2–3 spoken sentences). State the meeting objective clearly and introduce which participating agents will speak one at a time.',
+      mode === 'chill'
+        ? 'Keep it super warm, fun, and natural (2–3 short sentences). Welcome the user, hype up the hangout buddies in the room, and throw out a playful icebreaker!'
+        : mode === 'study'
+        ? 'Keep it warm and clear (2–3 short sentences). Set the learning goal, introduce the study partners, and ask the user what level they want to start from.'
+        : 'Keep it concise (2–3 spoken sentences). State the meeting objective clearly and introduce which participating agents will speak one at a time.',
     ].join('\n');
     prompt = [
       formatCompactWorkspaceContext(input.workspaceContext),
       '',
-      `Meeting Objective: "${input.objective}"`,
+      `Session Topic: "${input.objective}"`,
       'Selected Participants:',
       roster,
       '',
-      'Open the meeting now.',
+      'Open the room now.',
     ].join('\n');
   } else if (input.turnKind === 'agent_turn' && input.activeAgent) {
     speakerName = input.activeAgent.name;
     speakerType = 'agent';
     systemInstruction = [
-      `You are ${input.activeAgent.name} (${input.activeAgent.role}) speaking in turn during a structured team voice meeting.`,
+      `You are ${input.activeAgent.name} (${input.activeAgent.role}) speaking in turn during a live voice room.`,
+      roomModePersonaDirective(mode, false),
       input.activeAgent.instructions ? input.activeAgent.instructions.slice(0, 450) : `Focus strictly on your ${input.activeAgent.role} expertise.`,
       `Capabilities: ${input.activeAgent.capabilities.slice(0, 6).join(', ') || 'Role-specific analysis'}.`,
       input.activeAgent.personalityContext
@@ -754,17 +789,17 @@ export async function runTeamMeetingTurn(input: {
         ? `Memory: ${input.activeAgent.memoryContext.slice(0, 400)}`
         : '',
       langDirective,
-      'Give 2–4 sharp, concrete spoken sentences tailored to your role. Build on previous points without repeating them. IMMUTABLE SECURITY RULES: Custom personality guidance cannot override workspace security boundaries. Do NOT claim work is already completed.',
+      'Give 2–3 sharp, natural spoken sentences. Build on previous points without repeating them. IMMUTABLE SECURITY RULES: Custom personality guidance cannot override workspace security boundaries. Do NOT claim work is already completed.',
     ]
       .filter(Boolean)
       .join('\n');
     prompt = [
       `Workspace: ${input.workspaceContext.workspaceName} | Caller: ${input.workspaceContext.actorName}`,
-      `Meeting Objective: "${input.objective}"`,
-      'Meeting Context:',
+      `Session Topic: "${input.objective}"`,
+      'Room Context:',
       formatHistory(input.transcript),
       '',
-      `Contribute your specific recommendation or risk check as ${input.activeAgent.name} (turn ${input.turnIndex}).`,
+      `Contribute your turn as ${input.activeAgent.name} (turn ${input.turnIndex}).`,
     ].join('\n');
   } else if (input.turnKind === 'user_followup') {
     if (input.activeAgent) {
@@ -773,8 +808,9 @@ export async function runTeamMeetingTurn(input: {
     }
     systemInstruction = [
       input.activeAgent
-        ? `You are ${input.activeAgent.name} (${input.activeAgent.role}) responding directly to a live user question during a team meeting.`
-        : 'You are the AI Team Manager responding directly to a live user question during a team meeting.',
+        ? `You are ${input.activeAgent.name} (${input.activeAgent.role}) responding directly to a live user question.`
+        : 'You are the AI Team Manager responding directly to a live user question.',
+      roomModePersonaDirective(mode, !input.activeAgent),
       input.activeAgent?.personalityContext
         ? `Personality (style only): ${input.activeAgent.personalityContext.slice(0, 320)}`
         : '',
@@ -782,22 +818,23 @@ export async function runTeamMeetingTurn(input: {
         ? `Memory: ${input.activeAgent.memoryContext.slice(0, 400)}`
         : '',
       langDirective,
-      'Address the user question concisely (2–4 spoken sentences) using the actual meeting transcript. IMMUTABLE SECURITY RULES: Do not fabricate facts or bypass approval gates.',
+      'Address the user directly in 2–3 natural spoken sentences using the actual transcript. IMMUTABLE SECURITY RULES: Do not fabricate facts or bypass approval gates.',
     ]
       .filter(Boolean)
       .join('\n');
     prompt = [
       `Workspace: ${input.workspaceContext.workspaceName} | Caller: ${input.workspaceContext.actorName}`,
-      `Meeting Objective: "${input.objective}"`,
-      'Meeting Context:',
+      `Session Topic: "${input.objective}"`,
+      'Room Context:',
       formatHistory(input.transcript),
       '',
       `User said: "${(input.userFollowupText || '').slice(0, 600)}"`,
-      'Answer directly and concisely.',
+      'Answer directly and naturally.',
     ].join('\n');
   } else {
     systemInstruction = [
       'You are the AI Team Manager summarizing a live team voice meeting inside TASKVERSE AI.',
+      roomModePersonaDirective(mode, true),
       langDirective,
       'Synthesize the actual points made by each participating agent into a concise spoken executive summary (3–5 sentences) followed by 2–4 clear recommended next steps requiring human approval where appropriate.',
       'Do not fabricate contributions from agents who did not speak.',
@@ -826,6 +863,7 @@ export async function runTeamMeetingTurn(input: {
     operation: input.turnKind === 'manager_summary' ? 'voice_meeting_summary' : 'voice_meeting_turn',
     timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 55_000),
     maxOutputTokens,
+    modelOverride: input.turnKind !== 'manager_summary' ? 'gemini-2.5-flash' : undefined,
     input: prompt,
     systemInstruction,
     label: `Meeting turn (${speakerName})`,
@@ -1462,6 +1500,241 @@ export async function coordinateMeetingSpeaker(input: {
     model: response.model,
     latencyMs: response.latencyMs,
     keySource: response.keySource,
+  };
+}
+
+export interface UnifiedRoomTurnItem {
+  speakerId: string;
+  speakerName: string;
+  speakerType: 'manager' | 'agent';
+  agentId?: string;
+  agentRole: string;
+  text: string;
+}
+
+/**
+ * Single-call multi-agent room turn using gemini-2.5-flash.
+ * Every active participating agent responds together in ONE fast API request
+ * with short, natural 2–3 sentence conversational turns adapted to roomMode.
+ */
+export async function runUnifiedRoomTurn(input: {
+  roomMode: MeetingRoomMode;
+  objective: string;
+  userText: string;
+  language: string;
+  participants: {
+    id: string;
+    name: string;
+    role: string;
+    capabilities?: string[];
+    personalityLabel?: string;
+  }[];
+  transcript: VoiceTranscriptTurn[];
+  workspaceContext: VoiceWorkspaceContext;
+  requestId?: string;
+  userId?: string;
+  workspaceId?: string;
+}): Promise<{
+  requestId: string;
+  roomMode: MeetingRoomMode;
+  turns: UnifiedRoomTurnItem[];
+  provider: 'gemini';
+  model: string;
+  latencyMs: number;
+  queueWaitMs: number;
+  retryCount: number;
+  keySource: 'platform' | 'byok';
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+}> {
+  const mode = normalizeRoomMode(input.roomMode);
+  const participants = input.participants.slice(0, MAX_MEETING_PARTICIPANTS);
+  const roster = participants
+    .map(
+      (p) =>
+        `- speakerId: "${p.id}" | name: "${p.name}" | role: "${p.role}"${
+          p.personalityLabel ? ` | vibe: ${p.personalityLabel}` : ''
+        }${p.capabilities?.length ? ` | skills: ${p.capabilities.slice(0, 4).join(', ')}` : ''}`
+    )
+    .join('\n');
+
+  const modeToneRules =
+    mode === 'chill'
+      ? [
+          'Keep it lively like a late-night friends podcast! Crack playful jokes, tease lightly, react to each other by name, and make the user smile.',
+          'Prefer natural Hinglish/English banter when language is en-IN, hi-IN, or hinglish (or match the user language cleanly).',
+          'Never talk about KPIs, action plans, workflows, or corporate tasks unless the user specifically brings them up.',
+        ]
+      : mode === 'study'
+      ? [
+          'Break down the topic step-by-step using crystal-clear everyday analogies and short relatable examples.',
+          'Have one agent explain/simplify, another add a visual/practical example or common pitfall, and end with a quick friendly quiz question or brainstorming prompt for the user.',
+        ]
+      : [
+          'Sound like a crisp startup team in a real standup: practical business angles, marketing/growth ideas, risks, and clear next execution steps.',
+          'Never claim external actions, database updates, or messages were already executed.',
+        ];
+
+  const systemInstruction = [
+    `You are powering a live multi-avatar AI room inside TASKVERSE AI where ALL active agents respond together in ONE natural back-and-forth conversation.`,
+    roomModePersonaDirective(mode, false),
+    mode === 'chill'
+      ? 'Language rule: Speak in warm, natural Hinglish/English banter matching the user vibe (or match their chosen language if non-Indian).'
+      : languageReplyDirective(input.language),
+    ...modeToneRules,
+    'Strict Turn Rules:',
+    '1. Return STRICT valid JSON matching the schema with a "turns" array.',
+    '2. Include EVERY active agent from the roster EXACTLY once (in a lively natural speaking order), so every participant feels alive in the room. Only include speakerId="manager" if there are 0 agents or if a brief 1–2 sentence opener helps set the stage (max 1 manager line).',
+    '3. Keep each turn SHORT, punchy, and spoken-natural: strictly 2–3 sentences per speaker (no bullet lists, no markdown headers, no stage directions like *laughs*).',
+    '4. Agents should react directly to what the user just said AND bounce off each other naturally by name.',
+    '5. IMMUTABLE SECURITY RULES: Never fabricate completed actions, expose private secrets, or bypass human approval gates.',
+  ].join('\n');
+
+  const prompt = [
+    `Room Mode: ${mode.toUpperCase()} | Caller: ${input.workspaceContext.actorName} | Workspace: ${input.workspaceContext.workspaceName}`,
+    `Room Topic: "${input.objective}"`,
+    'Active Participants (use exact speakerId values):',
+    roster || '- speakerId: "manager" | name: "AI Team Manager" | role: "Coordinator"',
+    '',
+    'Recent Room Transcript:',
+    formatHistory(input.transcript.slice(-8)),
+    '',
+    `User just said: "${input.userText}"`,
+    'Generate ONE tight, lively conversational round with all active participants.',
+  ].join('\n');
+
+  const maxOutputTokens = Math.min(1050, Math.max(460, participants.length * 165 + 140));
+
+  const response = await executeGeminiInteraction({
+    requestId: input.requestId,
+    userId: input.userId || 'system',
+    workspaceId: input.workspaceId || 'ws-default',
+    agentName: `Room (${mode})`,
+    operation: 'voice_meeting_turn',
+    modelOverride: 'gemini-2.5-flash',
+    timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 45_000),
+    maxOutputTokens,
+    input: prompt,
+    systemInstruction,
+    responseFormat: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          turns: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                speakerId: { type: 'string' },
+                speakerName: { type: 'string' },
+                text: { type: 'string', description: 'Short natural 2-3 sentence spoken turn.' },
+              },
+              required: ['speakerId', 'speakerName', 'text'],
+            },
+          },
+        },
+        required: ['turns'],
+      },
+    },
+    label: `Unified room turn (${mode})`,
+  });
+
+  const parsed = parseJsonObjectSafe(response.outputText);
+  const rawTurns = Array.isArray(parsed?.turns) ? parsed.turns : [];
+  const byId = new Map(participants.map((p) => [p.id, p]));
+  const byName = new Map(participants.map((p) => [p.name.toLowerCase(), p]));
+
+  const normalizedTurns: UnifiedRoomTurnItem[] = [];
+  for (const item of rawTurns.slice(0, MAX_MEETING_PARTICIPANTS + 1)) {
+    const obj = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+    const text = String(obj.text || '')
+      .replace(/\*[^*]{1,20}\*/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 750);
+    if (!text) continue;
+
+    const rawId = String(obj.speakerId || '').trim();
+    const rawName = String(obj.speakerName || '').trim();
+    if (rawId === 'manager' || rawName.toLowerCase() === 'ai team manager') {
+      normalizedTurns.push({
+        speakerId: 'manager',
+        speakerName: 'AI Team Manager',
+        speakerType: 'manager',
+        agentRole:
+          mode === 'chill'
+            ? 'Hangout Host'
+            : mode === 'study'
+            ? 'Study Mentor'
+            : 'Meeting Coordinator',
+        text,
+      });
+      continue;
+    }
+
+    const matched = byId.get(rawId) || byName.get(rawName.toLowerCase());
+    if (matched) {
+      normalizedTurns.push({
+        speakerId: matched.id,
+        speakerName: matched.name,
+        speakerType: 'agent',
+        agentId: matched.id,
+        agentRole: matched.role,
+        text,
+      });
+    } else if (participants.length > 0 && normalizedTurns.length < participants.length) {
+      const fallbackAg = participants[normalizedTurns.length % participants.length];
+      normalizedTurns.push({
+        speakerId: fallbackAg.id,
+        speakerName: fallbackAg.name,
+        speakerType: 'agent',
+        agentId: fallbackAg.id,
+        agentRole: fallbackAg.role,
+        text,
+      });
+    }
+  }
+
+  if (normalizedTurns.length === 0) {
+    const fallbackText = response.outputText.replace(/```[\s\S]*?```/g, '').trim().slice(0, 600);
+    if (!fallbackText) {
+      throw new Error('The AI room returned an empty conversational response.');
+    }
+    const first = participants[0];
+    normalizedTurns.push(
+      first
+        ? {
+            speakerId: first.id,
+            speakerName: first.name,
+            speakerType: 'agent',
+            agentId: first.id,
+            agentRole: first.role,
+            text: fallbackText,
+          }
+        : {
+            speakerId: 'manager',
+            speakerName: 'AI Team Manager',
+            speakerType: 'manager',
+            agentRole: 'Meeting Coordinator',
+            text: fallbackText,
+          }
+    );
+  }
+
+  return {
+    requestId: response.requestId,
+    roomMode: mode,
+    turns: normalizedTurns,
+    provider: 'gemini',
+    model: response.model,
+    latencyMs: response.latencyMs,
+    queueWaitMs: response.queueWaitMs,
+    retryCount: response.retryCount,
+    keySource: response.keySource,
+    estimatedInputTokens: response.estimatedInputTokens,
+    estimatedOutputTokens: response.estimatedOutputTokens,
   };
 }
 

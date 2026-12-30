@@ -27,12 +27,17 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   arrayUnion,
+  collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 
@@ -671,6 +676,46 @@ async function runTests() {
     const adminDb = testEnv.authenticatedContext('uid-admin', { email: 'admin@alpha.test', email_verified: true }).firestore();
     await assertFails(updateDoc(doc(adminDb, 'tasks', 'tsk-a1'), { createdBy: 'uid-owner', updatedAt: serverTimestamp() }));
     await assertFails(updateDoc(doc(adminDb, 'tasks', 'tsk-a1'), { workspaceId: 'ws-b', updatedAt: serverTimestamp() }));
+  });
+
+  // 17. Workspace allow list query rules (memberIds array-contains, ownerId ==, unscoped & cross-user denial)
+  await check('workspace list queries allow scoped owner/member queries and block unscoped or cross-user queries', async () => {
+    const ownerDb = testEnv.authenticatedContext('uid-owner', { email: 'owner@alpha.test', email_verified: true }).firestore();
+    const memDb = testEnv.authenticatedContext('uid-member', { email: 'member@alpha.test', email_verified: true }).firestore();
+    const outDb = testEnv.authenticatedContext('uid-outsider', { email: 'out@evil.test', email_verified: true }).firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    const ownerMemberSnap = await assertSucceeds(
+      getDocs(query(collection(ownerDb, 'workspaces'), where('memberIds', 'array-contains', 'uid-owner'), limit(100)))
+    );
+    assert.equal(ownerMemberSnap.size, 1);
+
+    const memberSnap = await assertSucceeds(
+      getDocs(query(collection(memDb, 'workspaces'), where('memberIds', 'array-contains', 'uid-member'), limit(100)))
+    );
+    assert.equal(memberSnap.size, 1);
+
+    const ownerIdSnap = await assertSucceeds(
+      getDocs(query(collection(ownerDb, 'workspaces'), where('ownerId', '==', 'uid-owner'), limit(100)))
+    );
+    assert.equal(ownerIdSnap.size, 1);
+
+    const outsiderOwnSnap = await assertSucceeds(
+      getDocs(query(collection(outDb, 'workspaces'), where('memberIds', 'array-contains', 'uid-outsider'), limit(100)))
+    );
+    assert.equal(outsiderOwnSnap.size, 0);
+
+    // Cross-user and unscoped queries must fail closed
+    await assertFails(
+      getDocs(query(collection(outDb, 'workspaces'), where('memberIds', 'array-contains', 'uid-owner'), limit(100)))
+    );
+    await assertFails(
+      getDocs(query(collection(outDb, 'workspaces'), where('ownerId', '==', 'uid-owner'), limit(100)))
+    );
+    await assertFails(getDocs(query(collection(ownerDb, 'workspaces'), limit(100))));
+    await assertFails(
+      getDocs(query(collection(unauthDb, 'workspaces'), where('memberIds', 'array-contains', 'uid-owner'), limit(100)))
+    );
   });
 
   const failed = results.filter((r) => r.status === 'FAIL');

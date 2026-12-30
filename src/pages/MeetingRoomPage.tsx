@@ -47,6 +47,7 @@ import {
   MeetingAvatarState,
   MeetingCaptionItem,
   MeetingDecisionItem,
+  MeetingRoomMode,
   MeetingRoomRecord,
   PageRoute,
   Project,
@@ -145,10 +146,64 @@ function formatFriendlyMeetingError(raw: string): string {
   return msg;
 }
 
+const ROOM_MODE_OPTIONS: {
+  id: MeetingRoomMode;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+  defaultObjective: string;
+  placeholder: string;
+  activeClass: string;
+  liveActiveClass: string;
+}[] = [
+  {
+    id: 'business',
+    label: '💼 Business & Work',
+    shortLabel: '💼 Business',
+    subtitle: 'Sharp startup team — business plans, marketing ideas & execution steps.',
+    defaultObjective: 'Plan next week priorities & execution steps',
+    placeholder: 'e.g. Plan our product launch tasks for next week',
+    activeClass: 'bg-violet-600 text-white border-violet-500 shadow-md shadow-violet-950/25',
+    liveActiveClass: 'bg-violet-600 text-white border-violet-500',
+  },
+  {
+    id: 'chill',
+    label: '☕ Chill & Hangout',
+    shortLabel: '☕ Chill',
+    subtitle: 'Boredom buster — witty podcast-style banter in natural Hinglish/English.',
+    defaultObjective: 'Chill podcast banter & fun hangout',
+    placeholder: 'e.g. Bor ho raha hoon, koi fun topic ya life banter shuru karo!',
+    activeClass: 'bg-amber-500 text-slate-950 border-amber-400 shadow-md shadow-amber-950/25',
+    liveActiveClass: 'bg-amber-500 text-slate-950 border-amber-400',
+  },
+  {
+    id: 'study',
+    label: '🧠 Study & Brainstorm',
+    shortLabel: '🧠 Study',
+    subtitle: 'Patient mentors — simple explanations, analogies, quizzes & brainstorming.',
+    defaultObjective: 'Interactive study & brainstorm session',
+    placeholder: 'e.g. Explain how neural networks work simply and quiz me',
+    activeClass: 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-950/25',
+    liveActiveClass: 'bg-emerald-600 text-white border-emerald-500',
+  },
+];
+
 const QUICK_TOPIC_PRESETS = [
   'Plan next week priorities & assign tasks',
   'Review campaign strategy & growth ideas',
   'Audit blockers & confirm action plan',
+];
+
+const CHILL_TOPIC_PRESETS = [
+  'Bor ho raha hoon — koi fun podcast topic start karo!',
+  'Unpopular opinions debate: chai vs coffee & late-night life',
+  'Tell me wild startup stories & roast my random daydream',
+];
+
+const STUDY_TOPIC_PRESETS = [
+  'Explain AI agents simply with examples and quiz me',
+  'Break down system design basics for beginners',
+  'Brainstorm 5 creative project ideas and test my thinking',
 ];
 
 const QUICK_DEBATE_PRESETS = [
@@ -156,6 +211,20 @@ const QUICK_DEBATE_PRESETS = [
   'Launch a minimal MVP this week or polish features first?',
   'Prioritize customer retention over new user acquisition?',
 ];
+
+function getRoomModePromptRule(mode: MeetingRoomMode): string {
+  if (mode === 'chill') {
+    return 'Room Mode: Chill & Hangout. Act like a witty, warm, supportive friend on a fun podcast banter in natural Hinglish/English. Zero corporate jargon. Keep replies to 2-3 lively sentences.';
+  }
+  if (mode === 'study') {
+    return 'Room Mode: Study & Brainstorm. Act like a patient mentor and study partner. Explain concepts simply with clear analogies and ask a quick quiz or brainstorm question. Keep replies to 2-3 clear sentences.';
+  }
+  return 'Room Mode: Business & Work. Act like a sharp startup teammate giving actionable plans, marketing ideas, and execution steps. Keep replies to 2-3 crisp sentences.';
+}
+
+function getRoomModeMeta(mode: MeetingRoomMode) {
+  return ROOM_MODE_OPTIONS.find((m) => m.id === mode) || ROOM_MODE_OPTIONS[0];
+}
 
 const MAX_ROOM_MEETING_TURNS = 120;
 
@@ -265,6 +334,7 @@ export function MeetingRoomPage({
   const maxParticipants = 6;
   const [showRoastPanel, setShowRoastPanel] = useState(Boolean(autoOpenRoast));
   const [meetingMode, setMeetingMode] = useState<'room' | 'debate'>('room');
+  const [roomMode, setRoomMode] = useState<MeetingRoomMode>('business');
   const [debateRounds, setDebateRounds] = useState<1 | 2 | 3>(2);
   const [debateRecord, setDebateRecord] = useState<DiscussionRecord | null>(null);
   const [debateStepStatus, setDebateStepStatus] = useState<string | null>(null);
@@ -391,6 +461,8 @@ export function MeetingRoomPage({
   debateCompletedRef.current = debateCompleted;
   const meetingModeRef = useRef<'room' | 'debate'>('room');
   meetingModeRef.current = meetingMode;
+  const roomModeRef = useRef<MeetingRoomMode>('business');
+  roomModeRef.current = roomMode;
   const startingRef = useRef(false);
   const ttsCooldownUntilRef = useRef(0);
   const ttsFallbackNotifiedRef = useRef(false);
@@ -1018,8 +1090,8 @@ export function MeetingRoomPage({
             objective: objective.trim() || title.trim() || 'Team meeting',
             kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
             signal: controller.signal,
-            systemPrompt: `You are ${agIdentity.displayName}, role: ${agIdentity.roleTitle}. ${agent.instructions || ''} Speak concisely in a live team meeting using language "${language}". Never claim to have performed external actions or changed database records.`,
-            userPrompt: `Meeting topic: ${objective.trim() || title.trim() || 'Team meeting'}\nRecent transcript:\n${historyPayload.map((h) => `${h.speakerName}: ${h.text}`).join('\n')}\n\nRespond to the user: "${text}"`,
+            systemPrompt: `You are ${agIdentity.displayName}, role: ${agIdentity.roleTitle}. ${getRoomModePromptRule(roomModeRef.current)} ${agent.instructions || ''} Speak naturally using language "${language}". Never claim to have performed external actions or changed database records.`,
+            userPrompt: `Topic: ${objective.trim() || title.trim() || getRoomModeMeta(roomModeRef.current).defaultObjective}\nRecent transcript:\n${historyPayload.map((h) => `${h.speakerName}: ${h.text}`).join('\n')}\n\nRespond to the user: "${text}"`,
           });
           let replyText: string;
           if (directTurn) {
@@ -1034,7 +1106,8 @@ export function MeetingRoomPage({
               body: JSON.stringify({
                 workspaceId: workspace.id,
                 turnKind: 'user_followup',
-                objective: objective.trim() || title.trim() || 'Team meeting',
+                roomMode: roomModeRef.current,
+                objective: objective.trim() || title.trim() || getRoomModeMeta(roomModeRef.current).defaultObjective,
                 userFollowupText: text,
                 language,
                 turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, currentTranscript.length)),
@@ -1132,7 +1205,8 @@ export function MeetingRoomPage({
               body: JSON.stringify({
                 workspaceId: workspace.id,
                 turnKind: 'user_followup',
-                objective: objective.trim() || title.trim() || 'Team meeting',
+                roomMode: roomModeRef.current,
+                objective: objective.trim() || title.trim() || getRoomModeMeta(roomModeRef.current).defaultObjective,
                 userFollowupText: text,
                 language,
                 turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, currentTranscript.length)),
@@ -1203,8 +1277,8 @@ export function MeetingRoomPage({
             objective: objective.trim() || title.trim() || 'Team meeting',
             kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
             signal: controller.signal,
-            systemPrompt: `You are TASKVERSE AI Team Manager coordinating a live team meeting (${availablePool.map((a) => getAgentIdentity(a).displayName).join(', ')}). Respond concisely in language "${language}". Never claim to have performed external actions or database writes.`,
-            userPrompt: `Meeting topic: ${objective.trim() || title.trim() || 'Team meeting'}\nRecent transcript:\n${historyPayload.map((h) => `${h.speakerName}: ${h.text}`).join('\n')}\n\nUser said: "${text}"`,
+            systemPrompt: `You are TASKVERSE AI Team Manager coordinating a live room (${availablePool.map((a) => getAgentIdentity(a).displayName).join(', ')}). ${getRoomModePromptRule(roomModeRef.current)} Respond naturally using language "${language}". Never claim to have performed external actions or database writes.`,
+            userPrompt: `Topic: ${objective.trim() || title.trim() || getRoomModeMeta(roomModeRef.current).defaultObjective}\nRecent transcript:\n${historyPayload.map((h) => `${h.speakerName}: ${h.text}`).join('\n')}\n\nUser said: "${text}"`,
           });
           setThinkingSpeakerId(null);
           if (!directMgr || abortTurnRef.current !== gen) return;
@@ -1275,13 +1349,15 @@ export function MeetingRoomPage({
           return;
         }
 
-        const coordRes = await fetch('/api/meeting/coordinate', {
+        const activeMode = roomModeRef.current;
+        const roomRes = await fetch('/api/meeting/room-turn', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...hdrs },
           signal: controller.signal,
           body: JSON.stringify({
             workspaceId: workspace.id,
-            objective: objective.trim() || title.trim() || 'Team meeting',
+            roomMode: activeMode,
+            objective: objective.trim() || title.trim() || getRoomModeMeta(activeMode).defaultObjective,
             userText: text,
             language,
             participants: availablePool.map((a) => {
@@ -1290,6 +1366,7 @@ export function MeetingRoomPage({
                 id: a.id,
                 name: idt.displayName,
                 role: idt.roleTitle,
+                personalityLabel: idt.personalityLabel,
                 capabilities: a.capabilities,
               };
             }),
@@ -1299,10 +1376,10 @@ export function MeetingRoomPage({
         });
         setThinkingSpeakerId(null);
         if (abortTurnRef.current !== gen) return;
-        const coord = await coordRes.json();
-        if (!coordRes.ok) {
-          if (coordRes.status === 429) {
-            handleRateLimitError(coordRes, coord, QUOTA_FALLBACK_MESSAGE);
+        const roomData = await roomRes.json();
+        if (!roomRes.ok) {
+          if (roomRes.status === 429) {
+            handleRateLimitError(roomRes, roomData, QUOTA_FALLBACK_MESSAGE);
             const demoTurn: MeetingCaptionItem = {
               id: `mt-${Date.now()}-demo`,
               speakerType: 'manager',
@@ -1310,7 +1387,7 @@ export function MeetingRoomPage({
               agentRole: 'Simulated Preview',
               text: generateInstantDemoReply({
                 speakerName: 'AI Team Manager',
-                objective: objective.trim() || title.trim(),
+                objective: objective.trim() || title.trim() || getRoomModeMeta(activeMode).defaultObjective,
                 prompt: text,
                 kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
               }).text,
@@ -1320,111 +1397,59 @@ export function MeetingRoomPage({
             };
             appendTurn(demoTurn);
           } else {
-            setErrorMsg(formatFriendlyMeetingError(coord?.error || 'AI Team Manager could not coordinate this turn.'));
+            setErrorMsg(formatFriendlyMeetingError(roomData?.error || 'Could not get room responses right now.'));
           }
           return;
         }
 
-        let rollingTranscript = [...currentTranscript];
-        if (coord.managerLeadIn) {
-          const mgrTurn: MeetingCaptionItem = {
-            id: `mt-${Date.now()}-mgr`,
-            speakerType: 'manager',
-            speakerName: 'AI Team Manager',
-            agentRole: 'Meeting Coordinator',
-            text: coord.managerLeadIn,
-            language,
-            voiceName: 'Kore',
-            timestamp: new Date().toISOString(),
-          };
-          appendTurn(mgrTurn);
-          rollingTranscript = [...rollingTranscript, mgrTurn];
-          await speakAgentTurn({
-            turnId: mgrTurn.id,
-            speakerId: 'manager',
-            speakerName: 'AI Team Manager',
-            isManager: true,
-            text: mgrTurn.text,
-            voiceName: 'Kore',
-            gen,
-            signal: controller.signal,
-          });
-        }
+        const returnedTurns: {
+          speakerId: string;
+          speakerName: string;
+          speakerType: 'manager' | 'agent';
+          agentId?: string;
+          agentRole?: string;
+          text: string;
+        }[] = Array.isArray(roomData?.turns) ? roomData.turns : [];
 
-        const chosenIds: string[] = Array.isArray(coord.selectedAgentIds)
-          ? coord.selectedAgentIds
-          : [];
-        for (const agId of chosenIds) {
+        let rollingTranscript = [...currentTranscript];
+        for (const rt of returnedTurns) {
           if (abortTurnRef.current !== gen) return;
-          const ag = availablePool.find((a) => a.id === agId);
-          if (!ag) continue;
-          const agIdentity = getAgentIdentity(ag);
-          setThinkingSpeakerId(ag.id);
-          const agRes = await fetch('/api/voice/meeting-turn', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...hdrs },
-            signal: controller.signal,
-            body: JSON.stringify({
-              workspaceId: workspace.id,
-              turnKind: 'agent_turn',
-              objective: objective.trim() || title.trim() || 'Team meeting',
-              language,
-              turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, rollingTranscript.length)),
-              maxTurns: MAX_ROOM_MEETING_TURNS,
-              participants: availablePool.map((a) => {
-                const idt = getAgentIdentity(a);
-                return { id: a.id, name: idt.displayName, role: idt.roleTitle };
-              }),
-              activeAgent: {
-                id: ag.id,
-                name: agIdentity.displayName,
-                role: agIdentity.roleTitle,
-                instructions: ag.instructions,
-                capabilities: ag.capabilities,
-                personalityContext: `Personality: ${agIdentity.personalityLabel} (${agIdentity.personalityTraits.join(', ')})\nCommunication Style: ${agIdentity.communicationStyle}\nGuidance: ${agIdentity.personalityInstructions}`,
-              },
-              transcript: rollingTranscript.slice(-10).map((t) => ({
-                speakerType: t.speakerType,
-                speakerName: t.speakerName,
-                agentRole: t.agentRole,
-                text: t.text,
-              })),
-              workspaceContext: wsCtx,
-            }),
-          });
-          setThinkingSpeakerId(null);
-          if (abortTurnRef.current !== gen) return;
-          const agData = await agRes.json();
-          if (!agRes.ok) {
-            if (agRes.status === 429) {
-              handleRateLimitError(agRes, agData, 'AI quota limit reached.');
-            } else {
-              setErrorMsg(formatFriendlyMeetingError(agData?.error || `${agIdentity.displayName} could not respond.`));
-            }
-            break;
-          }
-          const voiceName = agIdentity.voiceName || pickDeterministicVoice(ag.id);
-          const agTurn: MeetingCaptionItem = {
-            id: `mt-${Date.now()}-${ag.id}`,
-            speakerType: 'agent',
-            speakerName: agIdentity.displayName,
-            agentId: ag.id,
-            agentRole: agIdentity.roleTitle,
-            text: agData.replyText,
+          if (!rt?.text?.trim()) continue;
+          const isManagerTurn = rt.speakerType === 'manager' || rt.speakerId === 'manager';
+          const matchedAg = !isManagerTurn
+            ? availablePool.find((a) => a.id === (rt.agentId || rt.speakerId))
+            : undefined;
+          const agIdentity = matchedAg ? getAgentIdentity(matchedAg) : null;
+          const voiceName = isManagerTurn
+            ? 'Kore'
+            : agIdentity?.voiceName || pickDeterministicVoice(matchedAg?.id || rt.speakerId);
+          const turnItem: MeetingCaptionItem = {
+            id: `mt-${Date.now()}-${rt.speakerId}-${Math.random().toString(36).slice(2, 6)}`,
+            speakerType: isManagerTurn ? 'manager' : 'agent',
+            speakerName: isManagerTurn ? 'AI Team Manager' : agIdentity?.displayName || rt.speakerName,
+            agentId: isManagerTurn ? undefined : matchedAg?.id || rt.agentId,
+            agentRole: isManagerTurn
+              ? activeMode === 'chill'
+                ? 'Hangout Host'
+                : activeMode === 'study'
+                ? 'Study Mentor'
+                : 'Meeting Coordinator'
+              : agIdentity?.roleTitle || rt.agentRole || 'Specialist',
+            text: rt.text.trim(),
             language,
             voiceName,
             timestamp: new Date().toISOString(),
           };
-          appendTurn(agTurn);
-          rollingTranscript = [...rollingTranscript, agTurn];
+          appendTurn(turnItem);
+          rollingTranscript = [...rollingTranscript, turnItem];
           await speakAgentTurn({
-            turnId: agTurn.id,
-            speakerId: ag.id,
-            speakerName: agIdentity.displayName,
-            isManager: false,
-            text: agTurn.text,
+            turnId: turnItem.id,
+            speakerId: isManagerTurn ? 'manager' : matchedAg?.id || rt.speakerId,
+            speakerName: turnItem.speakerName,
+            isManager: isManagerTurn,
+            text: turnItem.text,
             voiceName,
-            style: agIdentity.speechStyleHint,
+            style: agIdentity?.speechStyleHint,
             gen,
             signal: controller.signal,
           });
@@ -1994,8 +2019,16 @@ export function MeetingRoomPage({
       return;
     }
 
+    const effectiveObjective =
+      objective.trim() ||
+      (modeToStart === 'room' && roomModeRef.current !== 'business'
+        ? getRoomModeMeta(roomModeRef.current).defaultObjective
+        : '');
+    if (effectiveObjective && !objective.trim()) {
+      setObjective(effectiveObjective);
+    }
     const minTopicLen = modeToStart === 'debate' ? 4 : 3;
-    if (objective.trim().length < minTopicLen) {
+    if (effectiveObjective.length < minTopicLen) {
       setErrorMsg(
         modeToStart === 'debate'
           ? 'Enter a debate topic (at least 4 characters) or pick a quick debate topic below.'
@@ -2169,13 +2202,14 @@ export function MeetingRoomPage({
 
     try {
       const hdrs = await getAuthHeaders();
+      const introObjective = objective.trim() || getRoomModeMeta(roomModeRef.current).defaultObjective;
       const directWelcome = await runDirectMeetingTurn({
         speakerName: 'AI Team Manager',
-        objective: objective.trim(),
+        objective: introObjective,
         kind: 'meeting',
         signal: controller.signal,
-        systemPrompt: `You are TASKVERSE AI Team Manager opening a live meeting in language "${language}". Greet the team concisely in 2 sentences, summarize the agenda, and invite input.`,
-        userPrompt: `Meeting objective: ${objective.trim()}\nParticipants: ${activeAgents.map((a) => `${a.name} (${a.role})`).join(', ')}`,
+        systemPrompt: `You are opening a live TASKVERSE AI room in language "${language}". ${getRoomModePromptRule(roomModeRef.current)} Greet the user warmly in 2 short sentences and invite them to jump in.`,
+        userPrompt: `Room topic: ${introObjective}\nParticipants: ${activeAgents.map((a) => `${a.name} (${a.role})`).join(', ')}`,
       });
       let welcomeText: string;
       if (directWelcome) {
@@ -2190,7 +2224,8 @@ export function MeetingRoomPage({
           body: JSON.stringify({
             workspaceId: workspace.id,
             turnKind: 'manager_intro',
-            objective: objective.trim(),
+            roomMode: roomModeRef.current,
+            objective: introObjective,
             language,
             turnIndex: 1,
             maxTurns: MAX_ROOM_MEETING_TURNS,
@@ -2717,6 +2752,43 @@ export function MeetingRoomPage({
           </div>
         </div>
 
+        {/* Selectable Room Mode Pills */}
+        <div
+          role="group"
+          aria-label="Room mode selector"
+          className="rounded-2xl border border-slate-200 dark:border-[#1E2942] bg-white dark:bg-[#0D1426] p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {ROOM_MODE_OPTIONS.map((opt) => {
+              const active = roomMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setRoomMode(opt.id);
+                    if (opt.id === 'chill' && language === 'en-US') {
+                      setLanguage('hinglish');
+                    }
+                    setErrorMsg(null);
+                  }}
+                  className={`inline-flex items-center justify-center min-h-[38px] rounded-full border px-4 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+                    active
+                      ? opt.activeClass
+                      : 'border-slate-200 dark:border-[#23314F] bg-slate-50 dark:bg-[#090E1C] text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            {getRoomModeMeta(roomMode).subtitle}
+          </p>
+        </div>
+
         {showRoastPanel && (
           <BusinessRoastPanel
             workspaceId={workspace.id}
@@ -2843,7 +2915,7 @@ export function MeetingRoomPage({
                     placeholder={
                       meetingMode === 'debate'
                         ? 'e.g. Should we launch a free tier or paid-only plan first?'
-                        : 'e.g. Plan our product launch tasks for next week'
+                        : getRoomModeMeta(roomMode).placeholder
                     }
                     className="w-full rounded-xl border border-slate-300 dark:border-[#23314F] bg-white dark:bg-[#090E1C] px-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500"
                   />
@@ -2851,9 +2923,22 @@ export function MeetingRoomPage({
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
-                    {meetingMode === 'debate' ? 'Debate ideas:' : 'Quick topics:'}
+                    {meetingMode === 'debate'
+                      ? 'Debate ideas:'
+                      : roomMode === 'chill'
+                      ? 'Hangout ideas:'
+                      : roomMode === 'study'
+                      ? 'Study prompts:'
+                      : 'Quick topics:'}
                   </span>
-                  {(meetingMode === 'debate' ? QUICK_DEBATE_PRESETS : QUICK_TOPIC_PRESETS).map((preset) => (
+                  {(meetingMode === 'debate'
+                    ? QUICK_DEBATE_PRESETS
+                    : roomMode === 'chill'
+                    ? CHILL_TOPIC_PRESETS
+                    : roomMode === 'study'
+                    ? STUDY_TOPIC_PRESETS
+                    : QUICK_TOPIC_PRESETS
+                  ).map((preset) => (
                     <button
                       key={preset}
                       type="button"
@@ -3998,6 +4083,43 @@ export function MeetingRoomPage({
           </button>
         </div>
       </div>
+
+      {/* Live Room Mode Switcher Pills */}
+      {meetingMode === 'room' && (
+        <div
+          role="group"
+          aria-label="Active room mode"
+          className="px-3 sm:px-5 py-2 border-b border-slate-800/80 bg-[#080D1B] flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {ROOM_MODE_OPTIONS.map((opt) => {
+              const active = roomMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setRoomMode(opt.id);
+                    onNotify('info', `Switched room mode to ${opt.label}`);
+                  }}
+                  className={`inline-flex items-center justify-center min-h-[32px] rounded-full border px-3 py-1 text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
+                    active
+                      ? opt.liveActiveClass
+                      : 'border-slate-700/80 bg-slate-900/70 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  <span className="sm:hidden">{opt.shortLabel}</span>
+                  <span className="hidden sm:inline">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <span className="hidden md:inline text-[11px] text-slate-400">
+            Single-call gemini-2.5-flash · {getRoomModeMeta(roomMode).subtitle}
+          </span>
+        </div>
+      )}
 
       {/* Quota Cooldown Banner (honest 429 recovery) */}
       {quotaCooldownSec > 0 && (

@@ -83,6 +83,7 @@ import {
 import {
   AGENT_TOOL_CATEGORIES,
   checkLoginLockout,
+  checkRegistrationRateLimit,
   clearLoginFailures,
   evaluateAgentAction,
   getAgentSecurityPolicy,
@@ -91,6 +92,7 @@ import {
   listSecurityEvents,
   purgeUserSecurityArtifacts,
   recordLoginFailure,
+  recordRegistrationAttempt,
   recordSecurityEvent,
   summarizeUserAgent,
   updateAgentSecurityPolicy,
@@ -221,10 +223,12 @@ import {
   extractMeetingIntelligence,
   finishVoiceDedupLock,
   getVoiceStatus,
+  normalizeRoomMode,
   processIndividualAgentTurn,
   processVoiceCommandOrManagerTurn,
   runBusinessRoastAudit,
   runTeamMeetingTurn,
+  runUnifiedRoomTurn,
   synthesizeAgentSpeech,
 } from './server/voiceEngine.ts';
 import {
@@ -297,7 +301,7 @@ interface StoredUser {
   email: string;
   salt: string;
   passwordHash: string;
-  role: 'Owner';
+  role: 'Member' | 'Owner';
   createdAt: string;
 }
 
@@ -314,6 +318,7 @@ const usersByEmail = new Map<string, StoredUser>();
 const usersById = new Map<string, StoredUser>();
 const activeSessions = new Map<string, SessionRecord>();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24;
+const MAX_LOCAL_USERS = 5000;
 
 function hashPassword(password: string, salt: string): string {
   return crypto.scryptSync(password, salt, 64).toString('hex');
@@ -648,20 +653,82 @@ const demoPlannerProvider: TeamPlanProvider = {
 // ---------------------------------------------------------------------------
 // API Routes
 // ---------------------------------------------------------------------------
+const HEALTH_FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID?.trim() ||
+  process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+  'taskverse-ai-118c5';
+
+let cachedFirestoreHealth: { connected: boolean; status: string; checkedAt: number } | null = null;
+const FIRESTORE_HEALTH_CACHE_MS = 60_000;
+
+async function probeFirestoreHealth(): Promise<{ connected: boolean; status: string }> {
+  const now = Date.now();
+  if (cachedFirestoreHealth && now - cachedFirestoreHealth.checkedAt < FIRESTORE_HEALTH_CACHE_MS) {
+    return { connected: cachedFirestoreHealth.connected, status: cachedFirestoreHealth.status };
+  }
+  try {
+    const probeUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      HEALTH_FIREBASE_PROJECT_ID
+    )}/databases/(default)/documents/test/connection`;
+    const probeRes = await fetch(probeUrl, {
+      method: 'GET',
+      signal: AbortSignal.timeout(2500),
+    });
+    // 200 or 403 proves the Firestore REST endpoint is live and enforcing Security Rules.
+    const connected = probeRes.status === 200 || probeRes.status === 403;
+    const status =
+      probeRes.status === 403
+        ? 'reachable_rules_active'
+        : probeRes.status === 200
+        ? 'connected'
+        : `http_${probeRes.status}`;
+    cachedFirestoreHealth = { connected, status, checkedAt: now };
+    return { connected, status };
+  } catch {
+    cachedFirestoreHealth = { connected: false, status: 'unreachable', checkedAt: now };
+    return { connected: false, status: 'unreachable' };
+  }
+}
+
+function getEmailDeliveryHealth(): {
+  connected: boolean;
+  configured: boolean;
+  status: 'not_configured' | 'configured_unverified';
+} {
+  const configured = Boolean(
+    process.env.SMTP_HOST?.trim() ||
+      process.env.SENDGRID_API_KEY?.trim() ||
+      process.env.RESEND_API_KEY?.trim()
+  );
+  // Never claim emailDeliveryConnected: true without a verified working provider check.
+  return {
+    connected: false,
+    configured,
+    status: configured ? 'configured_unverified' : 'not_configured',
+  };
+}
+
 app.get('/api/health', async (req: Request, res: Response) => {
   const callerUid = await resolveOptionalCallerUid(req);
   const aiStatus = getProviderStatus(callerUid);
+  const fbHealth = await probeFirestoreHealth();
+  const emailHealth = getEmailDeliveryHealth();
   res.json({
     status: 'ok',
     authMode: 'Firebase Auth (RS256 verified) + Local scrypt session',
-    databaseMode: 'Local workspace cache + Firestore SDK configured',
+    databaseMode: fbHealth.connected
+      ? `Firestore reachable (${fbHealth.status}) + local workspace cache`
+      : 'Local workspace cache + Firestore SDK configured',
     aiProvider: aiStatus.configured
       ? `AI Engine (${aiStatus.model}) — centralized server queue`
       : 'Unconfigured (Demo Simulated Mode available)',
     aiProviderStatus: aiStatus,
     executionBackendConnected: aiStatus.configured,
-    firebaseConnected: false,
-    emailDeliveryConnected: false,
+    firebaseConnected: fbHealth.connected,
+    firebaseStatus: fbHealth.status,
+    emailDeliveryConnected: emailHealth.connected,
+    emailDeliveryConfigured: emailHealth.configured,
+    emailDeliveryStatus: emailHealth.status,
     timestamp: new Date().toISOString(),
   });
 });
@@ -742,6 +809,28 @@ app.delete('/api/byok/disconnect', requireVerifiedAuth, (req: Request, res: Resp
 });
 
 app.post('/api/auth/register', (req: Request, res: Response) => {
+  const ipHash = hashIpAddress(req.ip);
+  const regLimit = checkRegistrationRateLimit(ipHash);
+  if (regLimit.limited) {
+    recordSecurityEvent({
+      actorName: 'Anonymous',
+      actorRole: 'Anonymous',
+      eventType: 'auth_lockout',
+      severity: 'warning',
+      target: 'POST /api/auth/register',
+      detail: `Blocked registration attempt due to IP rate limit (${regLimit.retryAfterSeconds}s remaining).`,
+      ipHash,
+      outcome: 'blocked',
+    });
+    res.setHeader('Retry-After', String(regLimit.retryAfterSeconds));
+    res.status(429).json({
+      code: 'REGISTER_RATE_LIMITED',
+      error: `Too many registration attempts. Try again in ${Math.ceil(regLimit.retryAfterSeconds / 60)} minute(s).`,
+      retryAfterSeconds: regLimit.retryAfterSeconds,
+    });
+    return;
+  }
+
   const email = safeEmail(req.body?.email);
   const name = safeText(req.body?.name, 80);
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -758,8 +847,17 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
     return;
   }
+
+  recordRegistrationAttempt(ipHash);
+
   if (usersByEmail.has(email)) {
     res.status(409).json({ error: 'An account with this email already exists in this session.' });
+    return;
+  }
+  if (usersByEmail.size >= MAX_LOCAL_USERS) {
+    res.status(503).json({
+      error: 'Local registration capacity reached. Please sign in with Google or an existing account.',
+    });
     return;
   }
 
@@ -770,7 +868,7 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
     email,
     salt,
     passwordHash: hashPassword(password, salt),
-    role: 'Owner',
+    role: 'Member',
     createdAt: new Date().toISOString(),
   };
 
@@ -779,7 +877,6 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
 
   const token = crypto.randomBytes(32).toString('hex');
   const sessionId = `sess_${crypto.randomBytes(6).toString('hex')}`;
-  const ipHash = hashIpAddress(req.ip);
   const nowMs = Date.now();
   activeSessions.set(token, {
     sessionId,
@@ -797,7 +894,7 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
     eventType: 'auth_register',
     severity: 'info',
     target: 'POST /api/auth/register',
-    detail: 'Created account using scrypt password hashing and started an authenticated session.',
+    detail: 'Created account using scrypt password hashing with least-privilege Member role.',
     ipHash,
     outcome: 'allowed',
   });
@@ -5403,8 +5500,10 @@ app.post('/api/voice/meeting-turn', requireVerifiedAuth, async (req: Request, re
         : '');
     const activeMemoryContext = activeId ? formatAgentMemoryContext(workspaceId, activeId) : '';
 
+    const roomMode = normalizeRoomMode(req.body?.roomMode);
     const result = await runTeamMeetingTurn({
       turnKind,
+      roomMode,
       objective,
       userFollowupText,
       language,
@@ -5621,6 +5720,99 @@ app.post('/api/meeting/coordinate', requireVerifiedAuth, async (req: Request, re
     });
     res.json(result);
   } catch (err) {
+    const mapped = mapUpstreamError(err);
+    if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
+    res.status(mapped.status).json({
+      code: mapped.code,
+      error: mapped.message,
+      retryAfterSeconds: mapped.retryAfterSeconds,
+    });
+  }
+});
+
+// Single-call multi-agent room turn (gemini-2.5-flash): all active agents respond together in one fast request
+app.post('/api/meeting/room-turn', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const roomMode = normalizeRoomMode(req.body?.roomMode);
+  const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim().slice(0, 800) : '';
+  const userText = typeof req.body?.userText === 'string' ? req.body.userText.trim().slice(0, 1200) : '';
+  const language = safeText(req.body?.language, 16) || 'en-IN';
+  const requestId = safeText(req.body?.requestId, 100) || undefined;
+
+  if (userText.length < 1) {
+    res.status(400).json({ error: 'Type or speak a message to send to the room.' });
+    return;
+  }
+
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+
+  const rawParticipants = Array.isArray(req.body?.participants) ? req.body.participants : [];
+  const participants = rawParticipants.slice(0, MAX_MEETING_PARTICIPANTS).map((p: unknown) => {
+    const obj = p && typeof p === 'object' ? (p as Record<string, unknown>) : {};
+    return {
+      id: safeText(obj.id, 80) || 'agent',
+      name: safeText(obj.name, 80) || 'Agent',
+      role: safeText(obj.role, 80) || 'Specialist',
+      personalityLabel: safeText(obj.personalityLabel, 60) || undefined,
+      capabilities: Array.isArray(obj.capabilities)
+        ? obj.capabilities.slice(0, 5).map((c) => safeText(c, 60)).filter(Boolean)
+        : [],
+    };
+  });
+
+  const effectiveObjective =
+    objective.length >= 2
+      ? objective
+      : roomMode === 'chill'
+      ? 'Chill podcast banter & hangout'
+      : roomMode === 'study'
+      ? 'Interactive study & brainstorm'
+      : 'Startup strategy & execution';
+
+  const dedupKey = buildVoiceDedupKey({
+    workspaceId,
+    userId: caller.uid,
+    kind: `room-turn:${roomMode}`,
+    text: `${effectiveObjective}|${userText}`,
+    requestId: req.body?.idempotencyKey ? safeText(req.body.idempotencyKey, 100) : undefined,
+  });
+  const lock = acquireVoiceDedupLock(dedupKey);
+  if (lock.duplicate) {
+    if (lock.inFlight) {
+      res.status(409).json({
+        code: 'DUPLICATE_IN_FLIGHT',
+        error: 'The room is already answering this message. Please wait a moment.',
+      });
+      return;
+    }
+    if (lock.cachedResult && typeof lock.cachedResult === 'object') {
+      res.json({ ...(lock.cachedResult as Record<string, unknown>), deduplicated: true });
+      return;
+    }
+  }
+
+  try {
+    const result = await runUnifiedRoomTurn({
+      roomMode,
+      objective: effectiveObjective,
+      userText,
+      language,
+      participants,
+      transcript: sanitizeVoiceHistory(req.body?.transcript),
+      workspaceContext: sanitizeVoiceContext(req.body?.workspaceContext),
+      requestId,
+      userId: caller.uid,
+      workspaceId,
+    });
+    finishVoiceDedupLock(dedupKey, result, true);
+    res.json(result);
+  } catch (err) {
+    finishVoiceDedupLock(dedupKey, undefined, false);
     const mapped = mapUpstreamError(err);
     if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
     res.status(mapped.status).json({
@@ -6219,6 +6411,14 @@ app.delete('/api/discussions/:id', requireVerifiedAuth, async (req: Request, res
   res.json({ deleted: true, id: discussionId });
 });
 
+
+// Ensure unmatched API routes always return JSON 404 instead of SPA HTML
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({
+    code: 'API_NOT_FOUND',
+    error: 'API endpoint not found.',
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Static / Vite Dev Middleware

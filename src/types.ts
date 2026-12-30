@@ -864,7 +864,10 @@ export interface BackendHealthStatus {
   aiProviderStatus: ProviderHealthInfo;
   executionBackendConnected: boolean;
   firebaseConnected: boolean;
+  firebaseStatus?: string;
   emailDeliveryConnected: boolean;
+  emailDeliveryConfigured?: boolean;
+  emailDeliveryStatus?: string;
   timestamp: string;
 }
 
@@ -1154,6 +1157,8 @@ export interface WorkflowDoctorState {
 // Voice Command Center Types
 // ---------------------------------------------------------------------------
 export type VoiceMode = 'voice_command' | 'ai_manager' | 'team_meeting';
+
+export type MeetingRoomMode = 'business' | 'chill' | 'study';
 
 export type VoiceSpeakerType = 'user' | 'manager' | 'agent' | 'system';
 

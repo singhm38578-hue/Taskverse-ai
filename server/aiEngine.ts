@@ -24,6 +24,17 @@ function resolveModelName(): string {
   return raw;
 }
 
+function resolveEffectiveModel(override?: string): string {
+  if (!override) return MODEL_NAME;
+  const clean = override.trim();
+  if (!clean || !/^[a-z0-9][a-z0-9._-]{2,64}$/i.test(clean)) return MODEL_NAME;
+  if (DEPRECATED_MODELS.has(clean.toLowerCase())) {
+    console.warn(`[AI] Requested model "${clean}" is deprecated; falling back to ${MODEL_NAME}.`);
+    return MODEL_NAME;
+  }
+  return clean;
+}
+
 function parseIntEnv(name: string, fallback: number, min: number, max: number): number {
   const raw = Number(process.env[name]);
   if (!Number.isFinite(raw)) return fallback;
@@ -160,6 +171,7 @@ export interface GeminiExecutionContext {
   cacheTtlMs?: number;
   label?: string;
   bypassRateLimit?: boolean;
+  modelOverride?: string;
 }
 
 export interface GeminiExecutionResponse {
@@ -429,6 +441,7 @@ const responseCache = new Map<string, { expiresAt: number; response: GeminiExecu
 function buildResponseCacheKey(ctx: GeminiExecutionContext): string {
   const payload = JSON.stringify({
     op: ctx.operation,
+    model: resolveEffectiveModel(ctx.modelOverride),
     sys: ctx.systemInstruction || '',
     inp: ctx.input,
     fmt: ctx.responseFormat || null,
@@ -1196,6 +1209,8 @@ export async function executeGeminiInteraction(
     );
   }
 
+  const effectiveModel = resolveEffectiveModel(ctx.modelOverride);
+
   if (!ctx.bypassRateLimit) {
     const limit = checkUserAndWorkspaceRateLimit(ctx.userId, ctx.workspaceId);
     if (!limit.allowed) {
@@ -1206,7 +1221,7 @@ export async function executeGeminiInteraction(
         agentName: ctx.agentName,
         operation: ctx.operation,
         provider: 'gemini',
-        model: MODEL_NAME,
+        model: effectiveModel,
         keySource: 'none',
         status: 'error',
         errorCode: 'RATE_LIMIT_WAIT',
@@ -1237,7 +1252,7 @@ export async function executeGeminiInteraction(
       agentName: ctx.agentName,
       operation: ctx.operation,
       provider: 'gemini',
-      model: MODEL_NAME,
+      model: effectiveModel,
       keySource: 'none',
       status: 'error',
       errorCode: c.code,
@@ -1269,7 +1284,7 @@ export async function executeGeminiInteraction(
       timeoutMs: ctx.timeoutMs || REQUEST_TIMEOUT_MS,
       run: async () => {
         const interaction = await client.interactions.create({
-          model: MODEL_NAME,
+          model: effectiveModel,
           input: ctx.input,
           ...(ctx.systemInstruction ? { system_instruction: ctx.systemInstruction } : {}),
           ...(ctx.responseFormat ? { response_format: ctx.responseFormat } : {}),
@@ -1295,7 +1310,7 @@ export async function executeGeminiInteraction(
       agentName: ctx.agentName,
       operation: ctx.operation,
       provider: 'gemini',
-      model: MODEL_NAME,
+      model: effectiveModel,
       keySource,
       status: 'success',
       httpStatus: 200,
@@ -1311,7 +1326,7 @@ export async function executeGeminiInteraction(
       requestId: queued.requestId,
       outputText,
       provider: 'gemini',
-      model: MODEL_NAME,
+      model: effectiveModel,
       latencyMs: queued.latencyMs,
       queueWaitMs: queued.queueWaitMs,
       retryCount: queued.retryCount,
@@ -1337,7 +1352,7 @@ export async function executeGeminiInteraction(
       agentName: ctx.agentName,
       operation: ctx.operation,
       provider: 'gemini',
-      model: MODEL_NAME,
+      model: effectiveModel,
       keySource,
       status: c.code === 'REQUEST_CANCELLED' ? 'cancelled' : 'error',
       errorCode: c.code,
