@@ -19,6 +19,7 @@ import {
 } from 'firebase/firestore';
 import {
   OperationType,
+  appCheck,
   auth,
   authPersistenceReady,
   db,
@@ -212,7 +213,10 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'Network error contacting Firebase Authentication. Check your connection and try again.';
     case 'auth/internal-error':
-      return 'Firebase Authentication encountered a temporary OAuth error. Retry in a moment or verify OAuth settings in Firebase Console.';
+      if (!appCheck) {
+        return 'Firebase Authentication rejected the request (temporary OAuth error or App Check verification is not initialized on this environment). Set VITE_FIREBASE_APP_CHECK_SITE_KEY or check Firebase Console → App Check → Authentication enforcement.';
+      }
+      return 'Firebase Authentication encountered a temporary OAuth error. Retry in a moment or verify OAuth and App Check settings in Firebase Console.';
     case 'auth/argument-error':
       return 'Firebase Authentication configuration error. Reload the page and retry.';
     default:
