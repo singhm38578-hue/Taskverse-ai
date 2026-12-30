@@ -38,9 +38,14 @@ import {
   isWorkspaceOwner,
   revokeUserFromAllWorkspaces,
   revokeWorkspaceMember,
+  setLocalWorkspaceMembershipResolver,
   verifyFirebaseIdToken,
   verifyWorkspaceMembership,
 } from './server/authMiddleware.ts';
+import {
+  checkFirestoreAgentWorkspace,
+  resolveExecutionAuthorizationAndContext,
+} from './server/taskExecutionAuth.ts';
 import {
   getBYOKStatusForUser,
   looksLikeGeminiKey,
@@ -60,6 +65,7 @@ import {
   createHubWorkspace,
   deleteHubFile,
   exportUserHubData,
+  getHubMembershipStatus,
   getHubRoleForUser,
   getHubState,
   getMemberUserId,
@@ -271,6 +277,7 @@ const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '256kb' }));
+setLocalWorkspaceMembershipResolver(getHubMembershipStatus);
 
 // Reject unexpected dangerous payloads and set baseline security headers
 app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -995,12 +1002,13 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
   const taskId = safeText(req.body?.taskId, 80);
   const taskTitle = safeText(req.body?.taskTitle, 180);
   const taskDescription = safeText(req.body?.taskDescription, 2000);
-  const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';
+  const rawWorkspaceId = req.body?.workspaceId;
   const requestId = safeText(req.body?.requestId || req.body?.idempotencyKey, 120) || taskId;
   const mode = req.body?.mode === 'demo_simulated' ? 'demo_simulated' : 'live';
   const requiresHumanApproval = Boolean(req.body?.requiresHumanApproval);
   const approvalGranted = Boolean(req.body?.approvalGranted);
   const rawAgent = req.body?.agent && typeof req.body.agent === 'object' ? req.body.agent : {};
+  const rawAgentId = (rawAgent as Record<string, unknown>).id;
 
   if (!taskId || taskTitle.length < 2) {
     res.status(400).json({ error: 'Valid taskId and taskTitle (at least 2 characters) are required.' });
@@ -1021,20 +1029,56 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
     return;
   }
 
-  let userId = 'demo-simulated';
-  if (mode === 'live') {
-    await new Promise<void>((resolve) => {
-      requireVerifiedAuth(req, res, () => resolve());
-    });
-    if (res.headersSent) return;
-    const caller = getRequestCaller(req)!;
-    const membership = await verifyWorkspaceMembership(workspaceId, caller);
-    if (!membership.allowed) {
-      res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
-      return;
-    }
-    userId = caller.uid;
+  const authHeaderPresent = Boolean(req.headers.authorization?.trim());
+  const execAuth = await resolveExecutionAuthorizationAndContext({
+    mode,
+    rawWorkspaceId,
+    rawAgentId,
+    hasAuthHeader: authHeaderPresent,
+    authenticate: async () => {
+      const token = extractBearerToken(req);
+      if (!token) return null;
+      const localUser = resolveLocalSession(token);
+      if (localUser) {
+        return {
+          uid: localUser.id,
+          email: localUser.email,
+          emailVerified: true,
+          name: localUser.name,
+          role: localUser.role,
+          authSource: 'local_session',
+          rawToken: token,
+        };
+      }
+      const fb = await verifyFirebaseIdToken(token);
+      if (!fb) return null;
+      return {
+        uid: fb.uid,
+        email: fb.email,
+        emailVerified: fb.emailVerified,
+        name: fb.name,
+        role: 'Member',
+        authSource: 'firebase_auth',
+        rawToken: token,
+      };
+    },
+    verifyMembership: (wsId, caller) => verifyWorkspaceMembership(wsId, caller),
+    checkAgentAccess: async (wsId, agId, caller) => {
+      const mpAgent = getMarketplaceAgentRecord(agId);
+      if (mpAgent && !canViewerAccessAgent(mpAgent, caller.uid)) {
+        return 'forbidden';
+      }
+      return checkFirestoreAgentWorkspace(wsId, agId, caller);
+    },
+    readAgentMemory: (wsId, agId) => formatAgentMemoryContext(wsId, agId),
+    readLearningContext: (wsId, agId) => formatWorkforceLearningContext(wsId, agId),
+  });
+  if (!execAuth.ok) {
+    res.status(execAuth.status).json({ code: execAuth.code, error: execAuth.error });
+    return;
   }
+
+  const { userId, workspaceId, agentMemoryContext } = execAuth;
 
   const rawDeps = Array.isArray(req.body?.dependencyOutputs) ? req.body.dependencyOutputs : [];
   const dependencyOutputs = rawDeps
@@ -1050,7 +1094,6 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
       output: d.output.slice(0, 3500),
     }));
 
-  const agentId = safeText((rawAgent as Record<string, unknown>).id, 80);
   const agentName = safeText((rawAgent as Record<string, unknown>).name, 80) || 'Specialist Agent';
   const agentRole = safeText((rawAgent as Record<string, unknown>).role, 80) || 'Research Agent';
   const agentInstructions =
@@ -1060,9 +1103,6 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
   const agentCapabilities = Array.isArray(rawCaps)
     ? rawCaps.filter((c): c is string => typeof c === 'string').slice(0, 12).map((c) => safeText(c, 80))
     : ['Structured analysis', 'Draft deliverable generation'];
-  const rawMemoryContext = agentId ? formatAgentMemoryContext(workspaceId, agentId) : '';
-  const learningContext = agentId ? formatWorkforceLearningContext(workspaceId, agentId) : '';
-  const agentMemoryContext = [rawMemoryContext, learningContext].filter(Boolean).join('\n\n');
 
   try {
     const result = await executeAgentTask({
@@ -1076,7 +1116,7 @@ app.post('/api/execution/run-task', async (req: Request, res: Response) => {
       agentRole,
       agentInstructions,
       agentCapabilities,
-      agentMemoryContext: agentMemoryContext || undefined,
+      agentMemoryContext,
       dependencyOutputs,
       revisionInstructions: safeText(req.body?.revisionInstructions, 1200) || undefined,
       mode,

@@ -38,6 +38,8 @@ export function AuthPage({
   const [googleBusy, setGoogleBusy] = useState(false);
   const [offerRedirectRetry, setOfferRedirectRetry] = useState(false);
   const redirectGuardRef = useRef<number | null>(null);
+  const popupHintRef = useRef<number | null>(null);
+  const googleInFlightRef = useRef(false);
 
   useEffect(() => {
     if (externalError) {
@@ -49,6 +51,9 @@ export function AuthPage({
     return () => {
       if (redirectGuardRef.current !== null) {
         window.clearTimeout(redirectGuardRef.current);
+      }
+      if (popupHintRef.current !== null) {
+        window.clearTimeout(popupHintRef.current);
       }
     };
   }, []);
@@ -111,44 +116,83 @@ export function AuthPage({
     }
   };
 
-  const handleGoogleSignIn = async (forceRedirect = false) => {
-    if (submitting || googleBusy) return;
+  const handleGoogleSignIn = (forceRedirect = false) => {
+    if (submitting || googleInFlightRef.current) return;
+    googleInFlightRef.current = true;
+    // Start Firebase popup/redirect synchronously inside the click handler stack
+    const loginPromise = loginWithGoogle({ targetRoute, forceRedirect });
+
     setError('');
     setSuccess('');
     setOfferRedirectRetry(false);
     onClearExternalError?.();
     setGoogleBusy(true);
-    try {
-      const result = await loginWithGoogle({ targetRoute, forceRedirect });
-      if (result.status === 'redirecting') {
-        setSuccess('Redirecting to Google sign-in…');
-        if (redirectGuardRef.current !== null) {
-          window.clearTimeout(redirectGuardRef.current);
-        }
-        redirectGuardRef.current = window.setTimeout(() => {
-          setGoogleBusy(false);
-          setSuccess('');
-          setError('Google redirect did not open. Check that redirects/cookies are allowed and try again.');
-        }, 12000);
-        return;
-      }
-      const fbUser = result.credential.user;
-      const idToken = await fbUser.getIdToken();
-      onAuthSuccess(idToken, {
-        id: fbUser.uid,
-        name: result.profile?.displayName || fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
-        email: fbUser.email || '',
-        role: result.profile?.role || 'Member',
-        avatarUrl: fbUser.photoURL || undefined,
-        authMode: 'firebase_auth',
-      });
-      setGoogleBusy(false);
-    } catch (err) {
-      const code = getFirebaseErrorCode(err);
-      setOfferRedirectRetry(POPUP_RETRY_WITH_REDIRECT_CODES.has(code));
-      setError(mapFirebaseAuthError(err));
-      setGoogleBusy(false);
+
+    if (popupHintRef.current !== null) {
+      window.clearTimeout(popupHintRef.current);
     }
+    if (!forceRedirect) {
+      popupHintRef.current = window.setTimeout(() => {
+        if (!googleInFlightRef.current) return;
+        setOfferRedirectRetry(true);
+        setError(
+          'Google sign-in popup has not completed yet. Check if your browser blocked the popup, or use redirect sign-in below.'
+        );
+      }, 15000);
+    }
+
+    void loginPromise
+      .then(async (result) => {
+        if (popupHintRef.current !== null) {
+          window.clearTimeout(popupHintRef.current);
+          popupHintRef.current = null;
+        }
+        if (result.status === 'redirecting') {
+          setSuccess('Redirecting to Google sign-in…');
+          if (redirectGuardRef.current !== null) {
+            window.clearTimeout(redirectGuardRef.current);
+          }
+          redirectGuardRef.current = window.setTimeout(() => {
+            googleInFlightRef.current = false;
+            setGoogleBusy(false);
+            setSuccess('');
+            setOfferRedirectRetry(true);
+            setError('Google redirect did not open. Check that redirects/cookies are allowed and try again.');
+          }, 12000);
+          return;
+        }
+        const fbUser = result.credential.user;
+        const idToken = await fbUser.getIdToken();
+        if (result.emailMissing) {
+          console.warn('[GoogleAuth] Sign-in succeeded without an email claim on the Google account.');
+        }
+        onAuthSuccess(idToken, {
+          id: fbUser.uid,
+          name:
+            result.profile?.displayName ||
+            fbUser.displayName ||
+            result.email.split('@')[0] ||
+            'User',
+          email: result.email,
+          role: result.profile?.role || 'Member',
+          avatarUrl: fbUser.photoURL || undefined,
+          authMode: 'firebase_auth',
+        });
+        googleInFlightRef.current = false;
+        setGoogleBusy(false);
+      })
+      .catch((err) => {
+        if (popupHintRef.current !== null) {
+          window.clearTimeout(popupHintRef.current);
+          popupHintRef.current = null;
+        }
+        const code = getFirebaseErrorCode(err);
+        console.error('[GoogleAuth] Sign-in failed:', code || 'unknown', err instanceof Error ? err.message : String(err));
+        setOfferRedirectRetry(POPUP_RETRY_WITH_REDIRECT_CODES.has(code));
+        setError(mapFirebaseAuthError(err));
+        googleInFlightRef.current = false;
+        setGoogleBusy(false);
+      });
   };
 
   return (
@@ -298,7 +342,7 @@ export function AuthPage({
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || googleBusy}
               className={`${primaryButtonClass()} w-full py-2.5`}
             >
               {submitting
@@ -330,16 +374,20 @@ export function AuthPage({
               <button
                 type="button"
                 disabled={submitting || googleBusy}
-                onClick={() => void handleGoogleSignIn(false)}
+                onClick={() => handleGoogleSignIn(false)}
                 className={`${secondaryButtonClass()} w-full py-2.5 inline-flex items-center justify-center gap-2`}
               >
                 {googleBusy && <Loader2 className="h-4 w-4 animate-spin" />}
                 {googleBusy ? 'Connecting to Google…' : 'Continue with Google'}
               </button>
-              {offerRedirectRetry && !googleBusy && (
+              {offerRedirectRetry && (
                 <button
                   type="button"
-                  onClick={() => void handleGoogleSignIn(true)}
+                  onClick={() => {
+                    googleInFlightRef.current = false;
+                    setGoogleBusy(false);
+                    handleGoogleSignIn(true);
+                  }}
                   className="w-full text-center text-xs text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
                 >
                   Use redirect sign-in instead (recommended for mobile)

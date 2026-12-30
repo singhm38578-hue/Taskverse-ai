@@ -310,6 +310,26 @@ export function getHubRoleForUser(
   return fallbackRole;
 }
 
+export function getHubMembershipStatus(
+  workspaceId: string,
+  userId: string
+): 'owner' | 'member' | 'inactive' | 'none' {
+  const store = ensureLoaded();
+  const activeMember = store.members.find(
+    (m) => m.workspaceId === workspaceId && m.userId === userId && m.status === 'Active'
+  );
+  if (activeMember) {
+    return activeMember.role === 'Owner' ? 'owner' : 'member';
+  }
+  const ownedWs = store.workspaces.find((w) => w.id === workspaceId && w.ownerId === userId);
+  if (ownedWs) return 'owner';
+  const inactiveMember = store.members.find(
+    (m) => m.workspaceId === workspaceId && m.userId === userId && m.status !== 'Active'
+  );
+  if (inactiveMember) return 'inactive';
+  return 'none';
+}
+
 export function getHubState(workspaceId: string, callerId: string) {
   const store = ensureLoaded();
   const prefs =

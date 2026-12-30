@@ -802,7 +802,7 @@ export default function App() {
     () =>
       resolveApiWorkspaceId(
         activeWorkspace.id,
-        user?.authMode === 'firebase_auth' ? user.id : null,
+        user?.id ?? null,
         activeCloudReady
       ),
     [activeWorkspace.id, user?.authMode, user?.id, activeCloudReady]
@@ -2094,7 +2094,7 @@ export default function App() {
           body: JSON.stringify({
             workspaceId: resolveApiWorkspaceId(
               task.workspaceId,
-              user?.authMode === 'firebase_auth' ? user.id : null,
+              user?.id ?? null,
               activeCloudReady && task.workspaceId === activeWorkspace.id
             ),
             taskId: task.id,

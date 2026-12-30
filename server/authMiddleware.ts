@@ -205,10 +205,29 @@ export function computeShortUidTag(uid: string): string {
 
 const warnedMissingMemberDocs = new Set<string>();
 
+export type LocalWorkspaceMembershipStatus = 'owner' | 'member' | 'inactive' | 'none';
+export type LocalWorkspaceMembershipResolver = (
+  workspaceId: string,
+  uid: string
+) => LocalWorkspaceMembershipStatus;
+
+let localWorkspaceMembershipResolver: LocalWorkspaceMembershipResolver | null = null;
+
+export function setLocalWorkspaceMembershipResolver(
+  resolver: LocalWorkspaceMembershipResolver | null
+): void {
+  localWorkspaceMembershipResolver = resolver;
+}
+
 function isCallerScopedLocalWorkspace(workspaceId: string, uid: string): boolean {
   if (!uid) return false;
   const tag = computeShortUidTag(uid);
   return workspaceId.endsWith(`-${tag}`);
+}
+
+function isCallerScopedStarterWorkspace(workspaceId: string, uid: string): boolean {
+  if (!uid) return false;
+  return workspaceId === `ws-studio-north-${computeShortUidTag(uid)}`;
 }
 
 export async function checkFirestoreWorkspaceMembership(
@@ -402,20 +421,71 @@ export async function verifyWorkspaceMembership(
     };
   }
 
-  // Local server scrypt session (no Firestore backing)
-  if (!members) {
-    // First verified local-session caller binds this workspace ID in local server runtime.
-    // Any subsequent different UID is blocked unless explicitly granted membership.
-    bindWorkspaceOwner(wsId, caller.uid);
+  // Local server scrypt session: never grant ownership merely because the in-memory map is empty.
+  // Authoritatively verify against the persisted Hub store, existing trusted bindings,
+  // or the caller's own deterministic starter workspace ID; otherwise fail closed.
+  let persistedStatus: LocalWorkspaceMembershipStatus = 'none';
+  if (localWorkspaceMembershipResolver) {
+    try {
+      persistedStatus = localWorkspaceMembershipResolver(wsId, caller.uid);
+    } catch {
+      return {
+        allowed: false,
+        code: 'AUTHZ_UNAVAILABLE',
+        reason: 'Workspace authorization could not be verified right now. Please try again in a moment.',
+      };
+    }
+  }
+
+  if (persistedStatus === 'inactive') {
+    if (!isWorkspaceOwner(wsId, caller.uid)) {
+      revokeWorkspaceMember(wsId, caller.uid);
+    }
+    return {
+      allowed: false,
+      code: 'MEMBERSHIP_INACTIVE',
+      reason: 'Your membership in this workspace is not active.',
+    };
+  }
+  if (persistedStatus === 'owner') {
+    if (!bindWorkspaceOwner(wsId, caller.uid)) {
+      return {
+        allowed: false,
+        code: 'WORKSPACE_OWNER_CONFLICT',
+        reason: 'Access denied: workspace ownership conflict.',
+      };
+    }
     return { allowed: true };
   }
-  if (members.has(caller.uid)) {
+  if (persistedStatus === 'member') {
+    addVerifiedWorkspaceMember(wsId, caller.uid);
     return { allowed: true };
+  }
+
+  if (members && members.has(caller.uid)) {
+    return { allowed: true };
+  }
+  if (!members && isCallerScopedStarterWorkspace(wsId, caller.uid)) {
+    if (!bindWorkspaceOwner(wsId, caller.uid)) {
+      return {
+        allowed: false,
+        code: 'WORKSPACE_OWNER_CONFLICT',
+        reason: 'Access denied: workspace ownership conflict.',
+      };
+    }
+    return { allowed: true };
+  }
+  if (members) {
+    return {
+      allowed: false,
+      code: 'WORKSPACE_FORBIDDEN',
+      reason: 'Access denied: you are not a member of this workspace.',
+    };
   }
   return {
     allowed: false,
-    code: 'WORKSPACE_FORBIDDEN',
-    reason: 'Access denied: you are not a member of this workspace.',
+    code: 'WORKSPACE_NOT_FOUND',
+    reason: 'Access denied: workspace ownership could not be verified. Create or join a workspace first.',
   };
 }
 

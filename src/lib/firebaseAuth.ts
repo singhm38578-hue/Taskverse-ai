@@ -50,6 +50,8 @@ export type GoogleSignInResult =
       status: 'signed_in';
       credential: UserCredential;
       profile: FirebaseUserProfile | null;
+      email: string;
+      emailMissing: boolean;
     }
   | {
       status: 'redirecting';
@@ -78,6 +80,20 @@ export function getFirebaseErrorCode(error: unknown): string {
   return typeof error === 'object' && error !== null && 'code' in error
     ? String((error as { code?: unknown }).code)
     : '';
+}
+
+export function resolveFirebaseUserEmail(
+  fbUser: Pick<User, 'email' | 'providerData'>
+): string {
+  const direct = typeof fbUser.email === 'string' ? fbUser.email.trim() : '';
+  if (direct) return direct;
+  if (Array.isArray(fbUser.providerData)) {
+    for (const provider of fbUser.providerData) {
+      const candidate = typeof provider?.email === 'string' ? provider.email.trim() : '';
+      if (candidate) return candidate;
+    }
+  }
+  return '';
 }
 
 export function isMobileAuthBrowser(): boolean {
@@ -319,46 +335,101 @@ export async function loginWithEmail(
   return { credential, profile };
 }
 
-export async function startGoogleRedirectSignIn(targetRoute = 'dashboard'): Promise<void> {
-  await waitForAuthPersistence();
+export function startGoogleRedirectSignIn(targetRoute = 'dashboard'): Promise<void> {
+  // Call signInWithRedirect synchronously from the click gesture (no preceding await)
   saveRedirectTarget(targetRoute);
+  let redirectPromise: Promise<void>;
   try {
-    await signInWithRedirect(auth, googleProvider);
+    redirectPromise = signInWithRedirect(auth, googleProvider);
   } catch (err) {
     clearRedirectTarget();
-    throw err;
+    return Promise.reject(err);
   }
+  return redirectPromise.catch((err) => {
+    clearRedirectTarget();
+    throw err;
+  });
 }
 
-export async function loginWithGoogle(options?: {
-  targetRoute?: string;
-  forceRedirect?: boolean;
-}): Promise<GoogleSignInResult> {
-  await waitForAuthPersistence();
+export interface GoogleSignInDeps {
+  signInPopup: () => Promise<UserCredential>;
+  signInRedirect: (targetRoute: string) => Promise<void>;
+  ensureProfile: (user: User) => Promise<FirebaseUserProfile | null>;
+}
+
+/**
+ * Pure Google sign-in runner that invokes signInPopup (or signInRedirect)
+ * synchronously before any await/microtask so browsers preserve transient user activation.
+ */
+export function executeGoogleSignIn(
+  deps: GoogleSignInDeps,
+  options?: {
+    targetRoute?: string;
+    forceRedirect?: boolean;
+  }
+): Promise<GoogleSignInResult> {
   const targetRoute = options?.targetRoute || 'dashboard';
 
   if (options?.forceRedirect) {
-    await startGoogleRedirectSignIn(targetRoute);
-    return { status: 'redirecting' };
+    let redirectCall: Promise<void>;
+    try {
+      redirectCall = deps.signInRedirect(targetRoute);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return redirectCall.then(() => ({ status: 'redirecting' as const }));
   }
 
+  let popupCall: Promise<UserCredential>;
   try {
-    const credential = await signInWithPopup(auth, googleProvider);
-    let profile: FirebaseUserProfile | null = null;
-    try {
-      profile = await ensureUserProfile(credential.user);
-    } catch {
-      profile = null;
-    }
-    return { status: 'signed_in', credential, profile };
+    popupCall = deps.signInPopup();
   } catch (err) {
     const code = getFirebaseErrorCode(err);
     if (POPUP_FALLBACK_CODES.has(code)) {
-      await startGoogleRedirectSignIn(targetRoute);
-      return { status: 'redirecting' };
+      return deps.signInRedirect(targetRoute).then(() => ({ status: 'redirecting' as const }));
     }
-    throw err;
+    return Promise.reject(err);
   }
+
+  return popupCall.then(
+    async (credential): Promise<GoogleSignInResult> => {
+      const email = resolveFirebaseUserEmail(credential.user);
+      let profile: FirebaseUserProfile | null = null;
+      try {
+        profile = await deps.ensureProfile(credential.user);
+      } catch {
+        profile = null;
+      }
+      return {
+        status: 'signed_in',
+        credential,
+        profile,
+        email,
+        emailMissing: !email,
+      };
+    },
+    (err) => {
+      const code = getFirebaseErrorCode(err);
+      if (POPUP_FALLBACK_CODES.has(code)) {
+        return deps.signInRedirect(targetRoute).then(() => ({ status: 'redirecting' as const }));
+      }
+      throw err;
+    }
+  );
+}
+
+export function loginWithGoogle(options?: {
+  targetRoute?: string;
+  forceRedirect?: boolean;
+}): Promise<GoogleSignInResult> {
+  return executeGoogleSignIn(
+    {
+      signInPopup: () => signInWithPopup(auth, googleProvider),
+      signInRedirect: (targetRoute) => startGoogleRedirectSignIn(targetRoute),
+      ensureProfile: (user) => ensureUserProfile(user),
+    },
+    options
+  );
 }
 
 // Guard so React StrictMode double-effect never consumes getRedirectResult twice

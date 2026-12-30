@@ -45,6 +45,8 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const redirectGuardRef = useRef<number | null>(null);
+  const popupHintRef = useRef<number | null>(null);
+  const googleInFlightRef = useRef(false);
 
   useEffect(() => {
     if (externalError) {
@@ -56,6 +58,9 @@ export function AuthModal({
     return () => {
       if (redirectGuardRef.current !== null) {
         window.clearTimeout(redirectGuardRef.current);
+      }
+      if (popupHintRef.current !== null) {
+        window.clearTimeout(popupHintRef.current);
       }
     };
   }, []);
@@ -70,45 +75,84 @@ export function AuthModal({
     setSuccessMsg(null);
   };
 
-  const handleGoogleSignIn = async (forceRedirect = false) => {
-    if (isBusy) return;
+  const handleGoogleSignIn = (forceRedirect = false) => {
+    if (loading || googleInFlightRef.current) return;
+    googleInFlightRef.current = true;
+    // Start Firebase popup/redirect synchronously inside the click handler stack
+    const loginPromise = loginWithGoogle({ targetRoute, forceRedirect });
+
     setError(null);
     setSuccessMsg(null);
     setOfferRedirectRetry(false);
     onClearExternalError?.();
     setGoogleLoading(true);
-    try {
-      const result = await loginWithGoogle({ targetRoute, forceRedirect });
-      if (result.status === 'redirecting') {
-        setSuccessMsg('Redirecting to Google sign-in…');
-        if (redirectGuardRef.current !== null) {
-          window.clearTimeout(redirectGuardRef.current);
-        }
-        redirectGuardRef.current = window.setTimeout(() => {
-          setGoogleLoading(false);
-          setSuccessMsg(null);
-          setError('Google redirect did not open. Check that redirects/cookies are allowed and try again.');
-        }, 12000);
-        return;
-      }
-      const { credential, profile } = result;
-      const token = await credential.user.getIdToken();
-      const role: WorkspaceRole = profile?.role || 'Member';
-      onAuthSuccess(token, {
-        id: credential.user.uid,
-        name: profile?.displayName || credential.user.displayName || credential.user.email?.split('@')[0] || 'User',
-        email: credential.user.email || '',
-        role,
-        avatarUrl: credential.user.photoURL || undefined,
-        authMode: 'firebase_auth',
-      });
-      setGoogleLoading(false);
-    } catch (err) {
-      const code = getFirebaseErrorCode(err);
-      setOfferRedirectRetry(POPUP_RETRY_WITH_REDIRECT_CODES.has(code));
-      setError(mapFirebaseAuthError(err));
-      setGoogleLoading(false);
+
+    if (popupHintRef.current !== null) {
+      window.clearTimeout(popupHintRef.current);
     }
+    if (!forceRedirect) {
+      popupHintRef.current = window.setTimeout(() => {
+        if (!googleInFlightRef.current) return;
+        setOfferRedirectRetry(true);
+        setError(
+          'Google sign-in popup has not completed yet. Check if your browser blocked the popup, or use redirect sign-in below.'
+        );
+      }, 15000);
+    }
+
+    void loginPromise
+      .then(async (result) => {
+        if (popupHintRef.current !== null) {
+          window.clearTimeout(popupHintRef.current);
+          popupHintRef.current = null;
+        }
+        if (result.status === 'redirecting') {
+          setSuccessMsg('Redirecting to Google sign-in…');
+          if (redirectGuardRef.current !== null) {
+            window.clearTimeout(redirectGuardRef.current);
+          }
+          redirectGuardRef.current = window.setTimeout(() => {
+            googleInFlightRef.current = false;
+            setGoogleLoading(false);
+            setSuccessMsg(null);
+            setOfferRedirectRetry(true);
+            setError('Google redirect did not open. Check that redirects/cookies are allowed and try again.');
+          }, 12000);
+          return;
+        }
+        const { credential, profile, email: resolvedEmail, emailMissing } = result;
+        const token = await credential.user.getIdToken();
+        if (emailMissing) {
+          console.warn('[GoogleAuth] Sign-in succeeded without an email claim on the Google account.');
+        }
+        const role: WorkspaceRole = profile?.role || 'Member';
+        onAuthSuccess(token, {
+          id: credential.user.uid,
+          name:
+            profile?.displayName ||
+            credential.user.displayName ||
+            resolvedEmail.split('@')[0] ||
+            'User',
+          email: resolvedEmail,
+          role,
+          avatarUrl: credential.user.photoURL || undefined,
+          authMode: 'firebase_auth',
+        });
+        googleInFlightRef.current = false;
+        setGoogleLoading(false);
+      })
+      .catch((err) => {
+        if (popupHintRef.current !== null) {
+          window.clearTimeout(popupHintRef.current);
+          popupHintRef.current = null;
+        }
+        const code = getFirebaseErrorCode(err);
+        console.error('[GoogleAuth] Sign-in failed:', code || 'unknown', err instanceof Error ? err.message : String(err));
+        setOfferRedirectRetry(POPUP_RETRY_WITH_REDIRECT_CODES.has(code));
+        setError(mapFirebaseAuthError(err));
+        googleInFlightRef.current = false;
+        setGoogleLoading(false);
+      });
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -239,14 +283,20 @@ export function AuthModal({
           )}
 
           {error && (
-            <div className="flex items-start gap-2 rounded-lg border border-rose-300 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-3 py-2.5 text-xs text-rose-800 dark:text-rose-200">
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-300 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-3 py-2.5 text-xs text-rose-800 dark:text-rose-200"
+            >
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
           {successMsg && (
-            <div className="flex items-start gap-2 rounded-lg border border-emerald-300 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg border border-emerald-300 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2.5 text-xs text-emerald-800 dark:text-emerald-200"
+            >
               <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{successMsg}</span>
             </div>
@@ -256,7 +306,7 @@ export function AuthModal({
             <>
               <button
                 type="button"
-                onClick={() => void handleGoogleSignIn(false)}
+                onClick={() => handleGoogleSignIn(false)}
                 disabled={isBusy}
                 className={`${secondaryButtonClass()} w-full justify-center`}
               >
@@ -284,10 +334,14 @@ export function AuthModal({
                 )}
                 {googleLoading ? 'Connecting to Google…' : 'Continue with Google'}
               </button>
-              {offerRedirectRetry && !googleLoading && (
+              {offerRedirectRetry && (
                 <button
                   type="button"
-                  onClick={() => void handleGoogleSignIn(true)}
+                  onClick={() => {
+                    googleInFlightRef.current = false;
+                    setGoogleLoading(false);
+                    handleGoogleSignIn(true);
+                  }}
                   className="w-full text-center text-xs text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
                 >
                   Use redirect sign-in instead (recommended for mobile)
