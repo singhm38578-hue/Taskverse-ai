@@ -204,6 +204,19 @@ export function mapFirebaseAuthError(error: unknown): string {
   }
 }
 
+export function isFirestorePermissionDenied(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  const combined = `${code} ${msg}`.toLowerCase();
+  return (
+    combined.includes('permission-denied') ||
+    combined.includes('missing or insufficient permissions')
+  );
+}
+
 // Deduplicate concurrent profile creation per UID (e.g. popup/redirect result + onAuthStateChanged firing together)
 const inFlightProfiles = new Map<string, Promise<FirebaseUserProfile | null>>();
 
@@ -219,36 +232,43 @@ export async function ensureUserProfile(
   const work = (async (): Promise<FirebaseUserProfile | null> => {
     const path = `users/${fbUser.uid}`;
     const ref = doc(db, 'users', fbUser.uid);
+    let existingSnap;
     try {
-      const snap = await getDoc(ref);
-      if (snap.exists()) {
-        // Preserve existing profile, settings, and role untouched
-        return snap.data() as FirebaseUserProfile;
-      }
-      const cleanName = (displayNameOverride || fbUser.displayName || fbUser.email?.split('@')[0] || 'User')
-        .trim()
-        .slice(0, 80);
-      const cleanEmail = (fbUser.email || '').trim().toLowerCase().slice(0, 160);
-      const isGlobalOwnerAccount = Boolean(fbUser.emailVerified && cleanEmail === 'singhm38578@gmail.com');
-      const profile: FirebaseUserProfile = {
-        uid: fbUser.uid,
-        displayName: cleanName,
-        email: cleanEmail,
-        photoURL: (fbUser.photoURL || '').slice(0, 400),
-        role: isGlobalOwnerAccount ? 'Owner' : 'Member', // Only single verified Global Owner holds global Owner role
-        settings: {
-          theme: 'dark',
-          requireApprovalBeforeExternal: true,
-          notifyOnTaskReview: true,
-          defaultTimezone: 'UTC',
-        },
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+      existingSnap = await getDoc(ref);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+
+    if (existingSnap.exists()) {
+      // Preserve existing profile, settings, and role untouched
+      return existingSnap.data() as FirebaseUserProfile;
+    }
+
+    const cleanName = (displayNameOverride || fbUser.displayName || fbUser.email?.split('@')[0] || 'User')
+      .trim()
+      .slice(0, 80);
+    const cleanEmail = (fbUser.email || '').trim().toLowerCase().slice(0, 160);
+    const isGlobalOwnerAccount = Boolean(fbUser.emailVerified && cleanEmail === 'singhm38578@gmail.com');
+    const profile: FirebaseUserProfile = {
+      uid: fbUser.uid,
+      displayName: cleanName,
+      email: cleanEmail,
+      photoURL: (fbUser.photoURL || '').slice(0, 400),
+      role: isGlobalOwnerAccount ? 'Owner' : 'Member', // Only single verified Global Owner holds global Owner role
+      settings: {
+        theme: 'dark',
+        requireApprovalBeforeExternal: true,
+        notifyOnTaskReview: true,
+        defaultTimezone: 'UTC',
+      },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
       await setDoc(ref, profile);
       return profile;
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
+      handleFirestoreError(error, OperationType.CREATE, path);
     }
   })();
 

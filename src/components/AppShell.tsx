@@ -36,9 +36,12 @@ import {
   Video,
   TrendingUp,
   Share2,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import { PageRoute, UserAccount, Workspace } from '../types';
 import { TaskverseLogo } from './TaskverseLogo';
+import { QUOTA_FALLBACK_MESSAGE, retryLiveAi, useByokState } from '../lib/byokClient';
 
 interface NavGroup {
   label: string;
@@ -151,6 +154,7 @@ export function AppShell({
   onToggleTheme,
   unreadNotifications = 0,
   pendingReviews = 0,
+  onOpenByokModal,
   children,
 }: {
   activeRoute: PageRoute;
@@ -164,9 +168,11 @@ export function AppShell({
   onToggleTheme: () => void;
   unreadNotifications?: number;
   pendingReviews?: number;
+  onOpenByokModal?: () => void;
   children: React.ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const byok = useByokState();
 
   const demoRemaining = Math.max(0, activeWorkspace.demoCreditsTotal - activeWorkspace.demoCreditsUsed);
   const creditPct = Math.min(
@@ -383,6 +389,23 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenByokModal && (
+              <button
+                type="button"
+                onClick={onOpenByokModal}
+                aria-label="Add Free API Key"
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 sm:px-3 min-h-[40px] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 ${
+                  byok.demoFallbackActive
+                    ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200 dark:hover:bg-amber-950/70'
+                    : byok.hasGeminiKey || byok.hasGroqKey
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-200 dark:hover:bg-emerald-950/60'
+                    : 'border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100 dark:border-violet-700/70 dark:bg-violet-950/40 dark:text-violet-200 dark:hover:bg-violet-950/60'
+                }`}
+              >
+                <span className="hidden sm:inline">🔑 Add Free API Key</span>
+                <span className="sm:hidden">🔑 API Key</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleTheme}
@@ -404,6 +427,48 @@ export function AppShell({
             )}
           </div>
         </header>
+
+        {byok.demoFallbackActive && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="border-b border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-4 sm:px-6 lg:px-8 py-2.5"
+          >
+            <div className="max-w-[1320px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs sm:text-sm text-amber-950 dark:text-amber-100">
+              <div className="flex items-start sm:items-center gap-2 min-w-0">
+                <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                <span className="leading-snug">
+                  <strong className="font-semibold">DEMO MODE:</strong>{' '}
+                  {byok.demoFallbackReason || QUOTA_FALLBACK_MESSAGE}
+                  {byok.cooldownSecondsRemaining > 0 && (
+                    <span className="ml-1.5 font-mono text-[11px] opacity-80">
+                      (Cooldown: {byok.cooldownSecondsRemaining}s)
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => retryLiveAi()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-400 dark:border-amber-700 bg-white dark:bg-[#0F1629] px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950/60 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry Live AI
+                </button>
+                {onOpenByokModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenByokModal}
+                    className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-violet-500 cursor-pointer whitespace-nowrap"
+                  >
+                    🔑 Add Free API Key
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         <main className="flex-1 w-full max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
           {children}

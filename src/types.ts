@@ -341,7 +341,7 @@ export interface WorkPlan {
   objective: string;
   summary: string;
   status: 'Awaiting Approval' | 'Approved' | 'Running' | 'Completed' | 'Partial Failure';
-  provider: 'gemini' | 'demo_simulated';
+  provider: 'gemini' | 'groq' | 'demo_simulated';
   model: string;
   isSimulated: boolean;
   draftSteps: PlanTaskDraft[];
@@ -391,7 +391,7 @@ export interface AgentOutput {
   agentName: string;
   agentRole: string;
   content: string;
-  provider: 'gemini' | 'demo_simulated';
+  provider: 'gemini' | 'groq' | 'demo_simulated';
   model: string;
   isSimulated: boolean;
   latencyMs: number;
@@ -409,7 +409,7 @@ export interface ExecutionLog {
   agentName: string;
   planId?: string;
   status: 'Started' | 'Completed' | 'Failed' | 'Blocked' | 'Retried';
-  provider: 'gemini' | 'demo_simulated' | 'system';
+  provider: 'gemini' | 'groq' | 'demo_simulated' | 'system';
   model: string;
   isSimulated: boolean;
   message: string;
@@ -432,7 +432,7 @@ export interface UsageRecord {
     | 'workflow_agent'
     | 'workflow_doctor';
   agentName?: string;
-  provider: 'gemini' | 'demo_simulated';
+  provider: 'gemini' | 'groq' | 'demo_simulated';
   model: string;
   isSimulated: boolean;
   estimatedInputTokens: number;
@@ -441,7 +441,7 @@ export interface UsageRecord {
   queueWaitMs?: number;
   retryCount?: number;
   errorCode?: string;
-  keySource?: 'platform' | 'byok' | 'none';
+  keySource?: 'platform' | 'byok' | 'byok_browser' | 'none';
   outcome: 'success' | 'error';
   timestamp: string;
 }

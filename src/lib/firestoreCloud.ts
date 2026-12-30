@@ -65,7 +65,7 @@ export function classifyFirestoreError(err: unknown): CloudErrorInfo {
       kind: 'permission_denied',
       code: code || 'permission-denied',
       message:
-        'Firestore denied this operation. Ensure hardened firestore.rules are deployed and your account has the required workspace role.',
+        'Firestore denied this operation. Confirm that the latest firestore.rules are published in Firebase Console (project taskverse-ai-118c5 → Firestore Database → Rules) and that your signed-in account has the required workspace role.',
       raw: raw.slice(0, 240),
     };
   }
@@ -360,18 +360,67 @@ export function subscribeToUserWorkspaces(
   onData: (workspaces: Workspace[]) => void,
   onError: (err: CloudErrorInfo) => void
 ): Unsubscribe {
-  const q = query(
+  let disposed = false;
+  let currentUnsub: Unsubscribe | null = null;
+
+  const stopCurrent = () => {
+    if (currentUnsub) {
+      try {
+        currentUnsub();
+      } catch {
+        // ignore unsubscribe errors
+      }
+      currentUnsub = null;
+    }
+  };
+
+  const subscribeByOwnerFallback = () => {
+    if (disposed) return;
+    const ownerQuery = query(
+      collection(db, 'workspaces'),
+      where('ownerId', '==', uid),
+      limit(MAX_QUERY)
+    );
+    currentUnsub = onSnapshot(
+      ownerQuery,
+      (snap) => {
+        if (disposed) return;
+        onData(snap.docs.map((d) => mapWorkspace(d.id, d.data() as Record<string, unknown>)));
+      },
+      (err) => {
+        if (disposed) return;
+        onError(classifyFirestoreError(err));
+      }
+    );
+  };
+
+  const memberQuery = query(
     collection(db, 'workspaces'),
     where('memberIds', 'array-contains', uid),
     limit(MAX_QUERY)
   );
-  return onSnapshot(
-    q,
+  currentUnsub = onSnapshot(
+    memberQuery,
     (snap) => {
+      if (disposed) return;
       onData(snap.docs.map((d) => mapWorkspace(d.id, d.data() as Record<string, unknown>)));
     },
-    (err) => onError(classifyFirestoreError(err))
+    (err) => {
+      if (disposed) return;
+      const classified = classifyFirestoreError(err);
+      if (classified.kind === 'permission_denied') {
+        stopCurrent();
+        subscribeByOwnerFallback();
+        return;
+      }
+      onError(classified);
+    }
   );
+
+  return () => {
+    disposed = true;
+    stopCurrent();
+  };
 }
 
 export function subscribeToIncomingInvitationsForEmail(

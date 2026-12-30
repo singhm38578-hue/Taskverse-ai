@@ -63,6 +63,15 @@ import { useVoiceSpeech } from '../hooks/useVoiceSpeech';
 import { saveVoiceConversationDoc, saveVoiceMeetingDoc, saveVoiceMessageDoc } from '../lib/firestoreService';
 import { resolveAgentIdentity } from '../data/avatarIdentities';
 import type { SavedAgentIdentityRecord } from '../data/avatarIdentities';
+import {
+  ByokError,
+  QUOTA_FALLBACK_MESSAGE,
+  generateInstantDemoReply,
+  parseRetryAfterSec as parseByokRetryAfterSec,
+  recordQuotaFallback,
+  resolveProviderPriority,
+  tryByokTextChain,
+} from '../lib/byokClient';
 import { BusinessRoastPanel } from '../components/BusinessRoastPanel';
 import { ViralShareCardButton } from '../components/ViralShareCardModal';
 import type {
@@ -853,18 +862,69 @@ export function MeetingRoomPage({
   const speechRef = useRef<ReturnType<typeof useVoiceSpeech> | null>(null);
 
   const handleRateLimitError = useCallback((res: Response, body: unknown, fallbackMessage: string) => {
-    const waitSec = parseRetryAfterSeconds(res, body);
+    const waitSec = parseRetryAfterSeconds(res, body) || parseByokRetryAfterSec(res, body);
     setQuotaCooldownUntil(Date.now() + waitSec * 1000);
     setQuotaCooldownSec(waitSec);
     stopReasonRef.current = 'quota_limit';
-    const rawMsg =
-      body && typeof body === 'object' && typeof (body as Record<string, unknown>).error === 'string'
-        ? String((body as Record<string, unknown>).error)
-        : fallbackMessage;
-    setErrorMsg(
-      `${formatFriendlyMeetingError(rawMsg)} Waiting ${waitSec}s before retrying.`
-    );
+    recordQuotaFallback('Default Server AI', waitSec, QUOTA_FALLBACK_MESSAGE);
+    const msg = fallbackMessage && fallbackMessage.includes('DEMO') ? fallbackMessage : QUOTA_FALLBACK_MESSAGE;
+    setErrorMsg(`${msg} (Cooldown: ${waitSec}s)`);
   }, []);
+
+  const runDirectMeetingTurn = useCallback(
+    async (opts: {
+      systemPrompt: string;
+      userPrompt: string;
+      speakerName: string;
+      objective: string;
+      kind: 'meeting' | 'debate';
+      signal: AbortSignal;
+    }): Promise<{ replyText: string; isSimulated: boolean; handledQuota?: boolean } | null> => {
+      if (resolveProviderPriority() === 'demo') {
+        const demo = generateInstantDemoReply({
+          speakerName: opts.speakerName,
+          objective: opts.objective,
+          prompt: opts.userPrompt,
+          kind: opts.kind,
+        });
+        return { replyText: demo.text, isSimulated: true, handledQuota: true };
+      }
+      try {
+        const byokRes = await tryByokTextChain({
+          systemPrompt: opts.systemPrompt,
+          userPrompt: opts.userPrompt,
+          signal: opts.signal,
+          temperature: 0.65,
+          maxOutputTokens: 500,
+        });
+        if (byokRes) {
+          return { replyText: byokRes.text, isSimulated: false };
+        }
+        return null;
+      } catch (err) {
+        if (err instanceof ByokError && err.isQuotaError) {
+          const waitSec = err.retryAfterSec || 30;
+          setQuotaCooldownUntil(Date.now() + waitSec * 1000);
+          setQuotaCooldownSec(waitSec);
+          recordQuotaFallback(
+            `${err.provider === 'gemini' ? 'Google Gemini' : 'Groq'} (BYOK)`,
+            waitSec,
+            QUOTA_FALLBACK_MESSAGE
+          );
+          setErrorMsg(`${QUOTA_FALLBACK_MESSAGE} (Cooldown: ${waitSec}s)`);
+          const demo = generateInstantDemoReply({
+            speakerName: opts.speakerName,
+            objective: opts.objective,
+            prompt: opts.userPrompt,
+            kind: opts.kind,
+          });
+          return { replyText: demo.text, isSimulated: true, handledQuota: true };
+        }
+        throw err;
+      }
+    },
+    []
+  );
 
   /**
    * Core live conversational handler (shared by Room Meeting AND user interruptions in Debate Mode):
@@ -953,44 +1013,68 @@ export function MeetingRoomPage({
           }
           const agIdentity = getAgentIdentity(agent);
           setThinkingSpeakerId(agent.id);
-          const res = await fetch('/api/voice/meeting-turn', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...hdrs },
+          const directTurn = await runDirectMeetingTurn({
+            speakerName: agIdentity.displayName,
+            objective: objective.trim() || title.trim() || 'Team meeting',
+            kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
             signal: controller.signal,
-            body: JSON.stringify({
-              workspaceId: workspace.id,
-              turnKind: 'user_followup',
-              objective: objective.trim() || title.trim() || 'Team meeting',
-              userFollowupText: text,
-              language,
-              turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, currentTranscript.length)),
-              maxTurns: MAX_ROOM_MEETING_TURNS,
-              participants: availablePool.map((a) => {
-                const idt = getAgentIdentity(a);
-                return { id: a.id, name: idt.displayName, role: idt.roleTitle };
-              }),
-              activeAgent: {
-                id: agent.id,
-                name: agIdentity.displayName,
-                role: agIdentity.roleTitle,
-                instructions: agent.instructions,
-                capabilities: agent.capabilities,
-                personalityContext: `Personality: ${agIdentity.personalityLabel} (${agIdentity.personalityTraits.join(', ')})\nCommunication Style: ${agIdentity.communicationStyle}\nGuidance: ${agIdentity.personalityInstructions}`,
-              },
-              transcript: historyPayload,
-              workspaceContext: wsCtx,
-            }),
+            systemPrompt: `You are ${agIdentity.displayName}, role: ${agIdentity.roleTitle}. ${agent.instructions || ''} Speak concisely in a live team meeting using language "${language}". Never claim to have performed external actions or changed database records.`,
+            userPrompt: `Meeting topic: ${objective.trim() || title.trim() || 'Team meeting'}\nRecent transcript:\n${historyPayload.map((h) => `${h.speakerName}: ${h.text}`).join('\n')}\n\nRespond to the user: "${text}"`,
           });
-          setThinkingSpeakerId(null);
-          if (abortTurnRef.current !== gen) return;
-          const data = await res.json();
-          if (!res.ok) {
-            if (res.status === 429) {
-              handleRateLimitError(res, data, 'AI quota limit reached.');
+          let replyText: string;
+          if (directTurn) {
+            replyText = directTurn.replyText;
+            setThinkingSpeakerId(null);
+            if (abortTurnRef.current !== gen) return;
+          } else {
+            const res = await fetch('/api/voice/meeting-turn', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...hdrs },
+              signal: controller.signal,
+              body: JSON.stringify({
+                workspaceId: workspace.id,
+                turnKind: 'user_followup',
+                objective: objective.trim() || title.trim() || 'Team meeting',
+                userFollowupText: text,
+                language,
+                turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, currentTranscript.length)),
+                maxTurns: MAX_ROOM_MEETING_TURNS,
+                participants: availablePool.map((a) => {
+                  const idt = getAgentIdentity(a);
+                  return { id: a.id, name: idt.displayName, role: idt.roleTitle };
+                }),
+                activeAgent: {
+                  id: agent.id,
+                  name: agIdentity.displayName,
+                  role: agIdentity.roleTitle,
+                  instructions: agent.instructions,
+                  capabilities: agent.capabilities,
+                  personalityContext: `Personality: ${agIdentity.personalityLabel} (${agIdentity.personalityTraits.join(', ')})\nCommunication Style: ${agIdentity.communicationStyle}\nGuidance: ${agIdentity.personalityInstructions}`,
+                },
+                transcript: historyPayload,
+                workspaceContext: wsCtx,
+              }),
+            });
+            setThinkingSpeakerId(null);
+            if (abortTurnRef.current !== gen) return;
+            const data = await res.json();
+            if (!res.ok) {
+              if (res.status === 429) {
+                handleRateLimitError(res, data, QUOTA_FALLBACK_MESSAGE);
+                const demo = generateInstantDemoReply({
+                  speakerName: agIdentity.displayName,
+                  objective: objective.trim() || title.trim(),
+                  prompt: text,
+                  kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
+                });
+                replyText = demo.text;
+              } else {
+                setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI agent.'));
+                return;
+              }
             } else {
-              setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI agent.'));
+              replyText = data.replyText;
             }
-            return;
           }
           const voiceName = agIdentity.voiceName || pickDeterministicVoice(agent.id);
           const agentTurn: MeetingCaptionItem = {
@@ -999,7 +1083,7 @@ export function MeetingRoomPage({
             speakerName: agIdentity.displayName,
             agentId: agent.id,
             agentRole: agIdentity.roleTitle,
-            text: data.replyText,
+            text: replyText,
             language,
             voiceName,
             timestamp: new Date().toISOString(),
@@ -1027,40 +1111,63 @@ export function MeetingRoomPage({
 
         if (targetSpeaker === 'manager') {
           setThinkingSpeakerId('manager');
-          const res = await fetch('/api/voice/meeting-turn', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...hdrs },
+          const directMgr = await runDirectMeetingTurn({
+            speakerName: 'AI Team Manager',
+            objective: objective.trim() || title.trim() || 'Team meeting',
+            kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
             signal: controller.signal,
-            body: JSON.stringify({
-              workspaceId: workspace.id,
-              turnKind: 'user_followup',
-              objective: objective.trim() || title.trim() || 'Team meeting',
-              userFollowupText: text,
-              language,
-              turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, currentTranscript.length)),
-              maxTurns: MAX_ROOM_MEETING_TURNS,
-              participants: availablePool.map((a) => ({ id: a.id, name: a.name, role: a.role })),
-              transcript: historyPayload,
-              workspaceContext: wsCtx,
-            }),
+            systemPrompt: `You are TASKVERSE AI Team Manager facilitating a live team meeting in language "${language}". Respond concisely and constructively. Never claim external actions or database writes succeeded.`,
+            userPrompt: `Meeting topic: ${objective.trim() || title.trim() || 'Team meeting'}\nRecent transcript:\n${historyPayload.map((h) => `${h.speakerName}: ${h.text}`).join('\n')}\n\nRespond to the user: "${text}"`,
           });
-          setThinkingSpeakerId(null);
-          if (abortTurnRef.current !== gen) return;
-          const data = await res.json();
-          if (!res.ok) {
-            if (res.status === 429) {
-              handleRateLimitError(res, data, 'AI quota limit reached.');
+          let mgrReplyText: string;
+          if (directMgr) {
+            mgrReplyText = directMgr.replyText;
+            setThinkingSpeakerId(null);
+            if (abortTurnRef.current !== gen) return;
+          } else {
+            const res = await fetch('/api/voice/meeting-turn', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...hdrs },
+              signal: controller.signal,
+              body: JSON.stringify({
+                workspaceId: workspace.id,
+                turnKind: 'user_followup',
+                objective: objective.trim() || title.trim() || 'Team meeting',
+                userFollowupText: text,
+                language,
+                turnIndex: Math.min(MAX_ROOM_MEETING_TURNS, Math.max(1, currentTranscript.length)),
+                maxTurns: MAX_ROOM_MEETING_TURNS,
+                participants: availablePool.map((a) => ({ id: a.id, name: a.name, role: a.role })),
+                transcript: historyPayload,
+                workspaceContext: wsCtx,
+              }),
+            });
+            setThinkingSpeakerId(null);
+            if (abortTurnRef.current !== gen) return;
+            const data = await res.json();
+            if (!res.ok) {
+              if (res.status === 429) {
+                handleRateLimitError(res, data, QUOTA_FALLBACK_MESSAGE);
+                mgrReplyText = generateInstantDemoReply({
+                  speakerName: 'AI Team Manager',
+                  objective: objective.trim() || title.trim(),
+                  prompt: text,
+                  kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
+                }).text;
+              } else {
+                setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI Team Manager.'));
+                return;
+              }
             } else {
-              setErrorMsg(formatFriendlyMeetingError(data?.error || 'Could not reach AI Team Manager.'));
+              mgrReplyText = data.replyText;
             }
-            return;
           }
           const mgrTurn: MeetingCaptionItem = {
             id: `mt-${Date.now()}-mgr`,
             speakerType: 'manager',
             speakerName: 'AI Team Manager',
             agentRole: 'Meeting Coordinator',
-            text: data.replyText,
+            text: mgrReplyText,
             language,
             voiceName: 'Kore',
             timestamp: new Date().toISOString(),
@@ -1087,6 +1194,87 @@ export function MeetingRoomPage({
 
         // targetSpeaker === 'all' -> Smart AI Team Manager routing (1-2 relevant specialists, zero overlap)
         setThinkingSpeakerId('manager');
+        const activeMeetingProvider = resolveProviderPriority();
+        if (activeMeetingProvider !== 'server_gemini') {
+          const leadAgent = availablePool[0];
+          const leadIdt = leadAgent ? getAgentIdentity(leadAgent) : null;
+          const directMgr = await runDirectMeetingTurn({
+            speakerName: 'AI Team Manager',
+            objective: objective.trim() || title.trim() || 'Team meeting',
+            kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
+            signal: controller.signal,
+            systemPrompt: `You are TASKVERSE AI Team Manager coordinating a live team meeting (${availablePool.map((a) => getAgentIdentity(a).displayName).join(', ')}). Respond concisely in language "${language}". Never claim to have performed external actions or database writes.`,
+            userPrompt: `Meeting topic: ${objective.trim() || title.trim() || 'Team meeting'}\nRecent transcript:\n${historyPayload.map((h) => `${h.speakerName}: ${h.text}`).join('\n')}\n\nUser said: "${text}"`,
+          });
+          setThinkingSpeakerId(null);
+          if (!directMgr || abortTurnRef.current !== gen) return;
+          const mgrTurn: MeetingCaptionItem = {
+            id: `mt-${Date.now()}-mgr`,
+            speakerType: 'manager',
+            speakerName: 'AI Team Manager',
+            agentRole: 'Meeting Coordinator',
+            text: directMgr.replyText,
+            language,
+            voiceName: 'Kore',
+            timestamp: new Date().toISOString(),
+          };
+          appendTurn(mgrTurn);
+          let rolling = [...currentTranscript, mgrTurn];
+          await speakAgentTurn({
+            turnId: mgrTurn.id,
+            speakerId: 'manager',
+            speakerName: 'AI Team Manager',
+            isManager: true,
+            text: mgrTurn.text,
+            voiceName: 'Kore',
+            gen,
+            signal: controller.signal,
+          });
+          if (leadAgent && leadIdt && !directMgr.isSimulated && abortTurnRef.current === gen) {
+            setThinkingSpeakerId(leadAgent.id);
+            const agDirect = await runDirectMeetingTurn({
+              speakerName: leadIdt.displayName,
+              objective: objective.trim() || title.trim() || 'Team meeting',
+              kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
+              signal: controller.signal,
+              systemPrompt: `You are ${leadIdt.displayName} (${leadIdt.roleTitle}). Build concisely on the AI Team Manager's point in language "${language}". Never claim external actions succeeded.`,
+              userPrompt: `Topic: ${objective.trim() || title.trim()}\nUser: "${text}"\nManager: "${mgrTurn.text}"`,
+            });
+            setThinkingSpeakerId(null);
+            if (agDirect && abortTurnRef.current === gen) {
+              const voiceName = leadIdt.voiceName || pickDeterministicVoice(leadAgent.id);
+              const agTurn: MeetingCaptionItem = {
+                id: `mt-${Date.now()}-${leadAgent.id}`,
+                speakerType: 'agent',
+                speakerName: leadIdt.displayName,
+                agentId: leadAgent.id,
+                agentRole: leadIdt.roleTitle,
+                text: agDirect.replyText,
+                language,
+                voiceName,
+                timestamp: new Date().toISOString(),
+              };
+              appendTurn(agTurn);
+              rolling = [...rolling, agTurn];
+              await speakAgentTurn({
+                turnId: agTurn.id,
+                speakerId: leadAgent.id,
+                speakerName: leadIdt.displayName,
+                isManager: false,
+                text: agTurn.text,
+                voiceName,
+                style: leadIdt.speechStyleHint,
+                gen,
+                signal: controller.signal,
+              });
+            }
+          }
+          if (meetingId && abortTurnRef.current === gen) {
+            void saveMeetingToServer({ id: meetingId, status: 'live' }, rolling);
+          }
+          return;
+        }
+
         const coordRes = await fetch('/api/meeting/coordinate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...hdrs },
@@ -1114,7 +1302,23 @@ export function MeetingRoomPage({
         const coord = await coordRes.json();
         if (!coordRes.ok) {
           if (coordRes.status === 429) {
-            handleRateLimitError(coordRes, coord, 'AI quota limit reached.');
+            handleRateLimitError(coordRes, coord, QUOTA_FALLBACK_MESSAGE);
+            const demoTurn: MeetingCaptionItem = {
+              id: `mt-${Date.now()}-demo`,
+              speakerType: 'manager',
+              speakerName: 'AI Team Manager [DEMO]',
+              agentRole: 'Simulated Preview',
+              text: generateInstantDemoReply({
+                speakerName: 'AI Team Manager',
+                objective: objective.trim() || title.trim(),
+                prompt: text,
+                kind: meetingModeRef.current === 'debate' ? 'debate' : 'meeting',
+              }).text,
+              language,
+              voiceName: 'Kore',
+              timestamp: new Date().toISOString(),
+            };
+            appendTurn(demoTurn);
           } else {
             setErrorMsg(formatFriendlyMeetingError(coord?.error || 'AI Team Manager could not coordinate this turn.'));
           }
@@ -1254,6 +1458,7 @@ export function MeetingRoomPage({
       getAuthHeaders,
       handleInterrupt,
       handleRateLimitError,
+      runDirectMeetingTurn,
       language,
       meetingId,
       objective,
@@ -1338,14 +1543,20 @@ export function MeetingRoomPage({
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             if (res.status === 429) {
-              handleRateLimitError(res, data, 'AI quota limit reached during debate.');
+              handleRateLimitError(res, data, QUOTA_FALLBACK_MESSAGE);
               setMeetingPaused(true);
-              setDebateStepStatus('Paused — AI quota limit reached. Resume after countdown.');
+              setDebateStepStatus(`DEMO MODE — ${QUOTA_FALLBACK_MESSAGE}`);
+              const demoReply = generateInstantDemoReply({
+                speakerName: stepItem.agentName || 'AI Team Manager',
+                objective: objective.trim() || title.trim(),
+                prompt: stepItem.step,
+                kind: 'debate',
+              });
               const failTurn: MeetingCaptionItem = {
                 id: `mt-${Date.now()}-q429`,
                 speakerType: 'system',
-                speakerName: 'Meeting System',
-                text: `Debate paused honestly before ${stepItem.agentName || stepItem.step} because the AI quota limit was reached.`,
+                speakerName: 'DEMO MODE',
+                text: `${QUOTA_FALLBACK_MESSAGE} ${demoReply.text}`,
                 language,
                 timestamp: new Date().toISOString(),
               };
@@ -1958,44 +2169,66 @@ export function MeetingRoomPage({
 
     try {
       const hdrs = await getAuthHeaders();
-      const res = await fetch('/api/voice/meeting-turn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...hdrs },
+      const directWelcome = await runDirectMeetingTurn({
+        speakerName: 'AI Team Manager',
+        objective: objective.trim(),
+        kind: 'meeting',
         signal: controller.signal,
-        body: JSON.stringify({
-          workspaceId: workspace.id,
-          turnKind: 'manager_intro',
-          objective: objective.trim(),
-          language,
-          turnIndex: 1,
-          maxTurns: MAX_ROOM_MEETING_TURNS,
-          participants: activeAgents.map((a) => ({ id: a.id, name: a.name, role: a.role })),
-          transcript: [],
-          workspaceContext: buildWorkspaceContext(),
-        }),
+        systemPrompt: `You are TASKVERSE AI Team Manager opening a live meeting in language "${language}". Greet the team concisely in 2 sentences, summarize the agenda, and invite input.`,
+        userPrompt: `Meeting objective: ${objective.trim()}\nParticipants: ${activeAgents.map((a) => `${a.name} (${a.role})`).join(', ')}`,
       });
-      setThinkingSpeakerId(null);
-      if (abortTurnRef.current !== gen) return;
-      const data = await res.json();
-      if (!res.ok) {
-        if (res.status === 429) {
-          handleRateLimitError(res, data, 'AI quota limit reached.');
+      let welcomeText: string;
+      if (directWelcome) {
+        welcomeText = directWelcome.replyText;
+        setThinkingSpeakerId(null);
+        if (abortTurnRef.current !== gen) return;
+      } else {
+        const res = await fetch('/api/voice/meeting-turn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...hdrs },
+          signal: controller.signal,
+          body: JSON.stringify({
+            workspaceId: workspace.id,
+            turnKind: 'manager_intro',
+            objective: objective.trim(),
+            language,
+            turnIndex: 1,
+            maxTurns: MAX_ROOM_MEETING_TURNS,
+            participants: activeAgents.map((a) => ({ id: a.id, name: a.name, role: a.role })),
+            transcript: [],
+            workspaceContext: buildWorkspaceContext(),
+          }),
+        });
+        setThinkingSpeakerId(null);
+        if (abortTurnRef.current !== gen) return;
+        const data = await res.json();
+        if (!res.ok) {
+          if (res.status === 429) {
+            handleRateLimitError(res, data, QUOTA_FALLBACK_MESSAGE);
+            welcomeText = generateInstantDemoReply({
+              speakerName: 'AI Team Manager',
+              objective: objective.trim(),
+              kind: 'meeting',
+            }).text;
+          } else {
+            setErrorMsg(
+              formatFriendlyMeetingError(
+                data?.error ||
+                  'Could not start AI Team Manager greeting. You can still speak or type below, or leave and retry.'
+              )
+            );
+            return;
+          }
         } else {
-          setErrorMsg(
-            formatFriendlyMeetingError(
-              data?.error ||
-                'Could not start AI Team Manager greeting. You can still speak or type below, or leave and retry.'
-            )
-          );
+          welcomeText = data.replyText;
         }
-        return;
       }
       const welcomeTurn: MeetingCaptionItem = {
         id: `mt-${Date.now()}-welcome`,
         speakerType: 'manager',
         speakerName: 'AI Team Manager',
         agentRole: 'Meeting Coordinator',
-        text: data.replyText,
+        text: welcomeText,
         language,
         voiceName: 'Kore',
         timestamp: new Date().toISOString(),

@@ -173,6 +173,7 @@ export type FirestoreMembershipResult =
   | 'owner_missing_doc'
   | 'inactive'
   | 'unmigrated_local'
+  | 'not_found'
   | 'denied'
   | 'unavailable';
 
@@ -265,7 +266,7 @@ export async function checkFirestoreWorkspaceMembership(
       return 'inactive';
     }
     if (wsRes.status === 404) {
-      return 'unavailable';
+      return 'not_found';
     }
     if (wsRes.status === 403) {
       // Both workspace_members and workspaces returned 403.
@@ -337,8 +338,60 @@ export async function verifyWorkspaceMembership(
 
   // 2) Server-side ownership / membership registry (strict cross-user isolation)
   const members = workspaceMembers.get(wsId);
+
+  if (caller.authSource === 'firebase_auth') {
+    if (fsStatus === 'unmigrated_local') {
+      if (!members) {
+        bindWorkspaceOwner(wsId, caller.uid);
+        return { allowed: true };
+      }
+      if (members.has(caller.uid)) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        code: 'WORKSPACE_FORBIDDEN',
+        reason: 'Access denied: you are not a member of this workspace.',
+      };
+    }
+
+    if (fsStatus === 'not_found') {
+      // Allow ONLY an already-bound legitimate owner/member (e.g., created via POST /api/hub/workspaces)
+      // or a caller's own deterministic UID-scoped local starter ID.
+      // Never allow an unknown first caller to claim an arbitrary workspace ID.
+      if (members && members.has(caller.uid)) {
+        return { allowed: true };
+      }
+      if (!members && isCallerScopedLocalWorkspace(wsId, caller.uid)) {
+        bindWorkspaceOwner(wsId, caller.uid);
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        code: 'WORKSPACE_NOT_FOUND',
+        reason: 'Access denied: workspace could not be verified. Create or migrate your workspace first.',
+      };
+    }
+
+    // fsStatus === 'unavailable' (timeout, network error, 5xx, quota):
+    // Fail closed for shared/foreign workspaces — never bind accidental ownership during an outage.
+    if (isCallerScopedLocalWorkspace(wsId, caller.uid)) {
+      const existingOwner = workspaceOwners.get(wsId);
+      if (!existingOwner || existingOwner === caller.uid) {
+        if (!members) bindWorkspaceOwner(wsId, caller.uid);
+        return { allowed: true };
+      }
+    }
+    return {
+      allowed: false,
+      code: 'AUTHZ_UNAVAILABLE',
+      reason: 'Workspace authorization could not be verified right now. Please try again in a moment.',
+    };
+  }
+
+  // Local server scrypt session (no Firestore backing)
   if (!members) {
-    // First verified caller binds this workspace ID in local server runtime.
+    // First verified local-session caller binds this workspace ID in local server runtime.
     // Any subsequent different UID is blocked unless explicitly granted membership.
     bindWorkspaceOwner(wsId, caller.uid);
     return { allowed: true };

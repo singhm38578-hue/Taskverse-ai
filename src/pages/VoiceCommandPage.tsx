@@ -42,6 +42,16 @@ import {
   Workspace,
 } from '../types';
 import {
+  ByokError,
+  QUOTA_FALLBACK_MESSAGE,
+  generateInstantDemoReply,
+  isQuotaOrRateLimitResponse,
+  parseRetryAfterSec,
+  recordQuotaFallback,
+  resolveProviderPriority,
+  tryByokTextChain,
+} from '../lib/byokClient';
+import {
   getVoiceOptionId,
   isStopListeningPhrase,
   resolveSpeechLocale,
@@ -1094,32 +1104,127 @@ export function VoiceCommandPage({
             workspaceContext,
           };
 
-      const authHdrs = getAuthHeaders ? await getAuthHeaders() : {};
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify(bodyPayload),
-        signal: abortCtrl.signal,
-      });
-      const data = await res.json();
+      // Multi-provider priority: Gemini BYOK -> Groq BYOK -> Server Gemini -> Instant Demo Mode
+      let data: any = null;
+      let handledFallback = false;
+      const activeProv = resolveProviderPriority();
 
-      if (!res.ok) {
-        const errMsg: VoiceMessageRecord = {
-          id: makeId('vm'),
-          conversationId: conv.id,
-          workspaceId: workspace.id,
-          userId: user?.id || 'local-user',
-          speakerType: 'system',
-          speakerName: data?.blocked ? 'BLOCKED' : 'Error',
-          text: data?.error || `Request failed (${res.status}).`,
-          language,
-          mode,
-          provider: 'system',
-          timestamp: new Date().toISOString(),
+      if (activeProv === 'demo') {
+        const demo = generateInstantDemoReply({
+          speakerName: chosenAgent?.name || 'AI Team Manager',
+          prompt: trimmed,
+          kind: 'command',
+        });
+        data = {
+          replyText: demo.text,
+          provider: 'demo_simulated',
+          model: 'instant-demo-mode',
+          isSimulated: true,
+          latencyMs: 0,
         };
-        await appendMessageAndPersist(conv, errMsg);
-        onNotify('warning', data?.error || 'Voice command failed.');
-        return;
+        handledFallback = true;
+      } else {
+        try {
+          const histText = historyPayload
+            .map((h) => `${h.speakerName}: ${h.text}`)
+            .join('\n');
+          const byokRes = await tryByokTextChain({
+            signal: abortCtrl.signal,
+            dedupeKey: `voice-${commandId}`,
+            temperature: 0.6,
+            maxOutputTokens: 700,
+            systemPrompt: chosenAgent
+              ? `You are ${chosenAgent.name} (${chosenAgent.role}). ${chosenAgent.instructions || ''} Respond concisely and conversationally in language "${language}". Never claim to have executed external actions or database writes.`
+              : `You are TASKVERSE AI Team Manager responding in language "${language}". Respond concisely and practically. Never claim to have modified tasks, projects, or external systems directly.`,
+            userPrompt: `${histText ? `Recent conversation:\n${histText}\n\n` : ''}User: ${trimmed}`,
+          });
+          if (byokRes) {
+            data = {
+              replyText: byokRes.text,
+              provider: byokRes.provider,
+              model: byokRes.model,
+              isSimulated: false,
+              latencyMs: byokRes.latencyMs,
+              estimatedInputTokens: byokRes.estimatedInputTokens,
+              estimatedOutputTokens: byokRes.estimatedOutputTokens,
+              keySource: 'byok_browser',
+            };
+          }
+        } catch (err) {
+          if (err instanceof ByokError && err.isQuotaError) {
+            recordQuotaFallback(
+              `${err.provider === 'gemini' ? 'Google Gemini' : 'Groq'} (BYOK)`,
+              err.retryAfterSec
+            );
+            const demo = generateInstantDemoReply({
+              speakerName: chosenAgent?.name || 'AI Team Manager',
+              prompt: trimmed,
+              kind: 'command',
+            });
+            data = {
+              replyText: demo.text,
+              provider: 'demo_simulated',
+              model: 'instant-demo-mode',
+              isSimulated: true,
+              latencyMs: 0,
+            };
+            handledFallback = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      if (!data) {
+        const authHdrs = getAuthHeaders ? await getAuthHeaders() : {};
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHdrs },
+          body: JSON.stringify(bodyPayload),
+          signal: abortCtrl.signal,
+        });
+        const body = await res.json();
+
+        if (!res.ok) {
+          if (isQuotaOrRateLimitResponse(res.status, body)) {
+            recordQuotaFallback('Default Server AI', parseRetryAfterSec(res, body));
+            const demo = generateInstantDemoReply({
+              speakerName: chosenAgent?.name || 'AI Team Manager',
+              prompt: trimmed,
+              kind: 'command',
+            });
+            data = {
+              replyText: demo.text,
+              provider: 'demo_simulated',
+              model: 'instant-demo-mode',
+              isSimulated: true,
+              latencyMs: 0,
+            };
+            handledFallback = true;
+          } else {
+            const errMsg: VoiceMessageRecord = {
+              id: makeId('vm'),
+              conversationId: conv.id,
+              workspaceId: workspace.id,
+              userId: user?.id || 'local-user',
+              speakerType: 'system',
+              speakerName: body?.blocked ? 'BLOCKED' : 'Error',
+              text: body?.error || `Request failed (${res.status}).`,
+              language,
+              mode,
+              provider: 'system',
+              timestamp: new Date().toISOString(),
+            };
+            await appendMessageAndPersist(conv, errMsg);
+            return;
+          }
+        } else {
+          data = body;
+        }
+      }
+
+      if (handledFallback) {
+        onNotify('warning', QUOTA_FALLBACK_MESSAGE);
       }
 
       const aiMsg: VoiceMessageRecord = {

@@ -101,6 +101,16 @@ service cloud.firestore {
         );
     }
 
+    function isWorkspaceContributor(wsId) {
+      return isSignedIn()
+        && isValidId(wsId)
+        && (
+          isWorkspaceOwner(wsId)
+          || (hasActiveMembership(wsId)
+            && get(/databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid)).data.role in ['Owner', 'Admin', 'Manager', 'Member'])
+        );
+    }
+
     function tokenEmailMatches(emailVal) {
       return !('email' in request.auth.token)
         || !(request.auth.token.email is string)
@@ -777,20 +787,20 @@ service cloud.firestore {
     }
 
     // -----------------------------------------------------------------------
-    // 5. Projects (Manager+ create/update; Admin+ delete)
+    // 5. Projects & AI Teams (Active Member+ create/update; Admin+ delete)
     // -----------------------------------------------------------------------
     match /projects/{projectId} {
       allow get: if isValidId(projectId) && isWorkspaceMember(existing().workspaceId);
       allow list: if isSignedIn() && isWorkspaceMember(resource.data.workspaceId);
       allow create: if isValidId(projectId)
         && isValidProject(incoming())
-        && isWorkspaceManager(incoming().workspaceId)
+        && isWorkspaceContributor(incoming().workspaceId)
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(projectId)
         && isValidProject(incoming())
-        && isWorkspaceManager(existing().workspaceId)
+        && isWorkspaceContributor(existing().workspaceId)
         && incoming().workspaceId == existing().workspaceId
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
@@ -803,14 +813,14 @@ service cloud.firestore {
     }
 
     // -----------------------------------------------------------------------
-    // 6. Tasks (Manager+ create/edit; Member status/boardStatus only; Admin+ delete)
+    // 6. Tasks (Active Member+ create/edit operational fields; Manager+ approval flags; Admin+ delete)
     // -----------------------------------------------------------------------
     match /tasks/{taskId} {
       allow get: if isValidId(taskId) && isWorkspaceMember(existing().workspaceId);
       allow list: if isSignedIn() && isWorkspaceMember(resource.data.workspaceId);
       allow create: if isValidId(taskId)
         && isValidTask(incoming())
-        && isWorkspaceManager(incoming().workspaceId)
+        && isWorkspaceContributor(incoming().workspaceId)
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -830,14 +840,20 @@ service cloud.firestore {
               'approvalGranted', 'errorMessage', 'latestOutputId', 'attempts',
               'lastRunMode', 'updatedAt'
             ]))
-          || (isWorkspaceMember(existing().workspaceId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'boardStatus', 'updatedAt']))
+          || (isWorkspaceContributor(existing().workspaceId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'priority', 'status', 'boardStatus',
+              'projectId', 'assigneeType', 'assigneeId', 'assigneeName',
+              'deliverableSummary', 'reviewNote', 'revisionInstructions',
+              'attachmentNote', 'dueDate', 'reassignedAt', 'errorMessage',
+              'latestOutputId', 'attempts', 'lastRunMode', 'updatedAt'
+            ]))
         );
       allow delete: if isValidId(taskId) && isWorkspaceAdmin(existing().workspaceId);
     }
 
     // -----------------------------------------------------------------------
-    // 6b. Reviews (Append-only human review decisions; Manager+ only)
+    // 6b. Reviews (Append-only human review decisions; Active Member+)
     // -----------------------------------------------------------------------
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId) && isWorkspaceMember(existing().workspaceId);
@@ -845,32 +861,37 @@ service cloud.firestore {
       allow create: if isValidId(reviewId)
         && isSignedIn()
         && isValidReview(incoming())
-        && isWorkspaceManager(incoming().workspaceId)
+        && isWorkspaceContributor(incoming().workspaceId)
         && incoming().reviewerUid == request.auth.uid
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 
     // -----------------------------------------------------------------------
-    // 7. Workflows (Manager+ create; Admin+ update/activate/delete)
+    // 7. Workflows (Active Member+ create/edit non-Active drafts; Admin+ activate/status/delete)
     // -----------------------------------------------------------------------
     match /workflows/{workflowId} {
       allow get: if isValidId(workflowId) && isWorkspaceMember(existing().workspaceId);
       allow list: if isSignedIn() && isWorkspaceMember(resource.data.workspaceId);
       allow create: if isValidId(workflowId)
         && isValidWorkflow(incoming())
-        && isWorkspaceManager(incoming().workspaceId)
+        && isWorkspaceContributor(incoming().workspaceId)
+        && (isWorkspaceAdmin(incoming().workspaceId) || incoming().status != 'Active')
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(workflowId)
         && isValidWorkflow(incoming())
-        && isWorkspaceAdmin(existing().workspaceId)
         && incoming().workspaceId == existing().workspaceId
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'status', 'triggerType', 'updatedAt']);
+        && (
+          (isWorkspaceAdmin(existing().workspaceId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'status', 'triggerType', 'updatedAt']))
+          || (isWorkspaceContributor(existing().workspaceId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'triggerType', 'updatedAt']))
+        );
       allow delete: if isValidId(workflowId) && isWorkspaceAdmin(existing().workspaceId);
     }
 

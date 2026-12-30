@@ -19,6 +19,11 @@ import { getAgentAvatarTone, getAgentInitials } from '../data/aiTeamTemplates';
 import { CopyPromptButton } from './CopyPromptButton';
 import { ViralShareCardButton } from './ViralShareCardModal';
 import { auth } from '../lib/firebase';
+import {
+  QUOTA_FALLBACK_MESSAGE,
+  parseRetryAfterSec,
+  recordQuotaFallback,
+} from '../lib/byokClient';
 
 export type DiscussionMode =
   | 'team_discussion'
@@ -415,11 +420,14 @@ export function TeamDiscussionPanel({
               setActiveDiscussion(current);
               if (res.status === 429) {
                 // Stop remaining turns on rate limit so we don't burn quota
+                const waitSec = parseRetryAfterSec(res, data);
+                recordQuotaFallback('Default Server AI', waitSec);
                 cursorRef.current = i + 1;
                 setPaused(true);
                 pausedRef.current = true;
                 setRunning(false);
-                setStepLabel('Rate limit reached — wait briefly then Resume or Conclude');
+                setErrorMsg(QUOTA_FALLBACK_MESSAGE);
+                setStepLabel(`DEMO MODE — ${QUOTA_FALLBACK_MESSAGE}`);
                 onSpeakerStatusChange?.({ activeAgentId: null, label: 'Paused (rate limit)' });
                 return;
               }

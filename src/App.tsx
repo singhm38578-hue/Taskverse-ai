@@ -42,8 +42,21 @@ import {
 } from './types';
 import { STORAGE_KEY, createInitialState, migrateToPhase2 } from './data/seed';
 import { AppShell } from './components/AppShell';
+import { ByokModal } from './components/ByokModal';
 import { ToastBanner } from './components/ui';
 import { LandingPage } from './pages/LandingPage';
+import {
+  ByokError,
+  ByokProvider,
+  QUOTA_FALLBACK_MESSAGE,
+  extractJsonFromText,
+  generateInstantDemoReply,
+  isQuotaOrRateLimitResponse,
+  parseRetryAfterSec,
+  recordQuotaFallback,
+  resolveProviderPriority,
+  tryByokTextChain,
+} from './lib/byokClient';
 import type { CreateAITeamPayload } from './pages/TeamBuilderPage';
 import {
   canManageAITeam,
@@ -58,6 +71,7 @@ import { auth, testFirestoreConnection } from './lib/firebase';
 import {
   consumeGoogleRedirectResult,
   ensureUserProfile,
+  isFirestorePermissionDenied,
   logoutFirebase,
   subscribeToFirebaseAuth,
 } from './lib/firebaseAuth';
@@ -339,6 +353,12 @@ export default function App() {
   routeRef.current = route;
   pendingRouteRef.current = pendingRoute;
   const [toast, setToast] = useState<{ type: 'success' | 'warning' | 'info'; message: string } | null>(null);
+  const [byokModalOpen, setByokModalOpen] = useState(false);
+  const [byokModalProvider, setByokModalProvider] = useState<ByokProvider>('gemini');
+  const openByokModal = (provider: ByokProvider = 'gemini') => {
+    setByokModalProvider(provider);
+    setByokModalOpen(true);
+  };
 
   // Cloud Firestore real-time state (active strictly when signed in with Firebase Auth)
   const [cloudStatus, setCloudStatus] = useState<'idle' | 'loading' | 'connected' | 'error'>('idle');
@@ -480,17 +500,20 @@ export default function App() {
           const ensured = await ensureUserProfile(fbUser);
           if (ensured?.role) profileRole = ensured.role;
           if (ensured?.displayName) profileName = ensured.displayName;
-        } catch {
-          try {
-            const existing = (await getUserProfile(fbUser.uid)) as {
-              role?: WorkspaceRole;
-              displayName?: string;
-            } | null;
-            if (existing?.role) profileRole = existing.role;
-            if (existing?.displayName) profileName = existing.displayName;
-          } catch {
-            // Keep least-privilege 'Member' role when Firestore rules block profile read pre-deploy
+        } catch (err) {
+          if (!isFirestorePermissionDenied(err)) {
+            try {
+              const existing = (await getUserProfile(fbUser.uid)) as {
+                role?: WorkspaceRole;
+                displayName?: string;
+              } | null;
+              if (existing?.role) profileRole = existing.role;
+              if (existing?.displayName) profileName = existing.displayName;
+            } catch {
+              // Keep least-privilege 'Member' role when Firestore profile read fails
+            }
           }
+          // Skip redundant getUserProfile retry when ensureUserProfile already returned permission-denied
         }
       }
       setUser({
@@ -1514,57 +1537,193 @@ export default function App() {
     const abortCtrl = new AbortController();
     planRequestIdRef.current = requestId;
     planAbortRef.current = abortCtrl;
-    const authHdrs = mode === 'live' ? await getAuthHeaders() : {};
-    let res: Response;
+    let data: {
+      objective: string;
+      summary: string;
+      provider: 'gemini' | 'groq' | 'demo_simulated';
+      model: string;
+      isSimulated: boolean;
+      steps: WorkPlan['draftSteps'];
+      estimatedInputTokens?: number;
+      estimatedOutputTokens?: number;
+      latencyMs?: number;
+      retryCount?: number;
+      queueWaitMs?: number;
+      code?: string;
+      error?: string;
+      keySource?: 'platform' | 'byok' | 'byok_browser' | 'none';
+    } | null = null;
+
+    const buildDemoPlan = () => {
+      const firstAgent = wsAgents[0];
+      const fallbackAgentId = firstAgent?.id || 'agent-manager';
+      const fallbackAgentName = firstAgent?.name || 'AI Team Manager';
+      const fallbackRole = firstAgent?.role || 'Manager';
+      return {
+        objective,
+        summary: `[DEMO] Simulated preview plan for "${objective.slice(0, 90)}" — no live AI call or workspace action ran.`,
+        provider: 'demo_simulated' as const,
+        model: 'instant-demo-mode',
+        isSimulated: true,
+        steps: [
+          {
+            stepIndex: 1,
+            title: `[DEMO] Scope "${objective.slice(0, 50)}"`,
+            description:
+              'Simulated preview step. Add a free Gemini or Groq API key (or wait for cooldown and retry live AI) to generate a real AI Manager plan.',
+            assignedRole: fallbackRole,
+            assignedAgentId: fallbackAgentId,
+            assignedAgentName: fallbackAgentName,
+            dependsOnStepIndices: [],
+            requiresHumanApproval: true,
+            estimatedTokens: 0,
+          },
+        ],
+        estimatedInputTokens: 0,
+        estimatedOutputTokens: 0,
+        latencyMs: 0,
+      };
+    };
+
     try {
-      res = await fetch('/api/manager/plan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHdrs },
-        signal: abortCtrl.signal,
-        body: JSON.stringify({
-          workspaceId: activeWorkspace.id,
-          requestId,
-          idempotencyKey: requestId,
-          objective,
-          mode,
-          availableAgents: wsAgents.map((a) => ({
-            id: a.id,
-            name: a.name,
-            role: a.role,
-            description: a.description,
-          })),
-        }),
-      });
+      let byokHandled = false;
+      if (mode === 'live' && resolveProviderPriority() !== 'demo') {
+        try {
+          const agentList = wsAgents
+            .map((a) => `- id: "${a.id}", name: "${a.name}", role: "${a.role}"`)
+            .join('\n');
+          const byokRes = await tryByokTextChain({
+            signal: abortCtrl.signal,
+            dedupeKey: `plan-${activeWorkspace.id}-${objective.slice(0, 80)}`,
+            jsonMode: true,
+            temperature: 0.4,
+            maxOutputTokens: 1200,
+            systemPrompt:
+              'You are TASKVERSE AI Team Manager. Return ONLY valid JSON with shape: { "summary": string, "steps": [{ "title": string, "description": string, "assignedRole": string, "assignedAgentId": string, "assignedAgentName": string, "requiresHumanApproval": boolean }] }. Create 3 to 5 concrete sequential steps using ONLY the listed agents.',
+            userPrompt: `Objective: ${objective}\nAvailable agents:\n${agentList || '- id: "agent-manager", name: "AI Team Manager", role: "Manager"'}`,
+          });
+
+          if (byokRes) {
+            const parsed = extractJsonFromText<{
+              summary?: string;
+              steps?: Array<Partial<WorkPlan['draftSteps'][number]>>;
+            }>(byokRes.text);
+            const steps: WorkPlan['draftSteps'] = (Array.isArray(parsed?.steps) ? parsed!.steps : [])
+              .filter((s) => s && typeof s.title === 'string' && s.title.trim())
+              .slice(0, 6)
+              .map((s, idx) => {
+                const matched =
+                  wsAgents.find((a) => a.id === s.assignedAgentId || a.name === s.assignedAgentName) ||
+                  wsAgents[idx % Math.max(1, wsAgents.length)];
+                return {
+                  stepIndex: idx + 1,
+                  title: String(s.title).trim(),
+                  description: String(s.description || 'Execute step and submit for human review.').trim(),
+                  assignedRole: String(s.assignedRole || matched?.role || 'Specialist').trim(),
+                  assignedAgentId: matched?.id || 'agent-manager',
+                  assignedAgentName: matched?.name || 'AI Team Manager',
+                  dependsOnStepIndices: idx > 0 ? [idx] : [],
+                  requiresHumanApproval: Boolean(s.requiresHumanApproval),
+                  estimatedTokens: 250,
+                };
+              });
+            if (steps.length > 0) {
+              data = {
+                objective,
+                summary:
+                  parsed?.summary?.trim() ||
+                  `Execution plan generated directly via ${byokRes.provider.toUpperCase()} (${byokRes.model}).`,
+                provider: byokRes.provider,
+                model: byokRes.model,
+                isSimulated: false,
+                steps,
+                estimatedInputTokens: byokRes.estimatedInputTokens,
+                estimatedOutputTokens: byokRes.estimatedOutputTokens,
+                latencyMs: byokRes.latencyMs,
+                keySource: 'byok_browser',
+              };
+              byokHandled = true;
+            }
+          }
+        } catch (err) {
+          if (err instanceof ByokError && err.isQuotaError) {
+            recordQuotaFallback(`${err.provider === 'gemini' ? 'Google Gemini' : 'Groq'} (BYOK)`, err.retryAfterSec);
+            notify('warning', QUOTA_FALLBACK_MESSAGE);
+            data = buildDemoPlan();
+            byokHandled = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      if (!byokHandled) {
+        if (mode === 'live' && resolveProviderPriority() === 'demo') {
+          notify('warning', QUOTA_FALLBACK_MESSAGE);
+          data = buildDemoPlan();
+        } else {
+          const authHdrs = mode === 'live' ? await getAuthHeaders() : {};
+          const res = await fetch('/api/manager/plan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHdrs },
+            signal: abortCtrl.signal,
+            body: JSON.stringify({
+              workspaceId: activeWorkspace.id,
+              requestId,
+              idempotencyKey: requestId,
+              objective,
+              mode,
+              availableAgents: wsAgents.map((a) => ({
+                id: a.id,
+                name: a.name,
+                role: a.role,
+                description: a.description,
+              })),
+            }),
+          });
+          const body = await res.json();
+          if (!res.ok) {
+            if (mode === 'live' && isQuotaOrRateLimitResponse(res.status, body)) {
+              recordQuotaFallback('Default Server AI', parseRetryAfterSec(res, body));
+              notify('warning', QUOTA_FALLBACK_MESSAGE);
+              data = buildDemoPlan();
+            } else {
+              const errRec: UsageRecord = {
+                id: `use-${Date.now()}`,
+                workspaceId: activeWorkspace.id,
+                operation: 'manager_plan',
+                agentName: 'AI Team Manager',
+                provider: mode === 'live' ? 'gemini' : 'demo_simulated',
+                model: mode === 'live' ? providerStatus?.model || 'gemini-helium' : 'demo-planner-v2',
+                isSimulated: mode !== 'live',
+                estimatedInputTokens: 0,
+                estimatedOutputTokens: 0,
+                latencyMs: 0,
+                retryCount: body?.retryCount || 0,
+                queueWaitMs: body?.queueWaitMs || 0,
+                errorCode: body?.code,
+                outcome: 'error',
+                timestamp: new Date().toISOString(),
+              };
+              setState((prev) => ({
+                ...prev,
+                usageRecords: [errRec, ...prev.usageRecords],
+              }));
+              throw new Error(body?.error || 'Could not generate execution plan.');
+            }
+          } else {
+            data = body;
+          }
+        }
+      }
     } finally {
       if (planRequestIdRef.current === requestId) {
         planRequestIdRef.current = null;
         planAbortRef.current = null;
       }
     }
-    const data = await res.json();
-    if (!res.ok) {
-      const errRec: UsageRecord = {
-        id: `use-${Date.now()}`,
-        workspaceId: activeWorkspace.id,
-        operation: 'manager_plan',
-        agentName: 'AI Team Manager',
-        provider: mode === 'live' ? 'gemini' : 'demo_simulated',
-        model: mode === 'live' ? providerStatus?.model || 'gemini-helium' : 'demo-planner-v2',
-        isSimulated: mode !== 'live',
-        estimatedInputTokens: 0,
-        estimatedOutputTokens: 0,
-        latencyMs: 0,
-        retryCount: data?.retryCount || 0,
-        queueWaitMs: data?.queueWaitMs || 0,
-        errorCode: data?.code,
-        outcome: 'error',
-        timestamp: new Date().toISOString(),
-      };
-      setState((prev) => ({
-        ...prev,
-        usageRecords: [errRec, ...prev.usageRecords],
-      }));
-      throw new Error(data?.error || 'Could not generate execution plan.');
+    if (!data) {
+      throw new Error('Could not generate execution plan.');
     }
 
     const plan: WorkPlan = {
@@ -1610,9 +1769,12 @@ export default function App() {
         detail: `${plan.draftSteps.length} steps planned for "${objective.slice(0, 80)}"`,
       }),
     }));
+    const isDemoFallback = data.model === 'instant-demo-mode';
     notify(
-      data.isSimulated ? 'info' : 'success',
-      data.isSimulated
+      isDemoFallback ? 'warning' : data.isSimulated ? 'info' : 'success',
+      isDemoFallback
+        ? QUOTA_FALLBACK_MESSAGE
+        : data.isSimulated
         ? 'Simulated plan generated. Review and approve before queuing.'
         : 'Live AI Engine plan generated. Review and approve before execution.'
     );
@@ -1845,41 +2007,148 @@ export default function App() {
     }));
 
     try {
-      const authHdrs = mode === 'live' ? await getAuthHeaders() : {};
-      const res = await fetch('/api/execution/run-task', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHdrs },
-        body: JSON.stringify({
-          workspaceId: resolveApiWorkspaceId(
-            task.workspaceId,
-            user?.authMode === 'firebase_auth' ? user.id : null,
-            activeCloudReady && task.workspaceId === activeWorkspace.id
-          ),
-          taskId: task.id,
-          requestId: `${task.id}-attempt-${nextAttempt}`,
-          idempotencyKey: `${task.id}-attempt-${nextAttempt}`,
-          mode,
-          taskTitle: task.title,
-          taskDescription: task.description,
-          requiresHumanApproval: Boolean(task.requiresHumanApproval),
-          approvalGranted: Boolean(task.approvalGranted),
-          agent: {
-            id: agent?.id || task.assigneeId,
-            name: agent?.name || task.assigneeName,
-            role: agent?.role || 'Specialist Agent',
-            instructions:
-              agent?.instructions ||
-              'Provide clear, accurate, structured deliverables for human review.',
-            capabilities: agent?.capabilities || ['Structured analysis'],
-          },
-          dependencyOutputs,
-          revisionInstructions: task.revisionInstructions || undefined,
-        }),
-      });
+      let data: {
+        outputText: string;
+        provider: 'gemini' | 'groq' | 'demo_simulated';
+        model: string;
+        isSimulated: boolean;
+        latencyMs?: number;
+        estimatedInputTokens?: number;
+        estimatedOutputTokens?: number;
+        queueWaitMs?: number;
+        retryCount?: number;
+        keySource?: 'platform' | 'byok' | 'byok_browser' | 'none';
+      } | null = null;
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Execution engine returned an error.');
+      if (mode === 'live' && resolveProviderPriority() !== 'demo') {
+        try {
+          const depText = dependencyOutputs
+            .map((d) => `Dependency "${d.taskTitle}":\n${d.output.slice(0, 800)}`)
+            .join('\n\n');
+          const byokRes = await tryByokTextChain({
+            dedupeKey: `task-${task.id}-attempt-${nextAttempt}`,
+            temperature: 0.5,
+            maxOutputTokens: 1600,
+            systemPrompt: `You are ${agent?.name || task.assigneeName}, role: ${agent?.role || 'Specialist Agent'}. ${agent?.instructions || 'Provide clear, accurate, structured deliverables for human review.'}`,
+            userPrompt: `Task: ${task.title}\nDescription: ${task.description}${task.revisionInstructions ? `\nRevision instructions: ${task.revisionInstructions}` : ''}${depText ? `\n\n${depText}` : ''}\n\nProduce a clear, structured deliverable for human review.`,
+          });
+          if (byokRes) {
+            data = {
+              outputText: byokRes.text,
+              provider: byokRes.provider,
+              model: byokRes.model,
+              isSimulated: false,
+              latencyMs: byokRes.latencyMs,
+              estimatedInputTokens: byokRes.estimatedInputTokens,
+              estimatedOutputTokens: byokRes.estimatedOutputTokens,
+              keySource: 'byok_browser',
+            };
+          }
+        } catch (err) {
+          if (err instanceof ByokError && err.isQuotaError) {
+            recordQuotaFallback(`${err.provider === 'gemini' ? 'Google Gemini' : 'Groq'} (BYOK)`, err.retryAfterSec);
+            notify('warning', QUOTA_FALLBACK_MESSAGE);
+            const demo = generateInstantDemoReply({
+              speakerName: agent?.name || task.assigneeName,
+              prompt: task.title,
+              kind: 'task',
+            });
+            data = {
+              outputText: demo.text,
+              provider: 'demo_simulated',
+              model: 'instant-demo-mode',
+              isSimulated: true,
+              latencyMs: 0,
+              estimatedInputTokens: 0,
+              estimatedOutputTokens: 0,
+              keySource: 'none',
+            };
+          } else {
+            throw err;
+          }
+        }
+      } else if (mode === 'live' && resolveProviderPriority() === 'demo') {
+        notify('warning', QUOTA_FALLBACK_MESSAGE);
+        const demo = generateInstantDemoReply({
+          speakerName: agent?.name || task.assigneeName,
+          prompt: task.title,
+          kind: 'task',
+        });
+        data = {
+          outputText: demo.text,
+          provider: 'demo_simulated',
+          model: 'instant-demo-mode',
+          isSimulated: true,
+          latencyMs: 0,
+          estimatedInputTokens: 0,
+          estimatedOutputTokens: 0,
+          keySource: 'none',
+        };
+      }
+
+      if (!data) {
+        const authHdrs = mode === 'live' ? await getAuthHeaders() : {};
+        const res = await fetch('/api/execution/run-task', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHdrs },
+          body: JSON.stringify({
+            workspaceId: resolveApiWorkspaceId(
+              task.workspaceId,
+              user?.authMode === 'firebase_auth' ? user.id : null,
+              activeCloudReady && task.workspaceId === activeWorkspace.id
+            ),
+            taskId: task.id,
+            requestId: `${task.id}-attempt-${nextAttempt}`,
+            idempotencyKey: `${task.id}-attempt-${nextAttempt}`,
+            mode,
+            taskTitle: task.title,
+            taskDescription: task.description,
+            requiresHumanApproval: Boolean(task.requiresHumanApproval),
+            approvalGranted: Boolean(task.approvalGranted),
+            agent: {
+              id: agent?.id || task.assigneeId,
+              name: agent?.name || task.assigneeName,
+              role: agent?.role || 'Specialist Agent',
+              instructions:
+                agent?.instructions ||
+                'Provide clear, accurate, structured deliverables for human review.',
+              capabilities: agent?.capabilities || ['Structured analysis'],
+            },
+            dependencyOutputs,
+            revisionInstructions: task.revisionInstructions || undefined,
+          }),
+        });
+
+        const body = await res.json();
+        if (!res.ok) {
+          if (mode === 'live' && isQuotaOrRateLimitResponse(res.status, body)) {
+            recordQuotaFallback('Default Server AI', parseRetryAfterSec(res, body));
+            notify('warning', QUOTA_FALLBACK_MESSAGE);
+            const demo = generateInstantDemoReply({
+              speakerName: agent?.name || task.assigneeName,
+              prompt: task.title,
+              kind: 'task',
+            });
+            data = {
+              outputText: demo.text,
+              provider: 'demo_simulated',
+              model: 'instant-demo-mode',
+              isSimulated: true,
+              latencyMs: 0,
+              estimatedInputTokens: 0,
+              estimatedOutputTokens: 0,
+              keySource: 'none',
+            };
+          } else {
+            throw new Error(body?.error || 'Execution engine returned an error.');
+          }
+        } else {
+          data = body;
+        }
+      }
+
+      if (!data) {
+        throw new Error('Execution engine returned no output.');
       }
 
       const outputId = `out-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -1998,12 +2267,15 @@ export default function App() {
         };
       });
 
+      const isDemoFallback = data.model === 'instant-demo-mode';
       if (activeCloudReady) {
         void cloudUpdateTaskFields(taskId, {
           status: 'In Review',
           boardStatus: 'In Review',
           latestOutputId: outputId,
-          deliverableSummary: data.isSimulated
+          deliverableSummary: isDemoFallback
+            ? '[DEMO] Simulated preview only — no live AI or automation executed.'
+            : data.isSimulated
             ? '[SIMULATED] Output saved — awaiting human review.'
             : `Verified output saved via ${data.model} (${data.latencyMs}ms) — awaiting human review.`,
           attempts: nextAttempt,
@@ -2012,25 +2284,29 @@ export default function App() {
       }
 
       notify(
-        data.isSimulated ? 'info' : 'success',
-        data.isSimulated
+        isDemoFallback ? 'warning' : data.isSimulated ? 'info' : 'success',
+        isDemoFallback
+          ? QUOTA_FALLBACK_MESSAGE
+          : data.isSimulated
           ? `Simulated output saved for "${task.title}" and queued for review.`
           : `"${task.title}" finished via ${data.model} and moved to In Review.`
       );
-      void emitWorkflowEvent(
-        'agent_task_completed',
-        `agent-done-${task.id}-${newOutput.id}`,
-        `AI agent completed "${task.title}"`,
-        {
-          taskId: task.id,
-          title: task.title,
-          priority: task.priority,
-          status: 'In Review',
-          agentId: newOutput.agentId,
-          agentName: newOutput.agentName,
-          isSimulated: Boolean(data.isSimulated),
-        }
-      );
+      if (!isDemoFallback) {
+        void emitWorkflowEvent(
+          'agent_task_completed',
+          `agent-done-${task.id}-${newOutput.id}`,
+          `AI agent completed "${task.title}"`,
+          {
+            taskId: task.id,
+            title: task.title,
+            priority: task.priority,
+            status: 'In Review',
+            agentId: newOutput.agentId,
+            agentName: newOutput.agentName,
+            isSimulated: Boolean(data.isSimulated),
+          }
+        );
+      }
       return true;
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : 'Execution failed.';
@@ -4933,6 +5209,7 @@ export default function App() {
       onToggleTheme={handleToggleTheme}
       unreadNotifications={unreadNotifications}
       pendingReviews={pendingReviews}
+      onOpenByokModal={() => openByokModal('gemini')}
     >
       {showCloudSyncBanner && (
         <CloudSyncBanner
@@ -5517,6 +5794,7 @@ export default function App() {
             user={user}
             getAuthHeaders={getAuthHeaders}
             onRefreshProviderStatus={refreshProviderStatus}
+            onOpenByokModal={openByokModal}
             onUpdateSettings={handleUpdateSettings}
             onResetDemoData={handleResetDemoData}
             onNotify={notify}
@@ -5547,6 +5825,12 @@ export default function App() {
 
       {onboardingModalElement}
       {authModalElement}
+      <ByokModal
+        open={byokModalOpen}
+        initialProvider={byokModalProvider}
+        onClose={() => setByokModalOpen(false)}
+        onNotify={notify}
+      />
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
