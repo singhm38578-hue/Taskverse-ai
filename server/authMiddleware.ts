@@ -4,6 +4,7 @@ import type { NextFunction, Request, Response } from 'express';
 export interface VerifiedCaller {
   uid: string;
   email: string;
+  emailVerified?: boolean;
   name: string;
   role: string;
   authSource: 'local_session' | 'firebase_auth';
@@ -55,6 +56,7 @@ function base64UrlDecode(input: string): Buffer {
 export async function verifyFirebaseIdToken(token: string): Promise<{
   uid: string;
   email: string;
+  emailVerified: boolean;
   name: string;
 } | null> {
   const parts = token.split('.');
@@ -69,6 +71,7 @@ export async function verifyFirebaseIdToken(token: string): Promise<{
     iat?: number;
     auth_time?: number;
     email?: string;
+    email_verified?: boolean;
     name?: string;
   };
   try {
@@ -108,6 +111,7 @@ export async function verifyFirebaseIdToken(token: string): Promise<{
   return {
     uid: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : '',
+    emailVerified: payload.email_verified === true,
     name:
       typeof payload.name === 'string' && payload.name.trim()
         ? payload.name.trim()
@@ -152,6 +156,19 @@ export function grantWorkspaceMember(workspaceId: string, actorUid: string, targ
   }
   members.add(targetUid);
   return true;
+}
+
+/**
+ * Adds a verified invitee to workspaceMembers strictly after invitation validation
+ * succeeds on the server. Never modifies workspaceOwners.
+ */
+export function addVerifiedWorkspaceMember(workspaceId: string, targetUid: string): void {
+  let members = workspaceMembers.get(workspaceId);
+  if (!members) {
+    members = new Set<string>();
+    workspaceMembers.set(workspaceId, members);
+  }
+  members.add(targetUid);
 }
 
 export function revokeWorkspaceMember(workspaceId: string, targetUid: string): void {
@@ -374,13 +391,9 @@ export async function verifyWorkspaceMembership(
     }
 
     // fsStatus === 'unavailable' (timeout, network error, 5xx, quota):
-    // Fail closed for shared/foreign workspaces — never bind accidental ownership during an outage.
-    if (isCallerScopedLocalWorkspace(wsId, caller.uid)) {
-      const existingOwner = workspaceOwners.get(wsId);
-      if (!existingOwner || existingOwner === caller.uid) {
-        if (!members) bindWorkspaceOwner(wsId, caller.uid);
-        return { allowed: true };
-      }
+    // Strictly fail closed for any unbound workspace — never grant accidental ownership during an outage.
+    if (members && members.has(caller.uid)) {
+      return { allowed: true };
     }
     return {
       allowed: false,
@@ -441,6 +454,7 @@ export function createAuthMiddleware(
       (req as Request & { caller?: VerifiedCaller }).caller = {
         uid: localUser.id,
         email: localUser.email,
+        emailVerified: true,
         name: localUser.name,
         role: localUser.role,
         authSource: 'local_session',
@@ -457,6 +471,7 @@ export function createAuthMiddleware(
         (req as Request & { caller?: VerifiedCaller }).caller = {
           uid: fb.uid,
           email: fb.email,
+          emailVerified: fb.emailVerified,
           name: fb.name,
           role: 'Member',
           authSource: 'firebase_auth',

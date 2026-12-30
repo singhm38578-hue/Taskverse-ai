@@ -30,11 +30,11 @@ import {
   runManagerModerationTurn,
 } from './server/discussionEngine.ts';
 import {
+  addVerifiedWorkspaceMember,
   bindWorkspaceOwner,
   createAuthMiddleware,
   extractBearerToken,
   getRequestCaller,
-  grantWorkspaceMember,
   isWorkspaceOwner,
   revokeUserFromAllWorkspaces,
   revokeWorkspaceMember,
@@ -4035,6 +4035,7 @@ app.post('/api/hub/invitations/:id/respond', requireVerifiedAuth, async (req: Re
     return;
   }
   const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  let grantMemberOnAccept = false;
   if (action === 'revoke') {
     if (!membership.allowed) {
       res.status(403).json({ error: membership.reason });
@@ -4047,7 +4048,13 @@ app.post('/api/hub/invitations/:id/respond', requireVerifiedAuth, async (req: Re
       return;
     }
   } else if (!membership.allowed) {
-    // Allow an authenticated invitee whose email matches the pending invitation to accept/reject
+    // Allow an authenticated invitee whose VERIFIED email matches the pending invitation to accept/reject
+    if (caller.authSource === 'firebase_auth' && caller.emailVerified !== true) {
+      res.status(403).json({
+        error: 'Verify your email address in Firebase Auth before responding to this invitation.',
+      });
+      return;
+    }
     const pre = getHubState(workspaceId, caller.uid).invitations.find(
       (i) => i.id === req.params.id && i.status === 'Pending In-App'
     );
@@ -4055,9 +4062,7 @@ app.post('/api/hub/invitations/:id/respond', requireVerifiedAuth, async (req: Re
       res.status(403).json({ error: 'You are not authorized to respond to this invitation.' });
       return;
     }
-    if (action === 'accept') {
-      grantWorkspaceMember(workspaceId, pre.invitedById, caller.uid);
-    }
+    grantMemberOnAccept = action === 'accept';
   }
   const out = respondHubInvitation({
     workspaceId,
@@ -4070,6 +4075,9 @@ app.post('/api/hub/invitations/:id/respond', requireVerifiedAuth, async (req: Re
   if (!out.ok) {
     res.status(out.status).json({ error: out.error });
     return;
+  }
+  if (grantMemberOnAccept) {
+    addVerifiedWorkspaceMember(workspaceId, caller.uid);
   }
   res.json({ ...out, state: getHubState(workspaceId, caller.uid) });
 });

@@ -1,5 +1,10 @@
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import {
+  AppCheck,
+  ReCaptchaEnterpriseProvider,
+  initializeAppCheck,
+} from 'firebase/app-check';
+import {
   Auth,
   GoogleAuthProvider,
   browserLocalPersistence,
@@ -19,8 +24,49 @@ export const firebaseConfig = {
 
 export const firebaseProjectId = firebaseConfig.projectId;
 
+const APP_CHECK_GLOBAL_KEY = '__taskverseFirebaseAppCheck__';
+
+function resolveAppCheckSiteKey(rawValue?: unknown): string | null {
+  if (typeof rawValue !== 'string') return null;
+  const trimmed = rawValue.trim();
+  if (!trimmed || trimmed.length < 20) return null;
+  if (/^(YOUR_|REPLACE_|<)/i.test(trimmed)) return null;
+  return trimmed;
+}
+
+function initAppCheckOnce(firebaseApp: FirebaseApp): AppCheck | null {
+  if (typeof window === 'undefined') return null;
+
+  const globalStore = globalThis as Record<string, unknown>;
+  const existing = globalStore[APP_CHECK_GLOBAL_KEY] as AppCheck | undefined;
+  if (existing) return existing;
+
+  const siteKey = resolveAppCheckSiteKey(import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY);
+  if (!siteKey) return null;
+
+  try {
+    const instance = initializeAppCheck(firebaseApp, {
+      provider: new ReCaptchaEnterpriseProvider(siteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+    globalStore[APP_CHECK_GLOBAL_KEY] = instance;
+    return instance;
+  } catch (err) {
+    console.warn(
+      'Firebase App Check initialization skipped:',
+      err instanceof Error ? err.message : String(err)
+    );
+    return null;
+  }
+}
+
 // Initialize Firebase exactly once across HMR / module reloads
 export const app: FirebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+
+// Initialize App Check strictly BEFORE Auth and Firestore so all client requests can attach tokens.
+// Debug tokens are intentionally never configured here.
+export const appCheck: AppCheck | null = initAppCheckOnce(app);
+
 export const auth: Auth = getAuth(app);
 
 // Explicitly persist Firebase Auth across reloads and mobile Google redirect round-trips

@@ -136,6 +136,7 @@ async function seedWorkspaceA() {
       senderRole: 'Member',
       body: 'Hello team!',
       readByIds: ['uid-member'],
+      createdBy: 'uid-member',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -472,6 +473,204 @@ async function runTests() {
     await assertFails(getDoc(doc(guestDb, 'workspaces', 'ws-a')));
     await assertFails(getDoc(doc(guestDb, 'projects', 'prj-a1')));
     await assertFails(getDoc(doc(guestDb, 'tasks', 'tsk-a1')));
+  });
+
+  // 12. Agents RBAC (Admin+ configure; Member/Manager/Viewer read-only; immutability)
+  await check('agents allow read for active members and restrict create/update/delete to Admin/Owner', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'agents', 'agt-a1'), {
+        workspaceId: 'ws-a', name: 'Ops Agent', role: 'Operations', description: 'Handles ops',
+        status: 'Ready', createdBy: 'uid-admin', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+    });
+    const memDb = testEnv.authenticatedContext('uid-member', { email: 'member@alpha.test', email_verified: true }).firestore();
+    const mgrDb = testEnv.authenticatedContext('uid-manager', { email: 'manager@alpha.test', email_verified: true }).firestore();
+    const adminDb = testEnv.authenticatedContext('uid-admin', { email: 'admin@alpha.test', email_verified: true }).firestore();
+    const ownerDb = testEnv.authenticatedContext('uid-owner', { email: 'owner@alpha.test', email_verified: true }).firestore();
+
+    // Active members can read agents
+    await assertSucceeds(getDoc(doc(memDb, 'agents', 'agt-a1')));
+    await assertSucceeds(getDoc(doc(mgrDb, 'agents', 'agt-a1')));
+
+    // Member and Manager cannot create, update, or delete agents
+    for (const db of [memDb, mgrDb]) {
+      await assertFails(setDoc(doc(db, 'agents', 'agt-denied'), {
+        workspaceId: 'ws-a', name: 'Nope', role: 'Ops', description: '',
+        status: 'Ready', createdBy: db === memDb ? 'uid-member' : 'uid-manager',
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      }));
+      await assertFails(updateDoc(doc(db, 'agents', 'agt-a1'), { name: 'Hacked', updatedAt: serverTimestamp() }));
+      await assertFails(deleteDoc(doc(db, 'agents', 'agt-a1')));
+    }
+
+    // Admin can create/update; cannot spoof createdBy or workspaceId
+    await assertSucceeds(setDoc(doc(adminDb, 'agents', 'agt-a2'), {
+      workspaceId: 'ws-a', name: 'QA Agent', role: 'QA', description: 'Checks deliverables',
+      status: 'Ready', createdBy: 'uid-admin', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(doc(adminDb, 'agents', 'agt-a2'), {
+      status: 'Paused', updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(adminDb, 'agents', 'agt-a2'), {
+      createdBy: 'uid-owner', updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(adminDb, 'agents', 'agt-a2'), {
+      workspaceId: 'ws-b', updatedAt: serverTimestamp(),
+    }));
+    // Owner can delete agents
+    await assertSucceeds(deleteDoc(doc(ownerDb, 'agents', 'agt-a2')));
+  });
+
+  // 13. workspace_members privilege escalation & owner protection
+  await check('workspace_members blocks self-promotion, protects Owner, and enforces role hierarchy', async () => {
+    const memDb = testEnv.authenticatedContext('uid-member', { email: 'member@alpha.test', email_verified: true }).firestore();
+    const mgrDb = testEnv.authenticatedContext('uid-manager', { email: 'manager@alpha.test', email_verified: true }).firestore();
+    const adminDb = testEnv.authenticatedContext('uid-admin', { email: 'admin@alpha.test', email_verified: true }).firestore();
+    const ownerDb = testEnv.authenticatedContext('uid-owner', { email: 'owner@alpha.test', email_verified: true }).firestore();
+
+    // Member & Manager cannot promote themselves, edit others, add, or delete memberships
+    await assertFails(updateDoc(doc(memDb, 'workspace_members', 'ws-a_uid-member'), { role: 'Admin' }));
+    await assertFails(updateDoc(doc(memDb, 'workspace_members', 'ws-a_uid-member'), { role: 'Owner' }));
+    await assertFails(updateDoc(doc(mgrDb, 'workspace_members', 'ws-a_uid-manager'), { role: 'Admin' }));
+    await assertFails(deleteDoc(doc(memDb, 'workspace_members', 'ws-a_uid-manager')));
+    await assertFails(setDoc(doc(memDb, 'workspace_members', 'ws-a_uid-sneak'), {
+      workspaceId: 'ws-a', userId: 'uid-sneak', displayName: 'Sneak', email: 'sneak@alpha.test',
+      title: 'Admin', role: 'Admin', status: 'Active', canApproveExternal: true, joinedAt: serverTimestamp(),
+    }));
+
+    // Admin cannot demote/delete Owner, promote to Admin, or add an Admin directly
+    await assertFails(updateDoc(doc(adminDb, 'workspace_members', 'ws-a_uid-owner'), { role: 'Member' }));
+    await assertFails(deleteDoc(doc(adminDb, 'workspace_members', 'ws-a_uid-owner')));
+    await assertFails(updateDoc(doc(adminDb, 'workspace_members', 'ws-a_uid-member'), { role: 'Admin' }));
+    await assertFails(setDoc(doc(adminDb, 'workspace_members', 'ws-a_uid-newadmin'), {
+      workspaceId: 'ws-a', userId: 'uid-newadmin', displayName: 'New Admin', email: 'na@alpha.test',
+      title: 'Admin', role: 'Admin', status: 'Active', canApproveExternal: true, joinedAt: serverTimestamp(),
+    }));
+
+    // Admin can manage Manager/Member; Owner can promote/demote Admin/Manager/Member
+    await assertSucceeds(updateDoc(doc(adminDb, 'workspace_members', 'ws-a_uid-member'), { role: 'Manager' }));
+    await assertSucceeds(updateDoc(doc(ownerDb, 'workspace_members', 'ws-a_uid-member'), { role: 'Admin' }));
+    // Owner cannot be deleted even by self
+    await assertFails(deleteDoc(doc(ownerDb, 'workspace_members', 'ws-a_uid-owner')));
+  });
+
+  // 14. Invitations RBAC (Admin/Owner create & revoke; Member/Manager denied)
+  await check('invitations restrict create/revoke/delete to Admin+ and enforce role ceilings', async () => {
+    const memDb = testEnv.authenticatedContext('uid-member', { email: 'member@alpha.test', email_verified: true }).firestore();
+    const mgrDb = testEnv.authenticatedContext('uid-manager', { email: 'manager@alpha.test', email_verified: true }).firestore();
+    const adminDb = testEnv.authenticatedContext('uid-admin', { email: 'admin@alpha.test', email_verified: true }).firestore();
+    const ownerDb = testEnv.authenticatedContext('uid-owner', { email: 'owner@alpha.test', email_verified: true }).firestore();
+
+    const makeInv = (id, role, byUid, byName, email) => ({
+      id, workspaceId: 'ws-a', email, name: 'Candidate', role,
+      invitedBy: byName, invitedByUid: byUid, status: 'Pending In-App',
+      deliveryMode: 'in_app_only', emailSent: false, resendCount: 0,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+
+    // Member and Manager cannot create invitations
+    await assertFails(setDoc(doc(memDb, 'invitations', 'inv_ws-a_mem1'), makeInv('inv_ws-a_mem1', 'Member', 'uid-member', 'Member', 'm1@alpha.test')));
+    await assertFails(setDoc(doc(mgrDb, 'invitations', 'inv_ws-a_mgr1'), makeInv('inv_ws-a_mgr1', 'Member', 'uid-manager', 'Manager', 'm2@alpha.test')));
+
+    // Admin cannot invite Admin or Owner; Owner cannot invite Owner
+    await assertFails(setDoc(doc(adminDb, 'invitations', 'inv_ws-a_adm1'), makeInv('inv_ws-a_adm1', 'Admin', 'uid-admin', 'Admin', 'a1@alpha.test')));
+    await assertFails(setDoc(doc(ownerDb, 'invitations', 'inv_ws-a_own1'), makeInv('inv_ws-a_own1', 'Owner', 'uid-owner', 'Owner', 'o1@alpha.test')));
+
+    // Owner can invite Admin; Admin can invite Member, revoke, and delete
+    await assertSucceeds(setDoc(doc(ownerDb, 'invitations', 'inv_ws-a_adm2'), makeInv('inv_ws-a_adm2', 'Admin', 'uid-owner', 'Owner', 'a2@alpha.test')));
+    await assertSucceeds(setDoc(doc(adminDb, 'invitations', 'inv_ws-a_ok1'), makeInv('inv_ws-a_ok1', 'Member', 'uid-admin', 'Admin', 'ok1@alpha.test')));
+    await assertFails(deleteDoc(doc(memDb, 'invitations', 'inv_ws-a_ok1')));
+    await assertSucceeds(updateDoc(doc(adminDb, 'invitations', 'inv_ws-a_ok1'), {
+      status: 'Revoked', respondedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(deleteDoc(doc(adminDb, 'invitations', 'inv_ws-a_ok1')));
+  });
+
+  // 15. Reviewer role boundary (raw 'Reviewer' rejected; app-mapped Manager keeps Manager scope) + inactive member denied
+  await check('raw Reviewer role rejected by schema and Revoked members lose all workspace access', async () => {
+    const ownerDb = testEnv.authenticatedContext('uid-owner', { email: 'owner@alpha.test', email_verified: true }).firestore();
+    await assertFails(setDoc(doc(ownerDb, 'workspace_members', 'ws-a_uid-rawrev'), {
+      workspaceId: 'ws-a', userId: 'uid-rawrev', displayName: 'RawRev', email: 'rawrev@alpha.test',
+      title: 'Reviewer', role: 'Reviewer', status: 'Active', canApproveExternal: false, joinedAt: serverTimestamp(),
+    }));
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'workspace_members', 'ws-a_uid-revoked'), {
+        workspaceId: 'ws-a', userId: 'uid-revoked', displayName: 'Revoked', email: 'revoked@alpha.test',
+        title: 'Member', role: 'Member', status: 'Revoked', canApproveExternal: false, joinedAt: serverTimestamp(),
+      });
+    });
+    const revDb = testEnv.authenticatedContext('uid-revoked', { email: 'revoked@alpha.test', email_verified: true }).firestore();
+    await assertFails(getDoc(doc(revDb, 'projects', 'prj-a1')));
+    await assertFails(getDoc(doc(revDb, 'tasks', 'tsk-a1')));
+    await assertFails(setDoc(doc(revDb, 'projects', 'prj-rev'), {
+      workspaceId: 'ws-a', name: 'Denied', description: '', status: 'Planning', ownerName: 'Revoked',
+      memberIds: [], agentIds: [], sharedNotes: '', targetDate: '2026-12-31',
+      createdBy: 'uid-revoked', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(revDb, 'reviews', 'rev-rev'), {
+      id: 'rev-rev', workspaceId: 'ws-a', taskId: 'tsk-a1', taskTitle: 'Initial Task',
+      reviewerUid: 'uid-revoked', reviewerName: 'Revoked', reviewerRole: 'Member',
+      decision: 'Approved', notes: 'No', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+  });
+
+  // 16. Cross-workspace isolation for ALL workspace A roles against workspace B + immutability checks
+  await check('all workspace A roles are denied access to workspace B and cannot spoof createdBy/workspaceId', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'workspaces', 'ws-b'), {
+        id: 'ws-b', name: 'Beta Workspace', industry: 'FinTech', description: 'Private workspace B',
+        ownerId: 'uid-b-owner', ownerEmail: 'owner@beta.test', memberIds: ['uid-b-owner'],
+        plan: 'Free Demo Plan', agentLimit: 8, demoCreditsTotal: 100, demoCreditsUsed: 0,
+        liveCreditsTotal: 0, liveCreditsUsed: 0, dailyAiRunLimit: 25,
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'workspace_members', 'ws-b_uid-b-owner'), {
+        workspaceId: 'ws-b', userId: 'uid-b-owner', displayName: 'Beta Owner', email: 'owner@beta.test',
+        title: 'Owner', role: 'Owner', status: 'Active', canApproveExternal: true, joinedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'projects', 'prj-b1'), {
+        workspaceId: 'ws-b', name: 'Beta Secret', description: '', status: 'Active', ownerName: 'Beta Owner',
+        memberIds: ['uid-b-owner'], agentIds: [], sharedNotes: '', targetDate: '2026-12-31',
+        createdBy: 'uid-b-owner', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'tasks', 'tsk-b1'), {
+        workspaceId: 'ws-b', projectId: 'prj-b1', title: 'Beta Task', description: '',
+        priority: 'High', status: 'To Do', createdBy: 'uid-b-owner',
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'agents', 'agt-b1'), {
+        workspaceId: 'ws-b', name: 'Beta Agent', role: 'Ops', description: '', status: 'Ready',
+        createdBy: 'uid-b-owner', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'workflows', 'wf-b1'), {
+        workspaceId: 'ws-b', name: 'Beta WF', description: '', status: 'Draft', triggerType: 'manual',
+        createdBy: 'uid-b-owner', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+    });
+
+    for (const [uid, email] of [
+      ['uid-owner', 'owner@alpha.test'],
+      ['uid-admin', 'admin@alpha.test'],
+      ['uid-manager', 'manager@alpha.test'],
+      ['uid-member', 'member@alpha.test'],
+    ]) {
+      const db = testEnv.authenticatedContext(uid, { email, email_verified: true }).firestore();
+      await assertFails(getDoc(doc(db, 'workspaces', 'ws-b')));
+      await assertFails(getDoc(doc(db, 'workspace_members', 'ws-b_uid-b-owner')));
+      await assertFails(getDoc(doc(db, 'projects', 'prj-b1')));
+      await assertFails(getDoc(doc(db, 'tasks', 'tsk-b1')));
+      await assertFails(getDoc(doc(db, 'agents', 'agt-b1')));
+      await assertFails(getDoc(doc(db, 'workflows', 'wf-b1')));
+    }
+
+    // Immutability on tasks and workflows inside workspace A
+    const adminDb = testEnv.authenticatedContext('uid-admin', { email: 'admin@alpha.test', email_verified: true }).firestore();
+    await assertFails(updateDoc(doc(adminDb, 'tasks', 'tsk-a1'), { createdBy: 'uid-owner', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(adminDb, 'tasks', 'tsk-a1'), { workspaceId: 'ws-b', updatedAt: serverTimestamp() }));
   });
 
   const failed = results.filter((r) => r.status === 'FAIL');

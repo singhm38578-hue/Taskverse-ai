@@ -2452,7 +2452,7 @@ export function MeetingRoomPage({
         language,
         participantAgentIds: selectedAgentIds,
         summary: finalSummary || 'Meeting ended without summary.',
-        status: 'completed',
+        status: stopReasonRef.current === 'quota_limit' ? 'stopped' : 'completed',
         turnCount: Math.min(10, transcript.filter((t) => t.speakerType !== 'system').length),
         totalEstimatedTokens: 0,
       }).catch(() => undefined);

@@ -15,25 +15,32 @@ Use `/tests/firebase.emulator.json` so production configuration files are never 
 # 1. Install the test helper temporarily (do not alter production lockfile unless desired)
 npm install --no-save @firebase/rules-unit-testing
 
-# 2. Run the Firestore Emulator with isolated local config and execute all 11 checks
+# 2. Run the Firestore Emulator with isolated local config and execute all 18 checks
 firebase emulators:exec --config tests/firebase.emulator.json \
   --only firestore --project taskverse-ai-118c5 \
   "node tests/firestore.rules.test.mjs"
 ```
 
 ## Expected Result
-All 11 test suites should print `PASS` and exit with code `0`:
+All 18 test suites should print `PASS` and exit with code `0`:
 1. Unauthenticated read/write denial
-2. Cross-workspace isolation
+2. Cross-workspace isolation (outsider vs Workspace A)
 3. Owner cannot upgrade plan, reassign `ownerId`, or delete workspace
 4. Atomic owner workspace + membership bootstrap enforces `Free Demo Plan`
 5. User PII protection & self-elevation denial
-6. Role-based project & task permissions (Member status-only)
-7. Atomic verified invitation acceptance (+ unverified email & role tampering denial)
-8. Chat immutable body + append-only `readByIds` receipts
-9. Append-only `reviews` & `activity_logs`
-10. Notification read toggle without modifying body
-11. Guest role boundary (`firestore.rules` schema currently allows `Owner`/`Admin`/`Manager`/`Member` only; unlisted guest denied reads)
+6. Member can create/update projects and operational task fields; delete & approval-gate stay restricted
+7. Member can submit reviews and draft workflows, cannot create/activate `Active` or delete workflows
+8. Outsider cannot create or update projects, tasks, reviews, or workflows in Workspace A
+9. Atomic verified invitation acceptance (+ unverified email & role tampering denial)
+10. Chat immutable body + append-only `readByIds` receipts
+11. Append-only `reviews` & `activity_logs`
+12. Notification read toggle without modifying body
+13. Guest/Viewer role boundary (`firestore.rules` schema permits `Owner`/`Admin`/`Manager`/`Member` only; Viewer denied contributor writes; unlisted guest denied reads)
+14. Agents RBAC (Admin+ configure; Member/Manager read-only; `createdBy`/`workspaceId` immutability)
+15. `workspace_members` privilege escalation denial, Owner protection, and role hierarchy
+16. Invitations RBAC (Admin/Owner create & revoke; Member/Manager denied; role ceilings)
+17. Raw `Reviewer` role rejected by schema (app maps Reviewer → Manager) and `Revoked` members denied all workspace access
+18. Cross-workspace isolation for all Workspace A roles (`Owner`/`Admin`/`Manager`/`Member`) against Workspace B + `createdBy`/`workspaceId` immutability
 
 ## Important Rule
-Do **not** deploy production rules from this container or without explicit approval after all 11 checks pass.
+Do **not** deploy production rules from this container or without explicit approval after all 18 checks pass.
