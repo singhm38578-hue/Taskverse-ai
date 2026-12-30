@@ -5730,7 +5730,7 @@ app.post('/api/meeting/coordinate', requireVerifiedAuth, async (req: Request, re
   }
 });
 
-// Single-call multi-agent room turn (gemini-2.5-flash): all active agents respond together in one fast request
+// Single-call multi-agent room turn (gemini-3.5-flash-lite): all active agents respond together in one fast request
 app.post('/api/meeting/room-turn', requireVerifiedAuth, async (req: Request, res: Response) => {
   const caller = getRequestCaller(req)!;
   const workspaceId = safeText(req.body?.workspaceId, 80) || 'ws-default';

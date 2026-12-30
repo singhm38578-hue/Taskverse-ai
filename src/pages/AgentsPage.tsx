@@ -358,7 +358,7 @@ export function AgentsPage({
 
               <div className="mt-5 flex items-center justify-between">
                 <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                  {agent.modelPreference || 'gemini-helium'}
+                  {agent.modelPreference || 'gemini-3.5-flash-lite'}
                 </span>
                 <button
                   type="button"

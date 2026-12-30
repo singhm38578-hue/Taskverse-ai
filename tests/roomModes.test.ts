@@ -31,12 +31,12 @@ runTest('roomModePersonaDirective differentiates Business, Chill, and Study tone
   assert.match(study, /mentor|analogies|quiz/i);
 });
 
-runTest('runUnifiedRoomTurn uses single-call gemini-2.5-flash inside voiceEngine.ts', () => {
+runTest('runUnifiedRoomTurn uses single-call gemini-3.5-flash-lite inside voiceEngine.ts', () => {
   const src = fs.readFileSync('server/voiceEngine.ts', 'utf8');
   const start = src.indexOf('export async function runUnifiedRoomTurn');
   assert.ok(start !== -1, 'runUnifiedRoomTurn missing');
   const body = src.slice(start, start + 6000);
-  assert.match(body, /modelOverride:\s*'gemini-2\.5-flash'/);
+  assert.match(body, /modelOverride:\s*'gemini-3\.5-flash-lite'/);
   assert.match(body, /2–3 sentences/);
 });
 

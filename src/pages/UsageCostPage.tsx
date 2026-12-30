@@ -98,7 +98,7 @@ export function UsageCostPage({
   const rateLimitErrors = metrics?.rateLimitErrors ?? local429;
   const retryCount = metrics?.totalRetries ?? localRetries;
   const queueWaiting = metrics?.queueWaiting ?? providerStatus?.queueWaiting ?? 0;
-  const modelName = metrics?.model ?? providerStatus?.model ?? 'gemini-helium';
+  const modelName = metrics?.model ?? providerStatus?.model ?? 'gemini-3.5-flash-lite';
   const providerName = metrics?.provider ?? providerStatus?.provider ?? 'unconfigured';
   const totalInputTokens =
     metrics?.estimatedInputTokens ?? liveRecords.reduce((s, r) => s + r.estimatedInputTokens, 0);

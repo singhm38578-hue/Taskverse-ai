@@ -4116,7 +4116,7 @@ export function MeetingRoomPage({
             })}
           </div>
           <span className="hidden md:inline text-[11px] text-slate-400">
-            Single-call gemini-2.5-flash · {getRoomModeMeta(roomMode).subtitle}
+            Single-call gemini-3.5-flash-lite · {getRoomModeMeta(roomMode).subtitle}
           </span>
         </div>
       )}

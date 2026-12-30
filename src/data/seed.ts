@@ -30,7 +30,7 @@ export function createSpecializedAgents(workspaceId: string): AIAgent[] {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'demo_starter',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: '2026-12-10T09:15:00Z',
     },
     {
@@ -55,7 +55,7 @@ export function createSpecializedAgents(workspaceId: string): AIAgent[] {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'demo_starter',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: '2026-12-10T09:20:00Z',
     },
     {
@@ -80,7 +80,7 @@ export function createSpecializedAgents(workspaceId: string): AIAgent[] {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'demo_starter',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: '2026-12-10T09:25:00Z',
     },
     {
@@ -105,7 +105,7 @@ export function createSpecializedAgents(workspaceId: string): AIAgent[] {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'demo_starter',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: '2026-12-10T09:30:00Z',
     },
     {
@@ -130,7 +130,7 @@ export function createSpecializedAgents(workspaceId: string): AIAgent[] {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'demo_starter',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: '2026-12-10T09:35:00Z',
     },
     {
@@ -155,7 +155,7 @@ export function createSpecializedAgents(workspaceId: string): AIAgent[] {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'demo_starter',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: '2026-12-11T14:20:00Z',
     },
     {
@@ -180,7 +180,7 @@ export function createSpecializedAgents(workspaceId: string): AIAgent[] {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'demo_starter',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: '2026-12-11T14:30:00Z',
     },
     {
@@ -205,7 +205,7 @@ export function createSpecializedAgents(workspaceId: string): AIAgent[] {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'demo_starter',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: '2026-12-11T14:40:00Z',
     },
   ];
@@ -786,7 +786,7 @@ export function migrateToPhase2(raw: Partial<AppState>): AppState {
           Array.isArray(a.capabilities) && a.capabilities.length > 0
             ? a.capabilities
             : ['Structured drafting', 'Role-scoped analysis'],
-        modelPreference: a.modelPreference || 'gemini-helium',
+        modelPreference: a.modelPreference || 'gemini-3.5-flash-lite',
       }))
     : [];
 

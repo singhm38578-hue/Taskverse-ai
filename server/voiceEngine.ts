@@ -863,7 +863,7 @@ export async function runTeamMeetingTurn(input: {
     operation: input.turnKind === 'manager_summary' ? 'voice_meeting_summary' : 'voice_meeting_turn',
     timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 55_000),
     maxOutputTokens,
-    modelOverride: input.turnKind !== 'manager_summary' ? 'gemini-2.5-flash' : undefined,
+    modelOverride: input.turnKind !== 'manager_summary' ? 'gemini-3.5-flash-lite' : undefined,
     input: prompt,
     systemInstruction,
     label: `Meeting turn (${speakerName})`,
@@ -1513,7 +1513,7 @@ export interface UnifiedRoomTurnItem {
 }
 
 /**
- * Single-call multi-agent room turn using gemini-2.5-flash.
+ * Single-call multi-agent room turn using gemini-3.5-flash-lite.
  * Every active participating agent responds together in ONE fast API request
  * with short, natural 2–3 sentence conversational turns adapted to roomMode.
  */
@@ -1611,7 +1611,7 @@ export async function runUnifiedRoomTurn(input: {
     workspaceId: input.workspaceId || 'ws-default',
     agentName: `Room (${mode})`,
     operation: 'voice_meeting_turn',
-    modelOverride: 'gemini-2.5-flash',
+    modelOverride: 'gemini-3.5-flash-lite',
     timeoutMs: Math.max(REQUEST_TIMEOUT_MS, 45_000),
     maxOutputTokens,
     input: prompt,

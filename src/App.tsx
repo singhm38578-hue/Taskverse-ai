@@ -428,7 +428,7 @@ export default function App() {
         setProviderStatus({
           configured: false,
           provider: 'unconfigured',
-          model: 'gemini-helium',
+          model: 'gemini-3.5-flash-lite',
           message: 'Unable to reach /api/ai/status. Server may be restarting.',
           rateLimitPerHour: 25,
           timeoutSeconds: 35,
@@ -454,7 +454,7 @@ export default function App() {
           setProviderStatus({
             configured: false,
             provider: 'unconfigured',
-            model: 'gemini-helium',
+            model: 'gemini-3.5-flash-lite',
             message: 'Unable to reach /api/ai/status. Server may be restarting.',
             rateLimitPerHour: 25,
             timeoutSeconds: 35,
@@ -1694,7 +1694,7 @@ export default function App() {
                 operation: 'manager_plan',
                 agentName: 'AI Team Manager',
                 provider: mode === 'live' ? 'gemini' : 'demo_simulated',
-                model: mode === 'live' ? providerStatus?.model || 'gemini-helium' : 'demo-planner-v2',
+                model: mode === 'live' ? providerStatus?.model || 'gemini-3.5-flash-lite' : 'demo-planner-v2',
                 isSimulated: mode !== 'live',
                 estimatedInputTokens: 0,
                 estimatedOutputTokens: 0,
@@ -1997,7 +1997,7 @@ export default function App() {
           planId: task.planId,
           status: isRetry ? 'Retried' : 'Started',
           provider: mode === 'live' ? 'gemini' : 'demo_simulated',
-          model: mode === 'live' ? 'gemini-helium' : 'demo-simulator-v2',
+          model: mode === 'live' ? 'gemini-3.5-flash-lite' : 'demo-simulator-v2',
           isSimulated: mode !== 'live',
           message: `Attempt #${nextAttempt} started (${mode === 'live' ? 'Live AI Engine' : 'Simulated Demo'}).`,
           timestamp: new Date().toISOString(),
@@ -2315,7 +2315,7 @@ export default function App() {
         workspaceId: task.workspaceId,
         operation: 'agent_execution',
         provider: mode === 'live' ? 'gemini' : 'demo_simulated',
-        model: mode === 'live' ? 'gemini-helium' : 'demo-simulator-v2',
+        model: mode === 'live' ? 'gemini-3.5-flash-lite' : 'demo-simulator-v2',
         isSimulated: mode !== 'live',
         estimatedInputTokens: 0,
         estimatedOutputTokens: 0,
@@ -2355,7 +2355,7 @@ export default function App() {
             planId: task.planId,
             status: 'Failed',
             provider: mode === 'live' ? 'gemini' : 'demo_simulated',
-            model: mode === 'live' ? 'gemini-helium' : 'demo-simulator-v2',
+            model: mode === 'live' ? 'gemini-3.5-flash-lite' : 'demo-simulator-v2',
             isSimulated: mode !== 'live',
             message: 'Execution failed; task is eligible for retry.',
             errorDetail: errorMsg,
@@ -2426,7 +2426,7 @@ export default function App() {
       requiresApprovalForExternal: p.requiresApprovalForExternal,
       status: 'Ready',
       source: 'team_builder',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: new Date().toISOString(),
     }));
 
@@ -2478,7 +2478,7 @@ export default function App() {
           requiresApprovalForExternal: true,
           status: 'Ready',
           source: 'team_builder',
-          modelPreference: 'gemini-helium',
+          modelPreference: 'gemini-3.5-flash-lite',
           createdAt: now,
         });
       }
@@ -2743,7 +2743,7 @@ export default function App() {
         requiresApprovalForExternal: true,
         status: 'Ready',
         source: 'team_builder',
-        modelPreference: 'gemini-helium',
+        modelPreference: 'gemini-3.5-flash-lite',
         communicationStyle: input.communicationStyle?.trim() || undefined,
         createdAt: now,
       };
@@ -2952,7 +2952,7 @@ export default function App() {
         : ['Read workspace state', 'Draft deliverables'],
       status: 'Ready',
       source: 'custom',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: new Date().toISOString(),
     };
     setState((prev) => ({
@@ -2964,7 +2964,7 @@ export default function App() {
         action: `Created custom agent: ${data.name}`,
         category: 'Agent',
         outcome: 'Allowed',
-        detail: `Role: ${data.role} · Model: gemini-helium`,
+        detail: `Role: ${data.role} · Model: gemini-3.5-flash-lite`,
       }),
     }));
     notify('success', `Custom agent "${data.name}" created.`);
@@ -3022,7 +3022,7 @@ export default function App() {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'marketplace',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: new Date().toISOString(),
     };
     setState((prev) => ({
@@ -3067,7 +3067,7 @@ export default function App() {
       requiresApprovalForExternal: true,
       status: 'Ready',
       source: 'marketplace',
-      modelPreference: 'gemini-helium',
+      modelPreference: 'gemini-3.5-flash-lite',
       createdAt: new Date().toISOString(),
     };
 

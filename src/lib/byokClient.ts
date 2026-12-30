@@ -9,7 +9,7 @@ export const BYOK_STORAGE_KEYS = {
   meta: 'taskverse_byok_meta_v1',
 } as const;
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_GROQ_MODEL = 'llama-3.3-70b-versatile';
 
 export const QUOTA_FALLBACK_MESSAGE =
@@ -20,11 +20,8 @@ export const GROQ_KEY_GUIDE_URL = 'https://console.groq.com/keys';
 
 const DEPRECATED_GEMINI_MODEL_RE = /(?:^|\/)gemini-(?:1\.0|1\.5|2\.0|pro(?:-vision)?$)/i;
 const SAFE_GEMINI_LITE_PREFERENCES = [
-  'gemini-helium',
   'gemini-3.5-flash-lite',
   'gemini-3-flash-preview',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
 ];
 
 const BYOK_MIN_DELAY_MS = 250;

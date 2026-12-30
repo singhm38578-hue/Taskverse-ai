@@ -16,10 +16,10 @@ const DEPRECATED_MODELS = new Set([
 
 function resolveModelName(): string {
   const raw = (process.env.GEMINI_MODEL || process.env.AI_MODEL || '').trim();
-  if (!raw) return 'gemini-helium';
+  if (!raw) return 'gemini-3.5-flash-lite';
   if (DEPRECATED_MODELS.has(raw.toLowerCase())) {
-    console.warn(`[AI] Configured model "${raw}" is deprecated; falling back to gemini-helium.`);
-    return 'gemini-helium';
+    console.warn(`[AI] Configured model "${raw}" is deprecated; falling back to gemini-3.5-flash-lite.`);
+    return 'gemini-3.5-flash-lite';
   }
   return raw;
 }
