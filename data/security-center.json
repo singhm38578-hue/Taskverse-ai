@@ -1,6 +1,102 @@
 {
   "events": [
     {
+      "id": "sec-1798699262934-7130",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "POST /api/doctor/incidents",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:41:02.934Z"
+    },
+    {
+      "id": "sec-1798699262916-8b1e",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "POST /api/doctor/scan",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:41:02.916Z"
+    },
+    {
+      "id": "sec-1798699262895-6eb2",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/doctor/state",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:41:02.895Z"
+    },
+    {
+      "id": "sec-1798699239346-bbb5",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/social/state",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:40:39.346Z"
+    },
+    {
+      "id": "sec-1798699239340-6123",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/ai/metrics",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:40:39.340Z"
+    },
+    {
+      "id": "sec-1798699239335-7b2b",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/byok/status",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:40:39.335Z"
+    },
+    {
+      "id": "sec-1798699239331-1ce5",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/hub/state",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:40:39.331Z"
+    },
+    {
+      "id": "sec-1798699239323-d030",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "POST /api/meeting/room-turn",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:40:39.324Z"
+    },
+    {
       "id": "sec-1798646093313-8f25",
       "actorName": "Unauthenticated Caller",
       "actorRole": "Anonymous",

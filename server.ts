@@ -5874,6 +5874,23 @@ app.post('/api/meeting/extract-intelligence', requireVerifiedAuth, async (req: R
 const guestRoastBuckets = new Map<string, number[]>();
 const GUEST_ROAST_LIMIT = 8;
 const GUEST_ROAST_WINDOW_MS = 15 * 60 * 1000;
+const MAX_GUEST_ROAST_BUCKETS = 10_000;
+
+function pruneGuestRoastBuckets(now: number): void {
+  for (const [key, timestamps] of guestRoastBuckets) {
+    const active = timestamps.filter((t) => now - t < GUEST_ROAST_WINDOW_MS);
+    if (active.length === 0) {
+      guestRoastBuckets.delete(key);
+    } else if (active.length !== timestamps.length) {
+      guestRoastBuckets.set(key, active);
+    }
+  }
+  while (guestRoastBuckets.size >= MAX_GUEST_ROAST_BUCKETS) {
+    const oldestKey = guestRoastBuckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    guestRoastBuckets.delete(oldestKey);
+  }
+}
 
 app.post('/api/meeting/roast', async (req: Request, res: Response) => {
   const idea = typeof req.body?.idea === 'string' ? req.body.idea.trim().slice(0, 800) : '';
@@ -5911,6 +5928,9 @@ app.post('/api/meeting/roast', async (req: Request, res: Response) => {
         error: 'Guest demo roast limit reached (8 per 15 min). Please wait a few minutes or sign in.',
       });
       return;
+    }
+    if (!guestRoastBuckets.has(ipKey) && guestRoastBuckets.size >= MAX_GUEST_ROAST_BUCKETS) {
+      pruneGuestRoastBuckets(now);
     }
     recent.push(now);
     guestRoastBuckets.set(ipKey, recent);
