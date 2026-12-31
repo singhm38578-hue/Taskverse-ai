@@ -182,8 +182,8 @@ export interface WorkspaceInvitation {
   role: WorkspaceRole;
   invitedBy: string;
   status: 'Pending In-App' | 'Accepted' | 'Rejected' | 'Revoked';
-  deliveryMode: 'in_app_only';
-  emailSent: false;
+  deliveryMode: 'in_app_only' | 'email_and_in_app';
+  emailSent: boolean;
   resendCount: number;
   createdAt: string;
   respondedAt?: string;

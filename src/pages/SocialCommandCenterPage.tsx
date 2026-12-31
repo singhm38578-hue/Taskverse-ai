@@ -94,6 +94,7 @@ const PLATFORM_LABEL: Record<SocialPlatformId, string> = {
 export function SocialCommandCenterPage({
   workspaceId,
   actorRole,
+  isAuthenticated = true,
   getAuthHeaders,
   agents,
   onCreateAgent,
@@ -102,6 +103,7 @@ export function SocialCommandCenterPage({
 }: {
   workspaceId: string;
   actorRole: WorkspaceRole;
+  isAuthenticated?: boolean;
   getAuthHeaders: () => Promise<Record<string, string>>;
   agents: AIAgent[];
   onCreateAgent: (data: {
@@ -175,6 +177,12 @@ export function SocialCommandCenterPage({
   }, []);
 
   const loadState = useCallback(async () => {
+    if (!isAuthenticated) {
+      setSnapshot(null);
+      setLoadError('Sign in to access your Social Media Command Center workspace.');
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setLoadError(null);
     try {
@@ -191,7 +199,7 @@ export function SocialCommandCenterPage({
     } finally {
       setLoading(false);
     }
-  }, [getAuthHeaders, workspaceId]);
+  }, [getAuthHeaders, isAuthenticated, workspaceId]);
 
   useEffect(() => {
     void loadState();

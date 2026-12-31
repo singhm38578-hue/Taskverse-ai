@@ -564,6 +564,10 @@ export function MeetingRoomPage({
 
   // Load workspace-scoped meeting history
   const loadHistory = useCallback(async () => {
+    if (!user) {
+      setHistory([]);
+      return;
+    }
     try {
       const hdrs = await getAuthHeaders();
       const res = await fetch(
@@ -577,7 +581,7 @@ export function MeetingRoomPage({
     } catch {
       // ignore if unauthenticated/offline
     }
-  }, [getAuthHeaders, workspace.id]);
+  }, [getAuthHeaders, user, workspace.id]);
 
   useEffect(() => {
     void loadHistory();
@@ -585,6 +589,7 @@ export function MeetingRoomPage({
 
   // Load workspace-scoped agent avatar identities & personalities
   useEffect(() => {
+    if (!user) return;
     let alive = true;
     (async () => {
       try {
@@ -611,7 +616,7 @@ export function MeetingRoomPage({
     return () => {
       alive = false;
     };
-  }, [getAuthHeaders, workspace.id]);
+  }, [getAuthHeaders, user, workspace.id]);
 
   const getAgentIdentity = useCallback(
     (ag: AIAgent) => resolveAgentIdentity(ag, identitiesMap[ag.id] || null),

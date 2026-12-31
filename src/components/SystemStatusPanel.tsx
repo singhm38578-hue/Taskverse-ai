@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { CheckCircle2, CloudOff, Loader2, ShieldAlert } from 'lucide-react';
+import { appCheck } from '../lib/firebase';
 import { ProviderHealthInfo } from '../types';
 
 export type SubsystemState = 'pass' | 'warn' | 'fail' | 'checking';
@@ -57,6 +59,28 @@ export function SystemStatusPanel({
   providerStatus: ProviderHealthInfo | null;
   schedulerActive: boolean;
 }) {
+  const [emailStatus, setEmailStatus] = useState<'checking' | 'not_configured' | 'configured_unverified' | 'error'>('checking');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((d: { emailDeliveryStatus?: string }) => {
+        if (!active) return;
+        setEmailStatus(
+          d.emailDeliveryStatus === 'configured_unverified'
+            ? 'configured_unverified'
+            : 'not_configured'
+        );
+      })
+      .catch(() => {
+        if (active) setEmailStatus('error');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const micSupported =
     typeof window !== 'undefined' &&
     Boolean(window.SpeechRecognition || window.webkitSpeechRecognition) &&
@@ -103,6 +127,23 @@ export function SystemStatusPanel({
         : providerStatus.configured
         ? `AI Engine (${providerStatus.model})`
         : providerStatus.message || 'Unconfigured',
+    },
+    {
+      label: 'Email Delivery',
+      state: emailStatus === 'checking' ? 'checking' : emailStatus === 'configured_unverified' ? 'warn' : 'warn',
+      detail:
+        emailStatus === 'checking'
+          ? 'Checking /api/health…'
+          : emailStatus === 'configured_unverified'
+          ? 'Provider key set (unverified until first send)'
+          : 'In-app invites only — add Resend/SendGrid key to send email',
+    },
+    {
+      label: 'Firebase App Check',
+      state: appCheck ? 'pass' : 'warn',
+      detail: appCheck
+        ? 'reCAPTCHA Enterprise initialized'
+        : 'Site key unset (VITE_FIREBASE_APP_CHECK_SITE_KEY)',
     },
     {
       label: 'Microphone',

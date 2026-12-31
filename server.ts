@@ -181,6 +181,10 @@ import {
 } from './server/socialMediaPublisher.ts';
 import { generateSocialContentWithAI } from './server/socialMediaAI.ts';
 import {
+  getEmailServiceHealth,
+  sendWorkspaceInvitationEmail,
+} from './server/emailService.ts';
+import {
   createWebhook,
   deleteWebhook,
   getIntegrationsStatus,
@@ -690,29 +694,11 @@ async function probeFirestoreHealth(): Promise<{ connected: boolean; status: str
   }
 }
 
-function getEmailDeliveryHealth(): {
-  connected: boolean;
-  configured: boolean;
-  status: 'not_configured' | 'configured_unverified';
-} {
-  const configured = Boolean(
-    process.env.SMTP_HOST?.trim() ||
-      process.env.SENDGRID_API_KEY?.trim() ||
-      process.env.RESEND_API_KEY?.trim()
-  );
-  // Never claim emailDeliveryConnected: true without a verified working provider check.
-  return {
-    connected: false,
-    configured,
-    status: configured ? 'configured_unverified' : 'not_configured',
-  };
-}
-
 app.get('/api/health', async (req: Request, res: Response) => {
   const callerUid = await resolveOptionalCallerUid(req);
   const aiStatus = getProviderStatus(callerUid);
   const fbHealth = await probeFirestoreHealth();
-  const emailHealth = getEmailDeliveryHealth();
+  const emailHealth = getEmailServiceHealth();
   res.json({
     status: 'ok',
     authMode: 'Firebase Auth (RS256 verified) + Local scrypt session',
@@ -728,8 +714,74 @@ app.get('/api/health', async (req: Request, res: Response) => {
     firebaseStatus: fbHealth.status,
     emailDeliveryConnected: emailHealth.connected,
     emailDeliveryConfigured: emailHealth.configured,
+    emailDeliveryProvider: emailHealth.provider,
     emailDeliveryStatus: emailHealth.status,
     timestamp: new Date().toISOString(),
+  });
+});
+
+// Transactional workspace invitation email delivery (Admin/Owner only; honest 503 in-app fallback when unconfigured)
+app.post('/api/invitations/send-email', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  const toEmail = safeText(req.body?.email, 160);
+  const toName = safeText(req.body?.name, 80);
+  const workspaceName = safeText(req.body?.workspaceName, 100) || 'Workspace';
+  const rawRole = safeText(req.body?.role, 24);
+  const role: 'Admin' | 'Manager' | 'Member' =
+    rawRole === 'Admin' || rawRole === 'Manager' ? rawRole : 'Member';
+
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (actorRole !== 'Owner' && actorRole !== 'Admin') {
+    res.status(403).json({
+      code: 'ROLE_FORBIDDEN',
+      error: 'Only Workspace Owners and Admins can send invitation emails.',
+    });
+    return;
+  }
+
+  const appUrl =
+    (process.env.APP_URL || '').trim() ||
+    `${req.protocol}://${req.get('host') || 'taskverse-ai-365799447579.asia-southeast1.run.app'}`;
+
+  const result = await sendWorkspaceInvitationEmail({
+    toEmail,
+    toName,
+    workspaceName,
+    role,
+    inviterName: caller.name || caller.email || 'Workspace Admin',
+    appUrl,
+    userId: caller.uid,
+    workspaceId,
+  });
+
+  if (!result.sent) {
+    res.status(result.statusCode).json({
+      ok: false,
+      sent: false,
+      deliveryMode: result.deliveryMode,
+      provider: result.provider,
+      code: result.code,
+      error: result.error,
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    sent: true,
+    deliveryMode: result.deliveryMode,
+    provider: result.provider,
+    messageId: result.messageId,
   });
 });
 

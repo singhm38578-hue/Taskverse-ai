@@ -665,10 +665,38 @@ export function CollaborationHubPage({
           timezone: invTimezone,
         }),
       });
+      const savedName = invName.trim();
+      const savedEmail = invEmail.trim();
+      const savedRole = invRole;
       if (data.state) setHubState({ ...data.state, effectiveRole });
       setInvName('');
       setInvEmail('');
-      onNotify('success', 'In-app invitation queued. No email was sent (no outbound provider configured).');
+      // Attempt transactional email delivery when RESEND_API_KEY/SENDGRID_API_KEY is configured
+      try {
+        const hdrs = await getAuthHeaders();
+        const emailRes = await fetch('/api/invitations/send-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...hdrs },
+          credentials: 'include',
+          body: JSON.stringify({
+            workspaceId: activeHubWsId,
+            email: savedEmail,
+            name: savedName,
+            workspaceName: data.state?.workspace?.name || workspaceName || 'Workspace',
+            role: savedRole,
+          }),
+        });
+        const emailJson = await emailRes.json().catch(() => ({}));
+        if (emailRes.ok && emailJson.sent) {
+          onNotify('success', `Invitation created and email sent to ${savedEmail} via ${emailJson.provider}.`);
+        } else if (emailJson.code === 'EMAIL_NOT_CONFIGURED' || emailRes.status === 503) {
+          onNotify('info', 'In-app invitation saved. Email not sent (RESEND_API_KEY or SENDGRID_API_KEY not configured).');
+        } else {
+          onNotify('warning', `In-app invitation saved, but email delivery failed: ${emailJson.error || `HTTP ${emailRes.status}`}`);
+        }
+      } catch {
+        onNotify('info', 'In-app invitation saved. Email delivery could not be reached.');
+      }
     } catch (err) {
       onNotify('warning', err instanceof Error ? err.message : 'Could not create invitation.');
     } finally {

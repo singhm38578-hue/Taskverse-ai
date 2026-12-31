@@ -4499,19 +4499,59 @@ export default function App() {
         resendCount: 0,
         createdAt: json.createdAt,
       };
+      let emailSent = false;
+      let emailDetail = 'Email NOT sent (no outbound provider configured).';
+      let notifyTone: 'success' | 'info' | 'warning' = 'info';
+      let notifyMsg = `In-app invitation recorded for ${inv.name}. No email was sent.`;
+      try {
+        const hdrs = await getAuthHeaders();
+        const emailRes = await fetch('/api/invitations/send-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...hdrs },
+          credentials: 'include',
+          body: JSON.stringify({
+            workspaceId: activeWorkspace.id,
+            email: inv.email,
+            name: inv.name,
+            workspaceName: activeWorkspace.name,
+            role: inv.role,
+          }),
+        });
+        const emailJson = await emailRes.json().catch(() => ({}));
+        if (emailRes.ok && emailJson.sent) {
+          emailSent = true;
+          emailDetail = `Email sent via ${emailJson.provider}.`;
+          notifyTone = 'success';
+          notifyMsg = `Invitation created and email sent to ${inv.email}.`;
+        } else if (emailJson.code !== 'EMAIL_NOT_CONFIGURED' && emailRes.status !== 503) {
+          emailDetail = `Email delivery failed: ${emailJson.error || `HTTP ${emailRes.status}`}`;
+          notifyTone = 'warning';
+          notifyMsg = `In-app invitation saved for ${inv.name}, but email failed.`;
+        }
+      } catch {
+        emailDetail = 'Email delivery endpoint unreachable; saved in-app only.';
+      }
+      const finalizedInv: WorkspaceInvitation = {
+        ...inv,
+        emailSent,
+        deliveryMode: emailSent ? 'email_and_in_app' : 'in_app_only',
+        status: 'Pending In-App',
+      };
       setState((prev) => ({
         ...prev,
-        invitations: [inv, ...prev.invitations],
+        invitations: [finalizedInv, ...prev.invitations],
         auditLogs: appendAudit(prev, {
           actor: actorName,
           actorRole,
-          action: `Recorded in-app invitation for ${inv.email}`,
+          action: emailSent
+            ? `Sent invitation email to ${finalizedInv.email}`
+            : `Recorded in-app invitation for ${finalizedInv.email}`,
           category: 'Team',
-          outcome: 'Recorded',
-          detail: `Role: ${inv.role} · Email NOT sent (no provider configured).`,
+          outcome: emailSent ? 'Allowed' : 'Recorded',
+          detail: `Role: ${finalizedInv.role} · ${emailDetail}`,
         }),
       }));
-      notify('info', `In-app invitation recorded for ${inv.name}. No email was sent.`);
+      notify(notifyTone, notifyMsg);
       return null;
     } catch {
       return 'Server unreachable while creating invitation.';
@@ -5493,6 +5533,7 @@ export default function App() {
         <SocialCommandCenterPage
           workspaceId={effectiveApiWorkspaceId}
           actorRole={actorRole}
+          isAuthenticated={Boolean(user)}
           getAuthHeaders={getAuthHeaders}
           agents={wsAgents}
           onCreateAgent={handleCreateCustomAgent}

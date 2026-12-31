@@ -1,6 +1,90 @@
 {
   "events": [
     {
+      "id": "sec-1798700542514-b89d",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/social/state?workspaceId=ws-studio-north",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T07:02:22.514Z"
+    },
+    {
+      "id": "sec-1798700540451-d93f",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/agents/identities?workspaceId=ws-studio-north",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T07:02:20.451Z"
+    },
+    {
+      "id": "sec-1798700540445-fc0a",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/meeting/history?workspaceId=ws-studio-north",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T07:02:20.445Z"
+    },
+    {
+      "id": "sec-1798700525603-7371",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/social/state?workspaceId=ws-studio-north",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T07:02:05.603Z"
+    },
+    {
+      "id": "sec-1798700523553-40e5",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/agents/identities?workspaceId=ws-studio-north",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T07:02:03.553Z"
+    },
+    {
+      "id": "sec-1798700523550-f4ae",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "GET /api/meeting/history?workspaceId=ws-studio-north",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T07:02:03.550Z"
+    },
+    {
+      "id": "sec-1798700324927-e453",
+      "actorName": "Unauthenticated Caller",
+      "actorRole": "Anonymous",
+      "eventType": "unauthorized_access",
+      "severity": "warning",
+      "target": "POST /api/invitations/send-email",
+      "detail": "Blocked unauthenticated request to a protected endpoint (401).",
+      "ipHash": "060eff10c462",
+      "outcome": "blocked",
+      "timestamp": "2026-12-31T06:58:44.927Z"
+    },
+    {
       "id": "sec-1798699262934-7130",
       "actorName": "Unauthenticated Caller",
       "actorRole": "Anonymous",
