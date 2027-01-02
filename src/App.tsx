@@ -285,10 +285,42 @@ function readInitialRoute(): PageRoute {
   return VALID_ROUTES.includes(pathRoute) ? pathRoute : 'landing';
 }
 
+let uniqueIdCounter = 0;
+function makeUniqueId(prefix: string): string {
+  uniqueIdCounter += 1;
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${Date.now()}-${uniqueIdCounter}-${rand}`;
+}
+
+function dedupeEntityIds<T extends { id: string }>(items: T[], prefix: string): T[] {
+  const seen = new Set<string>();
+  let changed = false;
+  const next = items.map((item) => {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      return item;
+    }
+    changed = true;
+    const freshId = makeUniqueId(prefix);
+    seen.add(freshId);
+    return { ...item, id: freshId };
+  });
+  return changed ? next : items;
+}
+
 function loadPersistedState(): AppState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    const base = raw ? migrateToPhase2(JSON.parse(raw) as Partial<AppState>) : createInitialState();
+    const migrated = raw ? migrateToPhase2(JSON.parse(raw) as Partial<AppState>) : createInitialState();
+    const base: AppState = {
+      ...migrated,
+      agents: dedupeEntityIds(migrated.agents, 'ag-custom'),
+      auditLogs: dedupeEntityIds(migrated.auditLogs, 'aud'),
+      notifications: dedupeEntityIds(migrated.notifications, 'ntf'),
+    };
     const prefsRaw = window.localStorage.getItem(UI_PREFS_KEY);
     if (prefsRaw) {
       const prefs = JSON.parse(prefsRaw) as Partial<AppSettings>;
@@ -1231,7 +1263,7 @@ export default function App() {
     entry: Omit<AuditLogEntry, 'id' | 'workspaceId' | 'timestamp'>
   ): AuditLogEntry[] => [
     {
-      id: `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: makeUniqueId('aud'),
       workspaceId: prev.activeWorkspaceId,
       timestamp: new Date().toISOString(),
       ...entry,
@@ -1244,7 +1276,7 @@ export default function App() {
     entry: Omit<WorkspaceNotification, 'id' | 'workspaceId' | 'read' | 'createdAt'>
   ): WorkspaceNotification[] => [
     {
-      id: `ntf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: makeUniqueId('ntf'),
       workspaceId: prev.activeWorkspaceId,
       read: false,
       createdAt: new Date().toISOString(),
@@ -2459,7 +2491,7 @@ export default function App() {
       const existing = r.existingAgentId
         ? state.agents.find((a) => a.id === r.existingAgentId)
         : undefined;
-      const agentId = existing ? existing.id : `ag-tm-${Date.now()}-${idx}`;
+      const agentId = existing ? existing.id : makeUniqueId(`ag-tm-${idx}`);
       if (!existing) {
         newAgents.push({
           id: agentId,
@@ -2722,7 +2754,7 @@ export default function App() {
         isLeader: Boolean(input.setAsLeader),
       };
     } else {
-      const agentId = `ag-tm-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const agentId = makeUniqueId('ag-tm');
       const caps = input.capabilities.filter((c) => c.trim().length > 0);
       newAgent = {
         id: agentId,
@@ -2942,7 +2974,7 @@ export default function App() {
     requiresApprovalForExternal: boolean;
   }) => {
     const newAgent: AIAgent = {
-      id: `ag-custom-${Date.now()}`,
+      id: makeUniqueId('ag-custom'),
       workspaceId: activeWorkspace.id,
       ...data,
       responsibilities: [data.description],
@@ -3006,7 +3038,7 @@ export default function App() {
 
   const handleInstallTemplate = (tpl: MarketplaceTemplate) => {
     const newAgent: AIAgent = {
-      id: `ag-tpl-${Date.now()}`,
+      id: makeUniqueId('ag-tpl'),
       workspaceId: activeWorkspace.id,
       name: tpl.name,
       role: tpl.role,
@@ -3051,7 +3083,7 @@ export default function App() {
   }) => {
     const cleanRole = assignedRole.trim() || marketplaceAgent.role;
     const newAgent: AIAgent = {
-      id: `ag-mkt-${Date.now()}`,
+      id: makeUniqueId('ag-mkt'),
       workspaceId: activeWorkspace.id,
       name: marketplaceAgent.name,
       role: cleanRole,
@@ -5664,6 +5696,10 @@ export default function App() {
           workspaceId={effectiveApiWorkspaceId}
           engineState={wfEngine}
           actorRole={actorRole}
+          agents={wsAgents}
+          providerStatus={providerStatus}
+          getAuthHeaders={getAuthHeaders}
+          onSaveWorkflow={handleSaveWorkflowP4}
           onOpenInBuilder={(wfId) => {
             setBuilderWorkflowId(wfId);
             navigate('automation');

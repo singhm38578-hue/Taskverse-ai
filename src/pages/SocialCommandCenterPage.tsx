@@ -8,9 +8,11 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Edit3,
   ExternalLink,
   History,
   Link2,
+  List,
   Loader2,
   Pause,
   Play,
@@ -26,6 +28,16 @@ import {
 } from 'lucide-react';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { CopyPromptButton } from '../components/CopyPromptButton';
+import { SocialConnectUrlCard } from '../components/SocialConnectUrlCard';
+import { SocialCalendarView } from '../components/SocialCalendarView';
+import {
+  COMMON_TIMEZONES,
+  SOCIAL_MANUAL_COMPOSE_URLS,
+  formatPostExportText,
+  formatScheduledInTimezone,
+  getBrowserTimezone,
+  zonedDateTimeToIso,
+} from '../lib/socialProfileParser';
 import type {
   AIAgent,
   PageRoute,
@@ -147,16 +159,30 @@ export function SocialCommandCenterPage({
   const [draftScheduleTimes, setDraftScheduleTimes] = useState<Record<number, string>>({});
 
   const [showManualForm, setShowManualForm] = useState(false);
-  const [manualPlatform, setManualPlatform] = useState<SocialPlatformId>('linkedin');
+  const [manualPlatforms, setManualPlatforms] = useState<SocialPlatformId[]>(['linkedin']);
   const [manualTitle, setManualTitle] = useState('');
   const [manualContent, setManualContent] = useState('');
   const [manualHashtags, setManualHashtags] = useState('');
   const [manualMediaUrl, setManualMediaUrl] = useState('');
-  const [manualScheduleAt, setManualScheduleAt] = useState('');
+  const [scheduleTimezone, setScheduleTimezone] = useState<string>(() => getBrowserTimezone());
+  const [manualScheduleDate, setManualScheduleDate] = useState('');
+  const [manualScheduleTime, setManualScheduleTime] = useState('10:00');
   const [manualAccountId, setManualAccountId] = useState('');
 
+  const [calendarView, setCalendarView] = useState<'list' | 'calendar'>('list');
   const [statusFilter, setStatusFilter] = useState<'all' | SocialPostStatus>('all');
   const [platformFilter, setPlatformFilter] = useState<'all' | SocialPlatformId>('all');
+
+  const [confirmDisconnect, setConfirmDisconnect] = useState<{ id: string; name: string } | null>(null);
+  const [previewPublishPost, setPreviewPublishPost] = useState<SocialPostItem | null>(null);
+  const [editingPost, setEditingPost] = useState<SocialPostItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editContent, setEditContent] = useState('');
+  const [editHashtags, setEditHashtags] = useState('');
+  const [editMediaUrl, setEditMediaUrl] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editTime, setEditTime] = useState('10:00');
+  const [editTimezone, setEditTimezone] = useState<string>(() => getBrowserTimezone());
 
   const [recName, setRecName] = useState('');
   const [recTopic, setRecTopic] = useState('');
@@ -425,36 +451,133 @@ export function SocialCommandCenterPage({
       notify('Post content is required.', 'warning');
       return;
     }
+    if (manualPlatforms.length === 0) {
+      notify('Select at least one target platform.', 'warning');
+      return;
+    }
+    let scheduledAtIso: string | undefined;
+    if (manualScheduleDate) {
+      const converted = zonedDateTimeToIso(manualScheduleDate, manualScheduleTime || '10:00', scheduleTimezone);
+      if (!converted) {
+        notify('Please pick a valid schedule date and time.', 'warning');
+        return;
+      }
+      scheduledAtIso = converted;
+    }
     setBusyKey('manual-post');
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/social/posts', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspaceId,
-          platform: manualPlatform,
-          accountId: manualAccountId || undefined,
-          title: manualTitle.trim() || undefined,
-          content: manualContent.trim(),
-          hashtags: manualHashtags.split(/[\s,]+/).map((h) => h.replace(/^#*/, '')).filter(Boolean),
-          mediaUrl: manualMediaUrl.trim() || undefined,
-          scheduledAt: manualScheduleAt ? new Date(manualScheduleAt).toISOString() : undefined,
-          requiresApproval: true,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error || 'Could not create post.');
-      setManualTitle('');
-      setManualContent('');
-      setManualHashtags('');
-      setManualMediaUrl('');
-      setManualScheduleAt('');
-      setShowManualForm(false);
-      notify('Post saved with approval-before-publishing enabled.', 'success');
+      const tags = manualHashtags.split(/[\s,]+/).map((h) => h.replace(/^#*/, '')).filter(Boolean);
+      const saved: string[] = [];
+      const failed: string[] = [];
+      for (const pid of manualPlatforms) {
+        const accountForPlatform =
+          manualPlatforms.length === 1 && manualAccountId
+            ? manualAccountId
+            : snapshot?.accounts.find((a) => a.platform === pid && a.status === 'connected')?.id;
+        const res = await fetch('/api/social/posts', {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspaceId,
+            platform: pid,
+            accountId: accountForPlatform || undefined,
+            title: manualTitle.trim() || undefined,
+            content: manualContent.trim(),
+            hashtags: tags,
+            mediaUrl: manualMediaUrl.trim() || undefined,
+            scheduledAt: scheduledAtIso,
+            requiresApproval: true,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          saved.push(PLATFORM_LABEL[pid]);
+        } else {
+          failed.push(`${PLATFORM_LABEL[pid]}: ${data?.error || 'Could not save.'}`);
+        }
+      }
+      if (saved.length > 0) {
+        setManualTitle('');
+        setManualContent('');
+        setManualHashtags('');
+        setManualMediaUrl('');
+        setManualScheduleDate('');
+        setShowManualForm(false);
+        notify(`Saved draft for approval on: ${saved.join(', ')}.`, 'success');
+      }
+      if (failed.length > 0) {
+        notify(failed.join(' | '), 'warning');
+      }
       await loadState();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save post.', 'warning');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const openEditPost = (post: SocialPostItem) => {
+    setEditingPost(post);
+    setEditTitle(post.title || '');
+    setEditContent(post.content);
+    setEditHashtags(post.hashtags.join(', '));
+    setEditMediaUrl(post.mediaUrl || '');
+    setEditTimezone(scheduleTimezone);
+    if (post.scheduledAt) {
+      const dt = new Date(post.scheduledAt);
+      if (!Number.isNaN(dt.getTime())) {
+        try {
+          setEditDate(
+            new Intl.DateTimeFormat('en-CA', { timeZone: scheduleTimezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(dt)
+          );
+          const hm = new Intl.DateTimeFormat('en-GB', { timeZone: scheduleTimezone, hour: '2-digit', minute: '2-digit', hour12: false }).format(dt);
+          setEditTime(hm.slice(0, 5));
+        } catch {
+          setEditDate(dt.toISOString().slice(0, 10));
+          setEditTime(dt.toISOString().slice(11, 16));
+        }
+      }
+    } else {
+      setEditDate('');
+      setEditTime('10:00');
+    }
+  };
+
+  const handleSaveEditedPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPost || !editContent.trim()) return;
+    let nextScheduledAt = '';
+    if (editDate) {
+      const iso = zonedDateTimeToIso(editDate, editTime || '10:00', editTimezone);
+      if (!iso) {
+        notify('Please enter a valid date and time.', 'warning');
+        return;
+      }
+      nextScheduledAt = iso;
+    }
+    setBusyKey(`edit:${editingPost.id}`);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/social/posts/${encodeURIComponent(editingPost.id)}`, {
+        method: 'PATCH',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId,
+          title: editTitle.trim(),
+          content: editContent.trim(),
+          hashtags: editHashtags.split(/[\s,]+/).map((h) => h.replace(/^#*/, '')).filter(Boolean),
+          mediaUrl: editMediaUrl.trim(),
+          scheduledAt: nextScheduledAt,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Could not update post.');
+      setEditingPost(null);
+      notify('Post updated. Any content changes require re-approval before publishing.', 'success');
+      await loadState();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Update failed.', 'warning');
     } finally {
       setBusyKey(null);
     }
@@ -714,6 +837,27 @@ export function SocialCommandCenterPage({
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           Loading Social Media Command Center...
         </div>
+      ) : !isAuthenticated && !snapshot ? (
+        <div className="space-y-6">
+          <SocialConnectUrlCard
+            canManage={false}
+            isAuthenticated={false}
+            connectingPlatform={null}
+            onStartOAuth={() => undefined}
+            onOpenSetup={() => undefined}
+          />
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {(Object.keys(PLATFORM_LABEL) as SocialPlatformId[]).map((pid) => (
+              <div key={pid} className={`${clsCard} p-4 space-y-1.5`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">{PLATFORM_LABEL[pid]}</span>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Not Connected</span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">{SOCIAL_MANUAL_COMPOSE_URLS[pid].note}</p>
+              </div>
+            ))}
+          </div>
+        </div>
       ) : snapshot ? (
         <>
           {/* ===================== OVERVIEW ===================== */}
@@ -883,6 +1027,15 @@ export function SocialCommandCenterPage({
           {/* ===================== ACCOUNTS ===================== */}
           {tab === 'accounts' && (
             <div className="space-y-6">
+              <SocialConnectUrlCard
+                platforms={snapshot.platforms}
+                canManage={canManage}
+                isAuthenticated={isAuthenticated}
+                connectingPlatform={connectingPlatform}
+                onStartOAuth={(pl) => void handleConnectPlatform(pl)}
+                onOpenSetup={(pl) => setOauthSetupModal(pl)}
+              />
+
               <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/70 dark:bg-emerald-950/20 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200">
                 <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
                 <span>
@@ -910,11 +1063,13 @@ export function SocialCommandCenterPage({
                                 : 'border-amber-300 dark:border-amber-800 bg-amber-500/10 text-amber-800 dark:text-amber-300'
                             }`}
                           >
-                            {connected.some((a) => a.status === 'connected')
+                            {connected.some((a) => a.status === 'connected' && !a.isTokenExpired)
                               ? 'Connected'
+                              : connected.some((a) => a.isTokenExpired || a.status === 'expired')
+                              ? 'Expired'
                               : pl.configured
-                              ? 'OAuth Ready'
-                              : 'Credentials Missing'}
+                              ? 'Authorization Required'
+                              : 'Not Connected'}
                           </span>
                         </div>
 
@@ -972,9 +1127,9 @@ export function SocialCommandCenterPage({
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => void handleDisconnect(acc.id, acc.accountName)}
+                                      onClick={() => setConfirmDisconnect({ id: acc.id, name: acc.accountName })}
                                       disabled={busyKey === `disc:${acc.id}`}
-                                      className="inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                      className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
                                     >
                                       <Unlink className="h-3 w-3" /> Disconnect
                                     </button>
@@ -1150,15 +1305,47 @@ export function SocialCommandCenterPage({
                             {totalChars}/{spec?.maxCharacters ?? 3000} chars
                           </span>
                         </div>
-                        {draft.title && <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{draft.title}</h4>}
-                        <p className="whitespace-pre-wrap rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] p-3 text-xs text-slate-900 dark:text-slate-100">
-                          {draft.content}
-                        </p>
-                        {draft.hashtags.length > 0 && (
-                          <p className="text-xs text-violet-600 dark:text-violet-400">
-                            {draft.hashtags.map((h) => `#${h}`).join(' ')}
-                          </p>
-                        )}
+                        <input
+                          value={draft.title}
+                          onChange={(e) =>
+                            setGeneratedDrafts((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, title: e.target.value } : item))
+                            )
+                          }
+                          placeholder="Optional post title"
+                          className={`${clsInput} text-sm font-semibold`}
+                        />
+                        <textarea
+                          rows={4}
+                          value={draft.content}
+                          onChange={(e) =>
+                            setGeneratedDrafts((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, content: e.target.value } : item))
+                            )
+                          }
+                          aria-label={`Edit ${PLATFORM_LABEL[draft.platform]} draft caption`}
+                          className={`${clsInput} text-xs`}
+                        />
+                        <input
+                          value={draft.hashtags.map((h) => `#${h.replace(/^#*/, '')}`).join(' ')}
+                          onChange={(e) =>
+                            setGeneratedDrafts((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? {
+                                      ...item,
+                                      hashtags: e.target.value
+                                        .split(/[\s,]+/)
+                                        .map((h) => h.replace(/^#*/, ''))
+                                        .filter(Boolean),
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          placeholder="#hashtags separated by spaces"
+                          className={`${clsInput} text-xs text-violet-700 dark:text-violet-300`}
+                        />
                         {draft.creativeBrief && (
                           <p className="text-[11px] text-slate-600 dark:text-slate-400">
                             <strong>Creative Brief:</strong> {draft.creativeBrief}
@@ -1190,10 +1377,24 @@ export function SocialCommandCenterPage({
                             Save to Approval Queue
                           </button>
                           <CopyPromptButton
-                            text={`${draft.content}${draft.hashtags.length ? `\n\n${draft.hashtags.map((h) => `#${h}`).join(' ')}` : ''}`}
-                            label="Copy Prompt / Caption"
+                            text={formatPostExportText({
+                              title: draft.title,
+                              content: draft.content,
+                              hashtags: draft.hashtags,
+                              mediaUrl: draftMediaUrls[idx],
+                            })}
+                            label="Copy Draft"
                             size="xs"
                           />
+                          <a
+                            href={SOCIAL_MANUAL_COMPOSE_URLS[draft.platform].url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 dark:border-[#2A3856] px-3 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#17223B]"
+                          >
+                            {SOCIAL_MANUAL_COMPOSE_URLS[draft.platform].label}
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
                         </div>
                       </div>
                     );
@@ -1234,53 +1435,97 @@ export function SocialCommandCenterPage({
                       </option>
                     ))}
                   </select>
+                  <select
+                    value={scheduleTimezone}
+                    onChange={(e) => setScheduleTimezone(e.target.value)}
+                    aria-label="Display timezone"
+                    className={`${clsInput} w-auto`}
+                  >
+                    {(COMMON_TIMEZONES.includes(scheduleTimezone) ? COMMON_TIMEZONES : [scheduleTimezone, ...COMMON_TIMEZONES]).map((tz) => (
+                      <option key={tz} value={tz}>{tz}</option>
+                    ))}
+                  </select>
                 </div>
-                {canEdit && (
-                  <button type="button" onClick={() => setShowManualForm((v) => !v)} className={btnPrimary}>
-                    <Plus className="h-4 w-4" />
-                    New Post / Schedule
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-slate-200 dark:border-[#1E2942] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setCalendarView('list')}
+                      className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer ${
+                        calendarView === 'list' ? 'bg-violet-600 text-white' : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" /> Queue
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCalendarView('calendar')}
+                      className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer ${
+                        calendarView === 'calendar' ? 'bg-violet-600 text-white' : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <Calendar className="h-3.5 w-3.5" /> Calendar
+                    </button>
+                  </div>
+                  {canEdit && (
+                    <button type="button" onClick={() => setShowManualForm((v) => !v)} className={`${btnPrimary} min-h-[42px]`}>
+                      <Plus className="h-4 w-4" />
+                      New Post / Schedule
+                    </button>
+                  )}
+                </div>
               </div>
 
               {showManualForm && (
-                <form onSubmit={handleCreateManualPost} className={`${clsCard} space-y-3 p-5`}>
+                <form onSubmit={handleCreateManualPost} className={`${clsCard} space-y-4 p-5`}>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Compose Social Post (Requires Approval)
+                    Multi-Platform Composer (Requires Approval Before Publishing)
                   </h3>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <select
-                      value={manualPlatform}
-                      onChange={(e) => setManualPlatform(e.target.value as SocialPlatformId)}
-                      className={clsInput}
-                    >
-                      {snapshot.platforms.map((pl) => (
-                        <option key={pl.id} value={pl.id}>
-                          {pl.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={manualAccountId}
-                      onChange={(e) => setManualAccountId(e.target.value)}
-                      className={clsInput}
-                    >
-                      <option value="">No connected account selected</option>
-                      {snapshot.accounts
-                        .filter((a) => a.platform === manualPlatform)
-                        .map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.accountName} ({a.accountHandle})
-                          </option>
-                        ))}
-                    </select>
-                    <input
-                      type="datetime-local"
-                      value={manualScheduleAt}
-                      onChange={(e) => setManualScheduleAt(e.target.value)}
-                      className={clsInput}
-                    />
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-900 dark:text-slate-100">
+                      Select Target Platforms (1 or more)
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {snapshot.platforms.map((pl) => {
+                        const active = manualPlatforms.includes(pl.id);
+                        return (
+                          <button
+                            key={pl.id}
+                            type="button"
+                            onClick={() => toggleMultiPlatform(manualPlatforms, setManualPlatforms, pl.id)}
+                            className={`min-h-[38px] rounded-lg border px-3 text-xs font-medium cursor-pointer ${
+                              active
+                                ? 'border-violet-600 bg-violet-600/15 text-violet-900 dark:text-violet-200'
+                                : 'border-slate-300 dark:border-[#2A3856] text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {pl.shortName}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+                  {manualPlatforms.length === 1 && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-900 dark:text-slate-100">
+                        Connected Account (Optional)
+                      </label>
+                      <select
+                        value={manualAccountId}
+                        onChange={(e) => setManualAccountId(e.target.value)}
+                        className={clsInput}
+                      >
+                        <option value="">Auto-select connected account (or draft only)</option>
+                        {snapshot.accounts
+                          .filter((a) => a.platform === manualPlatforms[0])
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.accountName} ({a.accountHandle})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
                   <input
                     placeholder="Title (optional — used for YouTube/Pinterest/calendar)"
                     value={manualTitle}
@@ -1294,6 +1539,19 @@ export function SocialCommandCenterPage({
                     onChange={(e) => setManualContent(e.target.value)}
                     className={clsInput}
                   />
+                  {manualPlatforms.length > 0 && (
+                    <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {manualPlatforms.map((pid) => {
+                        const spec = snapshot.platforms.find((p) => p.id === pid);
+                        const over = spec ? manualContent.length > spec.maxCharacters : false;
+                        return (
+                          <span key={pid} className={over ? 'text-rose-600 dark:text-rose-400 font-medium' : ''}>
+                            {PLATFORM_LABEL[pid]}: {manualContent.length}/{spec?.maxCharacters ?? 3000}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
                   <div className="grid gap-3 sm:grid-cols-2">
                     <input
                       placeholder="Hashtags (comma or space separated)"
@@ -1309,18 +1567,60 @@ export function SocialCommandCenterPage({
                       className={clsInput}
                     />
                   </div>
-                  <div className="flex gap-2">
-                    <button type="submit" disabled={busyKey === 'manual-post'} className={btnPrimary}>
-                      Save for Approval
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Schedule Date (optional)</label>
+                      <input
+                        type="date"
+                        value={manualScheduleDate}
+                        onChange={(e) => setManualScheduleDate(e.target.value)}
+                        className={clsInput}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Schedule Time</label>
+                      <input
+                        type="time"
+                        value={manualScheduleTime}
+                        onChange={(e) => setManualScheduleTime(e.target.value)}
+                        className={clsInput}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">Timezone</label>
+                      <select
+                        value={scheduleTimezone}
+                        onChange={(e) => setScheduleTimezone(e.target.value)}
+                        className={clsInput}
+                      >
+                        {(COMMON_TIMEZONES.includes(scheduleTimezone) ? COMMON_TIMEZONES : [scheduleTimezone, ...COMMON_TIMEZONES]).map((tz) => (
+                          <option key={tz} value={tz}>{tz}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="submit" disabled={busyKey === 'manual-post'} className={`${btnPrimary} min-h-[42px]`}>
+                      Save {manualPlatforms.length > 1 ? `${manualPlatforms.length} Drafts` : 'Draft'} for Approval
                     </button>
-                    <button type="button" onClick={() => setShowManualForm(false)} className={btnSecondary}>
+                    <button type="button" onClick={() => setShowManualForm(false)} className={`${btnSecondary} min-h-[42px]`}>
                       Cancel
                     </button>
                   </div>
                 </form>
               )}
 
-              {filteredPosts.length === 0 ? (
+              {calendarView === 'calendar' ? (
+                <SocialCalendarView
+                  posts={filteredPosts}
+                  timeZone={scheduleTimezone}
+                  canEdit={canEdit}
+                  canManage={canManage}
+                  onEdit={openEditPost}
+                  onPreviewPublish={(post) => setPreviewPublishPost(post)}
+                  onCancel={(post) => void handlePostAction(post, 'cancel')}
+                />
+              ) : filteredPosts.length === 0 ? (
                 <EmptyState
                   title="No social posts in queue"
                   description="Use AI Studio or New Post to draft and schedule content. All posts require explicit approval before publishing."
@@ -1341,9 +1641,9 @@ export function SocialCommandCenterPage({
                             Approval: {post.approvalStatus}
                           </span>
                         </div>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {post.scheduledAt
-                            ? `Scheduled: ${formatShortDate(post.scheduledAt)}`
+                            ? `Scheduled: ${formatScheduledInTimezone(post.scheduledAt, scheduleTimezone)}`
                             : `Created: ${formatTimeAgo(post.createdAt)}`}
                         </span>
                       </div>
@@ -1392,16 +1692,33 @@ export function SocialCommandCenterPage({
                             <X className="h-3.5 w-3.5" /> Reject
                           </button>
                         )}
+                        {canEdit && post.status !== 'published' && post.status !== 'cancelled' && (
+                          <button
+                            type="button"
+                            onClick={() => openEditPost(post)}
+                            className={`${btnSecondary} min-h-[38px]`}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Edit / Reschedule
+                          </button>
+                        )}
                         {canManage && post.approvalStatus === 'Approved' && post.status !== 'published' && post.status !== 'cancelled' && post.status !== 'paused' && (
                           <button
                             type="button"
-                            onClick={() => void handlePostAction(post, 'publish')}
+                            onClick={() => setPreviewPublishPost(post)}
                             disabled={busyKey === `publish:${post.id}`}
-                            className={btnSecondary}
+                            className={`${btnSecondary} min-h-[38px]`}
                           >
-                            <Send className="h-3.5 w-3.5" /> Publish Now
+                            <Send className="h-3.5 w-3.5" /> Preview & Publish
                           </button>
                         )}
+                        <a
+                          href={SOCIAL_MANUAL_COMPOSE_URLS[post.platform].url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 dark:border-[#2A3856] px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#17223B]"
+                        >
+                          Manual Link <ExternalLink className="h-3 w-3" />
+                        </a>
                         {canManage && post.status === 'failed' && (
                           <button
                             type="button"
@@ -1442,6 +1759,55 @@ export function SocialCommandCenterPage({
           {/* ===================== AUTOMATIONS ===================== */}
           {tab === 'automations' && (
             <div className="space-y-6">
+              <section className="grid gap-3 sm:grid-cols-3">
+                {[
+                  {
+                    name: 'Weekly Content Plan',
+                    topic: 'Weekly tips & product updates',
+                    freq: 'weekly' as const,
+                    platforms: ['linkedin', 'x'] as SocialPlatformId[],
+                    template: 'Share one practical lesson our team learned this week, plus one question for our audience.',
+                    hashtags: 'weeklytip, productivity',
+                  },
+                  {
+                    name: 'Draft → Approval → Schedule',
+                    topic: 'New feature spotlight',
+                    freq: 'biweekly' as const,
+                    platforms: ['facebook_pages', 'instagram'] as SocialPlatformId[],
+                    template: 'Highlight one customer-facing feature, explain the problem it solves in 2 sentences, and add a clear next step.',
+                    hashtags: 'launch, update',
+                  },
+                  {
+                    name: 'Multi-Platform Repurpose',
+                    topic: 'Thought leadership thread',
+                    freq: 'weekly' as const,
+                    platforms: ['linkedin', 'x', 'pinterest'] as SocialPlatformId[],
+                    template: 'Summarize our latest guide into a concise takeaway ready for review before scheduling.',
+                    hashtags: 'strategy, growth',
+                  },
+                ].map((preset) => (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    onClick={() => {
+                      setRecName(preset.name);
+                      setRecTopic(preset.topic);
+                      setRecFrequency(preset.freq);
+                      setRecPlatforms(preset.platforms);
+                      setRecTemplate(preset.template);
+                      setRecHashtags(preset.hashtags);
+                      notify(`Loaded "${preset.name}" preset — review and click Create Recurring Workflow.`, 'info');
+                    }}
+                    className={`${clsCard} p-4 text-left hover:border-violet-400 dark:hover:border-violet-600 transition cursor-pointer`}
+                  >
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{preset.name}</p>
+                    <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">
+                      {preset.freq} · {preset.platforms.map((p) => PLATFORM_LABEL[p]).join(', ')} · Approval required
+                    </p>
+                  </button>
+                ))}
+              </section>
+
               {canManage && (
                 <form onSubmit={handleCreateRecurring} className={`${clsCard} space-y-4 p-5`}>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1686,6 +2052,135 @@ export function SocialCommandCenterPage({
               </a>
               <button type="button" onClick={() => setOauthSetupModal(null)} className={btnPrimary}>
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Disconnect Confirmation Modal */}
+      {confirmDisconnect && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className={`${clsCard} w-full max-w-md p-6 space-y-4`}>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Disconnect {confirmDisconnect.name}?
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              This removes the connected account from this workspace and deletes its encrypted OAuth tokens from TASKVERSE AI. You can also revoke app permissions inside your social platform settings anytime.
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => setConfirmDisconnect(null)} className={`${btnSecondary} min-h-[42px]`}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmDisconnect;
+                  setConfirmDisconnect(null);
+                  void handleDisconnect(target.id, target.name);
+                }}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white hover:bg-rose-700 cursor-pointer"
+              >
+                <Unlink className="h-3.5 w-3.5" /> Disconnect & Purge Tokens
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit / Reschedule Modal */}
+      {editingPost && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <form onSubmit={handleSaveEditedPost} className={`${clsCard} max-h-[90vh] w-full max-w-lg overflow-y-auto p-6 space-y-4`}>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Edit / Reschedule ({PLATFORM_LABEL[editingPost.platform]})
+              </h3>
+              <button type="button" onClick={() => setEditingPost(null)} className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} placeholder="Title (optional)" className={clsInput} />
+            <textarea rows={4} value={editContent} onChange={(e) => setEditContent(e.target.value)} className={clsInput} required />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input value={editHashtags} onChange={(e) => setEditHashtags(e.target.value)} placeholder="Hashtags" className={clsInput} />
+              <input type="url" value={editMediaUrl} onChange={(e) => setEditMediaUrl(e.target.value)} placeholder="Public HTTPS media URL" className={clsInput} />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <input type="date" value={editDate} onChange={(e) => setEditDate(e.target.value)} className={clsInput} />
+              <input type="time" value={editTime} onChange={(e) => setEditTime(e.target.value)} className={clsInput} />
+              <select value={editTimezone} onChange={(e) => setEditTimezone(e.target.value)} className={clsInput}>
+                {(COMMON_TIMEZONES.includes(editTimezone) ? COMMON_TIMEZONES : [editTimezone, ...COMMON_TIMEZONES]).map((tz) => (
+                  <option key={tz} value={tz}>{tz}</option>
+                ))}
+              </select>
+            </div>
+            <p className="text-[11px] text-amber-800 dark:text-amber-300">
+              Note: Changing caption text resets approval back to Pending before publishing.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingPost(null)} className={`${btnSecondary} min-h-[42px]`}>Cancel</button>
+              <button type="submit" disabled={busyKey === `edit:${editingPost.id}`} className={`${btnPrimary} min-h-[42px]`}>
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Preview & Confirm Publish Modal */}
+      {previewPublishPost && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className={`${clsCard} max-h-[90vh] w-full max-w-lg overflow-y-auto p-6 space-y-4`}>
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Confirm Publish to {PLATFORM_LABEL[previewPublishPost.platform]}
+              </h3>
+              <button type="button" onClick={() => setPreviewPublishPost(null)} className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="rounded-lg border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#090E1C] p-3 text-xs space-y-2">
+              {previewPublishPost.title && <p className="font-semibold text-slate-900 dark:text-slate-100">{previewPublishPost.title}</p>}
+              <p className="whitespace-pre-wrap text-slate-800 dark:text-slate-200">{previewPublishPost.content}</p>
+              {previewPublishPost.hashtags.length > 0 && (
+                <p className="text-violet-700 dark:text-violet-400">{previewPublishPost.hashtags.map((h) => `#${h}`).join(' ')}</p>
+              )}
+              {previewPublishPost.mediaUrl && (
+                <p className="break-all text-[11px] text-slate-500 dark:text-slate-400">Media: {previewPublishPost.mediaUrl}</p>
+              )}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {SOCIAL_MANUAL_COMPOSE_URLS[previewPublishPost.platform].note}
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <CopyPromptButton
+                text={formatPostExportText({
+                  title: previewPublishPost.title,
+                  content: previewPublishPost.content,
+                  hashtags: previewPublishPost.hashtags,
+                  mediaUrl: previewPublishPost.mediaUrl,
+                })}
+                label="Copy Content"
+                size="xs"
+              />
+              <a
+                href={SOCIAL_MANUAL_COMPOSE_URLS[previewPublishPost.platform].url}
+                target="_blank"
+                rel="noreferrer"
+                className={`${btnSecondary} min-h-[42px]`}
+              >
+                {SOCIAL_MANUAL_COMPOSE_URLS[previewPublishPost.platform].label} <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = previewPublishPost;
+                  setPreviewPublishPost(null);
+                  void handlePostAction(target, 'publish');
+                }}
+                className={`${btnPrimary} min-h-[42px]`}
+              >
+                <Send className="h-3.5 w-3.5" /> Publish via Official API
               </button>
             </div>
           </div>

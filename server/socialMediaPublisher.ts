@@ -375,7 +375,7 @@ export async function publishSocialPostNow(input: {
   } catch (err) {
     const parsed = err as Error & { isTemporary?: boolean };
     const isTemporary = Boolean(parsed.isTemporary);
-    const nextRetries = input.isRetry ? post.retryCount + 1 : post.retryCount + 1;
+    const nextRetries = post.retryCount + 1;
     const canRetry = isTemporary && nextRetries <= post.maxRetries;
     const backoffMinutes = Math.pow(2, Math.max(0, nextRetries - 1)) * 2; // 2m, 4m, 8m...
     const nextRetryAt = canRetry ? new Date(Date.now() + backoffMinutes * 60_000).toISOString() : undefined;

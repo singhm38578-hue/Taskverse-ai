@@ -776,18 +776,29 @@ export function migrateToPhase2(raw: Partial<AppState>): AppState {
     agentLimit: Math.max(w.agentLimit ?? 2, 8),
   }));
 
+  const seenAgentIds = new Set<string>();
+  let dupSeq = 0;
   const existingAgents: AIAgent[] = Array.isArray(raw.agents)
-    ? raw.agents.map((a) => ({
-        ...a,
-        instructions:
-          a.instructions ||
-          `You are ${a.name}, acting as a ${a.role}. Provide clear, accurate, structured deliverables for human review.`,
-        capabilities:
-          Array.isArray(a.capabilities) && a.capabilities.length > 0
-            ? a.capabilities
-            : ['Structured drafting', 'Role-scoped analysis'],
-        modelPreference: a.modelPreference || 'gemini-3.5-flash-lite',
-      }))
+    ? raw.agents.map((a) => {
+        let nextId = a.id;
+        if (!nextId || seenAgentIds.has(nextId)) {
+          dupSeq += 1;
+          nextId = `${a.id || 'ag-custom'}-dedup-${dupSeq}-${Math.random().toString(36).slice(2, 8)}`;
+        }
+        seenAgentIds.add(nextId);
+        return {
+          ...a,
+          id: nextId,
+          instructions:
+            a.instructions ||
+            `You are ${a.name}, acting as a ${a.role}. Provide clear, accurate, structured deliverables for human review.`,
+          capabilities:
+            Array.isArray(a.capabilities) && a.capabilities.length > 0
+              ? a.capabilities
+              : ['Structured drafting', 'Role-scoped analysis'],
+          modelPreference: a.modelPreference || 'gemini-3.5-flash-lite',
+        };
+      })
     : [];
 
   // Add any missing Phase 2 core specialized roles to the active workspace

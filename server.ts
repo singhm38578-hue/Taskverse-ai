@@ -168,11 +168,13 @@ import {
   consumeSocialOAuthState,
   exchangeSocialCodeAndConnect,
   getSocialCallbackUrl,
+  isAllowedSocialRequestOrigin,
   parseCookieHeader,
   renderSocialOAuthCallbackHtml,
 } from './server/socialMediaOAuth.ts';
 import {
   getSocialSchedulerStatus,
+  isValidPublicHttpsUrl,
   publishSocialPostNow,
   refreshLiveAnalyticsForAccount,
   refreshSocialAccountToken,
@@ -180,6 +182,7 @@ import {
   startSocialScheduler,
 } from './server/socialMediaPublisher.ts';
 import { generateSocialContentWithAI } from './server/socialMediaAI.ts';
+import { parseSocialProfileUrl } from './src/lib/socialProfileParser.ts';
 import {
   getEmailServiceHealth,
   sendWorkspaceInvitationEmail,
@@ -2404,6 +2407,56 @@ function canEditSocialContent(role: string): boolean {
   return role !== 'Guest' && role !== 'Viewer';
 }
 
+// CSRF guard: enforce exact Origin header on mutating /api/social/* requests
+// that rely on cookies rather than an explicit Bearer Authorization header.
+app.use('/api/social', (req: Request, res: Response, next: NextFunction) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+  const hasBearer =
+    typeof req.headers.authorization === 'string' &&
+    req.headers.authorization.toLowerCase().startsWith('bearer ');
+  if (!hasBearer && req.headers.cookie && !isAllowedSocialRequestOrigin(req.headers.origin)) {
+    res.status(403).json({ error: 'Forbidden origin for cookie-authenticated social mutation.' });
+    return;
+  }
+  next();
+});
+
+// Safe public profile/page/channel URL detector (never fetches URLs, never proves ownership)
+app.post('/api/social/identify-url', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = String(req.body?.workspaceId || '').trim();
+  const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const result = parseSocialProfileUrl(rawUrl);
+  if (result.status === 'supported') {
+    const creds = getPlatformCredentials(result.platform);
+    res.json({
+      ...result,
+      configured: creds.configured,
+      missingEnvVars: creds.missingEnvVars,
+      callbackUrl: getSocialCallbackUrl(result.platform),
+      scopes: SOCIAL_PLATFORM_SPECS[result.platform].scopes,
+      requiredReviewNote: SOCIAL_PLATFORM_SPECS[result.platform].requiredReviewNote,
+      apiTierNote: SOCIAL_PLATFORM_SPECS[result.platform].apiTierNote,
+      supportsDirectTextPost: SOCIAL_PLATFORM_SPECS[result.platform].supportsDirectTextPost,
+      mediaNote: SOCIAL_PLATFORM_SPECS[result.platform].mediaNote,
+    });
+    return;
+  }
+  res.json(result);
+});
+
 // Official OAuth callback (both with and without trailing slash; never returns 502/503/504)
 app.get(
   ['/auth/callback/social/:platform', '/auth/callback/social/:platform/'],
@@ -2655,6 +2708,17 @@ app.post('/api/social/posts', requireVerifiedAuth, async (req: Request, res: Res
     return;
   }
 
+  const mediaUrlRaw = typeof req.body?.mediaUrl === 'string' ? req.body.mediaUrl.trim() : '';
+  if (mediaUrlRaw && !isValidPublicHttpsUrl(mediaUrlRaw)) {
+    res.status(400).json({ error: 'mediaUrl must be a valid public https:// URL (private/local addresses are blocked).' });
+    return;
+  }
+  const scheduledAtRaw = typeof req.body?.scheduledAt === 'string' ? req.body.scheduledAt.trim() : '';
+  if (scheduledAtRaw && Number.isNaN(new Date(scheduledAtRaw).getTime())) {
+    res.status(400).json({ error: 'scheduledAt must be a valid ISO date/time string.' });
+    return;
+  }
+
   const created = createSocialPost({
     workspaceId,
     platform,
@@ -2662,13 +2726,13 @@ app.post('/api/social/posts', requireVerifiedAuth, async (req: Request, res: Res
     title: typeof req.body?.title === 'string' ? req.body.title : undefined,
     content,
     hashtags: Array.isArray(req.body?.hashtags) ? req.body.hashtags : [],
-    mediaUrl: typeof req.body?.mediaUrl === 'string' ? req.body.mediaUrl : undefined,
+    mediaUrl: mediaUrlRaw || undefined,
     boardId: typeof req.body?.boardId === 'string' ? req.body.boardId : undefined,
     sourceAgentRole: typeof req.body?.sourceAgentRole === 'string' ? req.body.sourceAgentRole : undefined,
     contentType: typeof req.body?.contentType === 'string' ? req.body.contentType : 'post',
     // Approval required by default for safety
     requiresApproval: req.body?.requiresApproval === false && canManageSocial(role) ? false : true,
-    scheduledAt: typeof req.body?.scheduledAt === 'string' ? req.body.scheduledAt : undefined,
+    scheduledAt: scheduledAtRaw ? new Date(scheduledAtRaw).toISOString() : undefined,
     createdBy: caller.name || caller.email || 'Member',
   });
 
@@ -2765,22 +2829,42 @@ app.patch('/api/social/posts/:postId', requireVerifiedAuth, async (req: Request,
     return;
   }
 
+  let nextMediaUrl = existing.mediaUrl;
+  if (typeof req.body?.mediaUrl === 'string') {
+    const trimmedMedia = cleanSocialText(req.body.mediaUrl, 600);
+    if (trimmedMedia && !isValidPublicHttpsUrl(trimmedMedia)) {
+      res.status(400).json({ error: 'mediaUrl must be a valid public https:// URL (private/local addresses are blocked).' });
+      return;
+    }
+    nextMediaUrl = trimmedMedia || undefined;
+  }
+  let nextScheduledAt = existing.scheduledAt;
+  if (typeof req.body?.scheduledAt === 'string') {
+    const trimmedSched = req.body.scheduledAt.trim();
+    if (trimmedSched && Number.isNaN(new Date(trimmedSched).getTime())) {
+      res.status(400).json({ error: 'scheduledAt must be a valid ISO date/time string.' });
+      return;
+    }
+    nextScheduledAt = trimmedSched ? new Date(trimmedSched).toISOString() : undefined;
+  }
+
+  const contentChanged = typeof req.body?.content === 'string' && req.body.content !== existing.content;
   const updated = updateSocialPost(workspaceId, existing.id, {
     title: typeof req.body?.title === 'string' ? cleanSocialText(req.body.title, 200) : existing.title,
     content: typeof req.body?.content === 'string' ? cleanSocialText(req.body.content, 10000) : existing.content,
     hashtags: Array.isArray(req.body?.hashtags)
       ? req.body.hashtags.map((h: unknown) => cleanSocialText(h, 60).replace(/^#*/, '')).filter(Boolean).slice(0, 30)
       : existing.hashtags,
-    mediaUrl: typeof req.body?.mediaUrl === 'string' ? cleanSocialText(req.body.mediaUrl, 600) || undefined : existing.mediaUrl,
+    mediaUrl: nextMediaUrl,
     accountId: typeof req.body?.accountId === 'string' ? req.body.accountId || undefined : existing.accountId,
-    scheduledAt: typeof req.body?.scheduledAt === 'string' ? req.body.scheduledAt || undefined : existing.scheduledAt,
+    scheduledAt: nextScheduledAt,
     // Reset approval whenever content changes on a previously approved post
     approvalStatus:
-      typeof req.body?.content === 'string' && req.body.content !== existing.content && existing.requiresApproval
+      contentChanged && existing.requiresApproval
         ? 'Pending'
         : existing.approvalStatus,
     status:
-      typeof req.body?.content === 'string' && req.body.content !== existing.content && existing.requiresApproval
+      contentChanged && existing.requiresApproval
         ? 'pending_approval'
         : existing.status,
   });

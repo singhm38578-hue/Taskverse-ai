@@ -53,6 +53,19 @@ export function getSocialCallbackUrl(platform: SocialPlatformId): string {
   return `${getAppUrl()}/auth/callback/social/${platform}`;
 }
 
+export function getExpectedSocialOrigin(): string {
+  try {
+    return new URL(getAppUrl()).origin;
+  } catch {
+    return 'http://localhost:3000';
+  }
+}
+
+export function isAllowedSocialRequestOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader) return false;
+  return originHeader === getExpectedSocialOrigin();
+}
+
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
