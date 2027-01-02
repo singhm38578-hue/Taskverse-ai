@@ -78,6 +78,8 @@ import {
 import { getUserProfile } from './lib/firestoreService';
 import { CloudSyncBanner } from './components/CloudSyncBanner';
 import { AuthModal } from './components/AuthModal';
+import { RealtimeRtcProvider } from './lib/realtimeRtcClient';
+import { GlobalVoiceCallBar } from './components/GlobalVoiceCallBar';
 
 const SmartOnboardingModal = lazy(() =>
   import('./components/SmartOnboardingModal').then((m) => ({ default: m.SmartOnboardingModal }))
@@ -5269,6 +5271,14 @@ export default function App() {
   const selectedProject = wsProjects.find((p) => p.id === selectedProjectId) || wsProjects[0];
 
   return (
+    <RealtimeRtcProvider
+      workspaceId={effectiveApiWorkspaceId}
+      isAuthenticated={Boolean(user)}
+      userEmail={user?.email}
+      userUid={user?.id}
+      getAuthHeaders={getAuthHeaders}
+      onNotify={notify}
+    >
     <AppShell
       activeRoute={route}
       onNavigate={navigate}
@@ -5786,6 +5796,8 @@ export default function App() {
       {route === 'team' && (
         <TeamManagementPage
           members={wsMembers}
+          currentUserEmail={user?.email}
+          isAuthenticated={Boolean(user)}
           onInviteMember={handleInviteMember}
           onUpdateMemberRole={handleUpdateMemberRole}
           onToggleExternalApproval={handleToggleExternalApproval}
@@ -5908,7 +5920,9 @@ export default function App() {
         onClose={() => setByokModalOpen(false)}
         onNotify={notify}
       />
+      <GlobalVoiceCallBar />
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
     </AppShell>
+    </RealtimeRtcProvider>
   );
 }

@@ -58,6 +58,23 @@ import {
   normalizeRole,
 } from './server/collabAuth.ts';
 import {
+  approveMarketingCampaign,
+  createMarketingCampaign,
+  createSalesOrder,
+  deleteCustomer,
+  deleteMarketingCampaign,
+  deleteSalesOrder,
+  findOverdueFollowUps,
+  generateBusinessReport,
+  getBusinessAutomationState,
+  updateMarketingCampaign,
+  updateSalesOrder,
+  upsertCustomer,
+  type CampaignStatus,
+  type CustomerStage,
+  type OrderStage,
+} from './server/businessAutomationStore.ts';
+import {
   addHubTaskComment,
   createHubInvitation,
   createHubProject,
@@ -244,6 +261,31 @@ import {
   listWorkspaceMeetings,
   upsertWorkspaceMeeting,
 } from './server/meetingStore.ts';
+import {
+  addMeetingActionItem,
+  addMeetingReference,
+  appendMeetingChatMessage,
+  canAccessLiveMeeting,
+  cleanRtcText,
+  createDirectCall,
+  createLiveMeeting,
+  endLiveMeeting,
+  getIceServersConfig,
+  getLiveMeeting,
+  getOnlinePresence,
+  hostManageParticipant,
+  inviteMemberToMeeting,
+  joinLiveMeeting,
+  leaveLiveMeeting,
+  listCallsForUser,
+  listLiveMeetings,
+  registerRtcStreamClient,
+  relayCallSignal,
+  relayMeetingSignal,
+  updateDirectCallAction,
+  updateMeetingNotes,
+  updateParticipantMediaState,
+} from './server/realtimeRtcStore.ts';
 import {
   executeAgentSkill,
   getAgentSkillById,
@@ -1880,6 +1922,397 @@ app.post('/api/workflows/generate-from-prompt', async (req: Request, res: Respon
       retryAfterSeconds: mapped.retryAfterSeconds,
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Business, CRM, Sales Orders & Marketing Campaigns (Inside Existing Workflows)
+// ---------------------------------------------------------------------------
+function isBusinessManager(role: string): boolean {
+  const r = role.toLowerCase();
+  return r === 'owner' || r === 'admin' || r === 'manager';
+}
+
+app.get('/api/workflows/business/state', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || ''), 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  res.json(getBusinessAutomationState(workspaceId));
+});
+
+app.get('/api/workflows/business/report', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || ''), 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  res.json({ report: generateBusinessReport(workspaceId) });
+});
+
+app.post('/api/workflows/business/contacts', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const name = safeText(req.body?.name, 120);
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Contact name is required (at least 2 characters).' });
+    return;
+  }
+  const contact = upsertCustomer({
+    workspaceId,
+    id: safeText(req.body?.id, 80) || undefined,
+    name,
+    email: safeText(req.body?.email, 160),
+    company: safeText(req.body?.company, 120),
+    stage: safeText(req.body?.stage, 40) as CustomerStage,
+    ownerName: safeText(req.body?.ownerName, 100) || caller.name || caller.email || 'Member',
+    followUpDueAt: safeText(req.body?.followUpDueAt, 40) || undefined,
+    followUpDraft: safeText(req.body?.followUpDraft, 2000) || undefined,
+    notes: safeText(req.body?.notes, 2000),
+  });
+  void emitWorkspaceWorkflowEvent({
+    workspaceId,
+    eventType: 'customer_created',
+    idempotencyKey: `cust:${contact.id}:${contact.updatedAt}`,
+    summary: `Customer contact saved: ${contact.name} (${contact.stage})`,
+    payload: { id: contact.id, title: contact.name, customerName: contact.name, customerEmail: contact.email, stage: contact.stage, company: contact.company },
+    actorName: caller.name || caller.email || 'Member',
+    actorRole: resolveHubActorRole(req, workspaceId, caller.uid),
+    availableAgents: [],
+  }).catch(() => undefined);
+  res.status(201).json({ contact, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.patch('/api/workflows/business/contacts/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const contact = upsertCustomer({
+    workspaceId,
+    id: safeText(req.params.id, 80),
+    name: safeText(req.body?.name, 120),
+    email: req.body?.email !== undefined ? safeText(req.body.email, 160) : undefined,
+    company: req.body?.company !== undefined ? safeText(req.body.company, 120) : undefined,
+    stage: req.body?.stage ? (safeText(req.body.stage, 40) as CustomerStage) : undefined,
+    ownerName: req.body?.ownerName !== undefined ? safeText(req.body.ownerName, 100) : undefined,
+    followUpDueAt: req.body?.followUpDueAt !== undefined ? safeText(req.body.followUpDueAt, 40) : undefined,
+    followUpDraft: req.body?.followUpDraft !== undefined ? safeText(req.body.followUpDraft, 2000) : undefined,
+    notes: req.body?.notes !== undefined ? safeText(req.body.notes, 2000) : undefined,
+  });
+  res.json({ contact, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.delete('/api/workflows/business/contacts/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || req.body?.workspaceId || ''), 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  if (!isBusinessManager(resolveHubActorRole(req, workspaceId, caller.uid))) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can delete customer contacts.' });
+    return;
+  }
+  const deleted = deleteCustomer(workspaceId, safeText(req.params.id, 80));
+  if (!deleted) {
+    res.status(404).json({ error: 'Contact not found in this workspace.' });
+    return;
+  }
+  res.json({ deleted: true, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.post('/api/workflows/business/orders', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const title = safeText(req.body?.title, 160);
+  if (title.length < 2) {
+    res.status(400).json({ error: 'Order title is required.' });
+    return;
+  }
+  const order = createSalesOrder({
+    workspaceId,
+    title,
+    customerId: safeText(req.body?.customerId, 80) || undefined,
+    customerName: safeText(req.body?.customerName, 120),
+    amount: Number(req.body?.amount ?? 0),
+    currency: safeText(req.body?.currency, 8) || 'USD',
+    stage: (safeText(req.body?.stage, 40) as OrderStage) || 'Draft',
+    notes: safeText(req.body?.notes, 2000),
+    actorName: caller.name || caller.email || 'Member',
+  });
+  res.status(201).json({ order, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.patch('/api/workflows/business/orders/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const updated = updateSalesOrder({
+    workspaceId,
+    id: safeText(req.params.id, 80),
+    title: req.body?.title !== undefined ? safeText(req.body.title, 160) : undefined,
+    customerName: req.body?.customerName !== undefined ? safeText(req.body.customerName, 120) : undefined,
+    amount: req.body?.amount !== undefined ? Number(req.body.amount) : undefined,
+    currency: req.body?.currency !== undefined ? safeText(req.body.currency, 8) : undefined,
+    stage: req.body?.stage ? (safeText(req.body.stage, 40) as OrderStage) : undefined,
+    notes: req.body?.notes !== undefined ? safeText(req.body.notes, 2000) : undefined,
+    actorName: caller.name || caller.email || 'Member',
+  });
+  if (!updated) {
+    res.status(404).json({ error: 'Order not found in this workspace.' });
+    return;
+  }
+  if (req.body?.stage) {
+    void emitWorkspaceWorkflowEvent({
+      workspaceId,
+      eventType: 'order_status_changed',
+      idempotencyKey: `ord:${updated.id}:${updated.stage}:${updated.updatedAt}`,
+      summary: `Order ${updated.reference} moved to ${updated.stage}`,
+      payload: { orderId: updated.id, id: updated.id, title: updated.title, stage: updated.stage, amount: updated.amount, customerName: updated.customerName },
+      actorName: caller.name || caller.email || 'Member',
+      actorRole: resolveHubActorRole(req, workspaceId, caller.uid),
+      availableAgents: [],
+    }).catch(() => undefined);
+  }
+  res.json({ order: updated, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.delete('/api/workflows/business/orders/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || req.body?.workspaceId || ''), 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  if (!isBusinessManager(resolveHubActorRole(req, workspaceId, caller.uid))) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can delete sales orders.' });
+    return;
+  }
+  const deleted = deleteSalesOrder(workspaceId, safeText(req.params.id, 80));
+  if (!deleted) {
+    res.status(404).json({ error: 'Order not found in this workspace.' });
+    return;
+  }
+  res.json({ deleted: true, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.post('/api/workflows/business/campaigns', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const name = safeText(req.body?.name, 140);
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Campaign name is required.' });
+    return;
+  }
+  const campaign = createMarketingCampaign({
+    workspaceId,
+    name,
+    objective: safeText(req.body?.objective, 300),
+    channels: Array.isArray(req.body?.channels) ? req.body.channels.map((c: unknown) => safeText(c, 40)).filter(Boolean) : undefined,
+    budgetAmount: Number(req.body?.budgetAmount ?? 0),
+    currency: safeText(req.body?.currency, 8) || 'USD',
+    startDate: safeText(req.body?.startDate, 40) || undefined,
+    endDate: safeText(req.body?.endDate, 40) || undefined,
+    notes: safeText(req.body?.notes, 2000),
+  });
+  res.status(201).json({ campaign, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.patch('/api/workflows/business/campaigns/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const result = updateMarketingCampaign({
+    workspaceId,
+    id: safeText(req.params.id, 80),
+    name: req.body?.name !== undefined ? safeText(req.body.name, 140) : undefined,
+    objective: req.body?.objective !== undefined ? safeText(req.body.objective, 300) : undefined,
+    channels: Array.isArray(req.body?.channels) ? req.body.channels.map((c: unknown) => safeText(c, 40)).filter(Boolean) : undefined,
+    budgetAmount: req.body?.budgetAmount !== undefined ? Number(req.body.budgetAmount) : undefined,
+    status: req.body?.status ? (safeText(req.body.status, 40) as CampaignStatus) : undefined,
+    startDate: req.body?.startDate !== undefined ? safeText(req.body.startDate, 40) : undefined,
+    endDate: req.body?.endDate !== undefined ? safeText(req.body.endDate, 40) : undefined,
+    notes: req.body?.notes !== undefined ? safeText(req.body.notes, 2000) : undefined,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ campaign: result.campaign, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.post('/api/workflows/business/campaigns/:id/approve', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actorRole = resolveHubActorRole(req, workspaceId, caller.uid);
+  if (!isBusinessManager(actorRole)) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can approve campaign budget or launch.' });
+    return;
+  }
+  const campaign = approveMarketingCampaign({
+    workspaceId,
+    id: safeText(req.params.id, 80),
+    approverName: caller.name || caller.email || actorRole || 'Manager',
+    launchNow: Boolean(req.body?.launchNow),
+  });
+  if (!campaign) {
+    res.status(404).json({ error: 'Campaign not found in this workspace.' });
+    return;
+  }
+  if (campaign.status === 'Active') {
+    void emitWorkspaceWorkflowEvent({
+      workspaceId,
+      eventType: 'campaign_launched',
+      idempotencyKey: `cmp:${campaign.id}:${campaign.approvedAt}`,
+      summary: `Campaign launched: ${campaign.name}`,
+      payload: { id: campaign.id, title: campaign.name, budgetAmount: campaign.budgetAmount, channels: campaign.channels.join(', ') },
+      actorName: caller.name || caller.email || 'Manager',
+      actorRole: actorRole || 'Manager',
+      availableAgents: [],
+    }).catch(() => undefined);
+  }
+  res.json({ campaign, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.delete('/api/workflows/business/campaigns/:id', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(String(req.query.workspaceId || req.body?.workspaceId || ''), 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  if (!isBusinessManager(resolveHubActorRole(req, workspaceId, caller.uid))) {
+    res.status(403).json({ error: 'Only Owner, Admin, or Manager can delete campaigns.' });
+    return;
+  }
+  const deleted = deleteMarketingCampaign(workspaceId, safeText(req.params.id, 80));
+  if (!deleted) {
+    res.status(404).json({ error: 'Campaign not found in this workspace.' });
+    return;
+  }
+  res.json({ deleted: true, state: getBusinessAutomationState(workspaceId) });
+});
+
+app.post('/api/workflows/business/scan-followups', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req)!;
+  const workspaceId = safeText(req.body?.workspaceId, 80);
+  if (!workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const overdue = findOverdueFollowUps(workspaceId);
+  const todayKey = new Date().toISOString().slice(0, 10);
+  let triggered = 0;
+  for (const c of overdue.slice(0, 10)) {
+    const out = await emitWorkspaceWorkflowEvent({
+      workspaceId,
+      eventType: 'customer_followup_due',
+      idempotencyKey: `followup:${c.id}:${todayKey}`,
+      summary: `Follow-up due for ${c.name}`,
+      payload: { id: c.id, title: c.name, customerName: c.name, customerEmail: c.email, stage: c.stage, followUpDueAt: c.followUpDueAt },
+      actorName: caller.name || caller.email || 'Member',
+      actorRole: resolveHubActorRole(req, workspaceId, caller.uid),
+      availableAgents: [],
+    });
+    if (!out.event.duplicateSkipped) triggered += out.executions.length;
+  }
+  res.json({
+    overdueCount: overdue.length,
+    workflowExecutionsTriggered: triggered,
+    report: generateBusinessReport(workspaceId),
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -6567,6 +7000,644 @@ app.delete('/api/discussions/:id', requireVerifiedAuth, async (req: Request, res
   res.json({ deleted: true, id: discussionId });
 });
 
+
+// ---------------------------------------------------------------------------
+// Real-Time WebRTC Voice Calls & Multi-User Room Meetings (Authenticated SSE + REST Signaling)
+// ---------------------------------------------------------------------------
+function toRtcActor(req: Request, workspaceId: string) {
+  const caller = getRequestCaller(req);
+  if (!caller) return null;
+  const role = resolveHubActorRole(req, workspaceId, caller.uid);
+  return {
+    uid: caller.uid,
+    email: caller.email || '',
+    name: caller.name || caller.email || 'Member',
+    role,
+  };
+}
+
+app.get('/api/rtc/stream', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.query.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const { cleanup } = registerRtcStreamClient({
+    uid: actor.uid,
+    email: actor.email,
+    name: actor.name,
+    workspaceId,
+    role: actor.role,
+    res,
+  });
+
+  req.on('close', cleanup);
+  req.on('aborted', cleanup);
+});
+
+app.get('/api/rtc/state', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.query.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  res.json({
+    workspaceId,
+    self: actor,
+    online: getOnlinePresence(workspaceId),
+    iceConfig: getIceServersConfig(),
+    calls: listCallsForUser(workspaceId, actor),
+    meetings: listLiveMeetings(workspaceId, actor),
+    aiLiveAudioSupported: false,
+    aiModeNote:
+      'Real-time bidirectional AI audio (Gemini Live WebSocket) is not configured in this environment. AI agents in live meetings reply with real context-aware text via gemini-3.5-flash-lite.',
+  });
+});
+
+app.post('/api/rtc/calls', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const calleeEmail = cleanRtcText(req.body?.calleeEmail, 180).toLowerCase();
+  const calleeName = cleanRtcText(req.body?.calleeName, 100);
+  const calleeUid = cleanRtcText(req.body?.calleeUid, 120) || undefined;
+  if (!caller || !workspaceId || (!calleeEmail && !calleeUid)) {
+    res.status(400).json({ error: 'workspaceId and calleeEmail or calleeUid are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  if (actor.uid === calleeUid || (calleeEmail && actor.email.toLowerCase() === calleeEmail)) {
+    res.status(400).json({ error: 'You cannot place a voice call to yourself.' });
+    return;
+  }
+  const call = createDirectCall({
+    workspaceId,
+    caller: actor,
+    calleeUid,
+    calleeEmail,
+    calleeName: calleeName || calleeEmail,
+  });
+  res.status(201).json({ call });
+});
+
+app.post('/api/rtc/calls/:callId/action', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const action = String(req.body?.action || '');
+  if (!caller || !workspaceId || !['accept', 'reject', 'end', 'mute', 'reconnecting', 'connected'].includes(action)) {
+    res.status(400).json({ error: 'workspaceId and valid call action are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const result = updateDirectCallAction({
+    workspaceId,
+    callId: req.params.callId,
+    actor,
+    action: action as 'accept' | 'reject' | 'end' | 'mute' | 'reconnecting' | 'connected',
+    muted: typeof req.body?.muted === 'boolean' ? req.body.muted : undefined,
+    reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ call: result.call });
+});
+
+app.post('/api/rtc/calls/:callId/signal', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const signalType = String(req.body?.signalType || '');
+  if (!caller || !workspaceId || !['offer', 'answer', 'ice'].includes(signalType)) {
+    res.status(400).json({ error: 'workspaceId and valid signalType (offer|answer|ice) are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const result = relayCallSignal({
+    workspaceId,
+    callId: req.params.callId,
+    from: actor,
+    signalType: signalType as 'offer' | 'answer' | 'ice',
+    data: req.body?.data,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ delivered: result.delivered });
+});
+
+app.post('/api/rtc/meetings', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const title = cleanRtcText(req.body?.title, 120);
+  if (!caller || !workspaceId || !title) {
+    res.status(400).json({ error: 'workspaceId and meeting title are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  if (actor.role === 'Guest') {
+    res.status(403).json({ error: 'Guests cannot create new workspace meetings.' });
+    return;
+  }
+  const meeting = createLiveMeeting({
+    workspaceId,
+    host: actor,
+    title,
+    description: typeof req.body?.description === 'string' ? req.body.description : undefined,
+    isPrivate: Boolean(req.body?.isPrivate),
+    invitedEmails: Array.isArray(req.body?.invitedEmails) ? req.body.invitedEmails : [],
+    invitedAgentIds: Array.isArray(req.body?.invitedAgentIds) ? req.body.invitedAgentIds : [],
+  });
+  res.status(201).json({ meeting });
+});
+
+app.get('/api/rtc/meetings/:meetingId', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.query.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const meeting = getLiveMeeting(workspaceId, req.params.meetingId);
+  if (!meeting) {
+    res.status(404).json({ error: 'Meeting not found in this workspace.' });
+    return;
+  }
+  if (!canAccessLiveMeeting(meeting, actor)) {
+    res.status(403).json({ error: 'You are not authorized to access this private meeting.' });
+    return;
+  }
+  res.json({ meeting });
+});
+
+app.post('/api/rtc/meetings/:meetingId/join', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const result = joinLiveMeeting({
+    workspaceId,
+    meetingId: req.params.meetingId,
+    user: actor,
+    micEnabled: typeof req.body?.micEnabled === 'boolean' ? req.body.micEnabled : true,
+    cameraEnabled: typeof req.body?.cameraEnabled === 'boolean' ? req.body.cameraEnabled : false,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ meeting: result.meeting });
+});
+
+app.post('/api/rtc/meetings/:meetingId/leave', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const result = leaveLiveMeeting(workspaceId, req.params.meetingId, actor);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ meeting: result.meeting });
+});
+
+app.post('/api/rtc/meetings/:meetingId/media', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const updated = updateParticipantMediaState({
+    workspaceId,
+    meetingId: req.params.meetingId,
+    uid: caller.uid,
+    micEnabled: typeof req.body?.micEnabled === 'boolean' ? req.body.micEnabled : undefined,
+    cameraEnabled: typeof req.body?.cameraEnabled === 'boolean' ? req.body.cameraEnabled : undefined,
+    screenSharing: typeof req.body?.screenSharing === 'boolean' ? req.body.screenSharing : undefined,
+    connectionState: ['connecting', 'connected', 'reconnecting', 'disconnected'].includes(req.body?.connectionState)
+      ? req.body.connectionState
+      : undefined,
+  });
+  if (!updated) {
+    res.status(404).json({ error: 'Active meeting participant not found.' });
+    return;
+  }
+  res.json({ meeting: updated });
+});
+
+app.post('/api/rtc/meetings/:meetingId/participants/:targetUid', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const action = String(req.body?.action || '');
+  if (!caller || !workspaceId || !['mute', 'unmute', 'remove'].includes(action)) {
+    res.status(400).json({ error: 'workspaceId and valid action (mute|unmute|remove) are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const result = hostManageParticipant({
+    workspaceId,
+    meetingId: req.params.meetingId,
+    actor,
+    targetUid: req.params.targetUid,
+    action: action as 'mute' | 'unmute' | 'remove',
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ meeting: result.meeting });
+});
+
+app.post('/api/rtc/meetings/:meetingId/end', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const result = endLiveMeeting(workspaceId, req.params.meetingId, actor);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ meeting: result.meeting });
+});
+
+app.post('/api/rtc/meetings/:meetingId/invite', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const email = cleanRtcText(req.body?.email, 180);
+  if (!caller || !workspaceId || !email) {
+    res.status(400).json({ error: 'workspaceId and email are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const result = inviteMemberToMeeting({ workspaceId, meetingId: req.params.meetingId, actor, email });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ meeting: result.meeting });
+});
+
+app.post('/api/rtc/meetings/:meetingId/chat', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const text = cleanRtcText(req.body?.text, 2500);
+  if (!caller || !workspaceId || !text) {
+    res.status(400).json({ error: 'workspaceId and message text are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const meeting = getLiveMeeting(workspaceId, req.params.meetingId);
+  if (!meeting || !canAccessLiveMeeting(meeting, actor)) {
+    res.status(meeting ? 403 : 404).json({ error: meeting ? 'Not authorized for this meeting.' : 'Meeting not found.' });
+    return;
+  }
+  const msg = appendMeetingChatMessage({
+    workspaceId,
+    meetingId: meeting.id,
+    senderType: 'user',
+    senderId: actor.uid,
+    senderName: actor.name,
+    senderRole: actor.role,
+    text,
+    linkedTaskId: typeof req.body?.linkedTaskId === 'string' ? req.body.linkedTaskId : undefined,
+    linkedProjectId: typeof req.body?.linkedProjectId === 'string' ? req.body.linkedProjectId : undefined,
+  });
+  res.status(201).json({ message: msg });
+});
+
+app.post('/api/rtc/meetings/:meetingId/references', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const kind = req.body?.kind === 'project' ? 'project' : req.body?.kind === 'task' ? 'task' : '';
+  const refId = cleanRtcText(req.body?.refId, 100);
+  const title = cleanRtcText(req.body?.title, 160);
+  if (!caller || !workspaceId || !kind || !refId || !title) {
+    res.status(400).json({ error: 'workspaceId, kind (project|task), refId, and title are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const meeting = getLiveMeeting(workspaceId, req.params.meetingId);
+  if (!meeting || !canAccessLiveMeeting(meeting, actor)) {
+    res.status(meeting ? 403 : 404).json({ error: meeting ? 'Not authorized.' : 'Meeting not found.' });
+    return;
+  }
+  const updated = addMeetingReference({
+    workspaceId,
+    meetingId: meeting.id,
+    kind,
+    refId,
+    title,
+    status: typeof req.body?.status === 'string' ? req.body.status : undefined,
+    assigneeName: typeof req.body?.assigneeName === 'string' ? req.body.assigneeName : undefined,
+    addedBy: actor.name,
+  });
+  res.status(201).json({ meeting: updated });
+});
+
+app.post('/api/rtc/meetings/:meetingId/action-items', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const title = cleanRtcText(req.body?.title, 200);
+  if (!caller || !workspaceId || !title) {
+    res.status(400).json({ error: 'workspaceId and action item title are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const meeting = getLiveMeeting(workspaceId, req.params.meetingId);
+  if (!meeting || !canAccessLiveMeeting(meeting, actor)) {
+    res.status(meeting ? 403 : 404).json({ error: meeting ? 'Not authorized.' : 'Meeting not found.' });
+    return;
+  }
+  const prioRaw = String(req.body?.priority || 'Medium');
+  const priority = (['Low', 'Medium', 'High', 'Urgent'].includes(prioRaw) ? prioRaw : 'Medium') as
+    | 'Low'
+    | 'Medium'
+    | 'High'
+    | 'Urgent';
+  const updated = addMeetingActionItem({
+    workspaceId,
+    meetingId: meeting.id,
+    title,
+    assigneeName: typeof req.body?.assigneeName === 'string' ? req.body.assigneeName : undefined,
+    assigneeEmail: typeof req.body?.assigneeEmail === 'string' ? req.body.assigneeEmail : undefined,
+    priority,
+    projectId: typeof req.body?.projectId === 'string' ? req.body.projectId : undefined,
+    createdInWorkspace: Boolean(req.body?.createdInWorkspace),
+    createdBy: actor.name,
+  });
+  res.status(201).json({ meeting: updated });
+});
+
+app.patch('/api/rtc/meetings/:meetingId/notes', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const meeting = getLiveMeeting(workspaceId, req.params.meetingId);
+  if (!meeting || !canAccessLiveMeeting(meeting, actor)) {
+    res.status(meeting ? 403 : 404).json({ error: meeting ? 'Not authorized.' : 'Meeting not found.' });
+    return;
+  }
+  const updated = updateMeetingNotes(
+    workspaceId,
+    meeting.id,
+    typeof req.body?.notes === 'string' ? req.body.notes : meeting.notes,
+    typeof req.body?.summary === 'string' ? req.body.summary : undefined
+  );
+  res.json({ meeting: updated });
+});
+
+app.post('/api/rtc/meetings/:meetingId/signal', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const toUid = cleanRtcText(req.body?.toUid, 120);
+  const signalType = String(req.body?.signalType || '');
+  if (!caller || !workspaceId || !toUid || !['offer', 'answer', 'ice'].includes(signalType)) {
+    res.status(400).json({ error: 'workspaceId, toUid, and valid signalType are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const result = relayMeetingSignal({
+    workspaceId,
+    meetingId: req.params.meetingId,
+    from: actor,
+    toUid,
+    signalType: signalType as 'offer' | 'answer' | 'ice',
+    data: req.body?.data,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ delivered: result.delivered });
+});
+
+// Real context-aware AI text replies inside Live Room Meetings (explicitly labeled text-only, NOT fake live audio)
+app.post('/api/rtc/meetings/:meetingId/ai-reply', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  const userText = cleanRtcText(req.body?.prompt, 1500);
+  if (!caller || !workspaceId || !userText) {
+    res.status(400).json({ error: 'workspaceId and prompt are required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const meeting = getLiveMeeting(workspaceId, req.params.meetingId);
+  if (!meeting || !canAccessLiveMeeting(meeting, actor)) {
+    res.status(meeting ? 403 : 404).json({ error: meeting ? 'Not authorized.' : 'Meeting not found.' });
+    return;
+  }
+
+  const participants = Array.isArray(req.body?.agents) && req.body.agents.length > 0
+    ? req.body.agents.slice(0, 4).map((a: Record<string, unknown>) => ({
+        id: cleanRtcText(a?.id, 80) || 'ai-manager',
+        name: cleanRtcText(a?.name, 80) || 'AI Team Manager',
+        role: cleanRtcText(a?.role, 80) || 'AI Manager',
+        instructions: cleanRtcText(a?.instructions, 500),
+      }))
+    : [{ id: 'ai-manager', name: 'AI Team Manager', role: 'Team Coordinator', instructions: 'Give practical, concise meeting guidance based on the actual discussion.' }];
+
+  const transcriptHistory = meeting.chat.slice(-18).map((m) => ({
+    speakerName: m.senderName,
+    speakerType: m.senderType === 'user' ? ('user' as const) : ('agent' as const),
+    text: m.text,
+  }));
+
+  try {
+    const result = await runUnifiedRoomTurn({
+      roomMode: 'business',
+      objective: `${meeting.title}${meeting.description ? ` — ${meeting.description}` : ''}`,
+      userText: `${userText}${meeting.references.length ? `\n\nReferenced items: ${meeting.references.map((r) => `${r.kind}:${r.title}`).join(', ')}` : ''}`,
+      language: safeText(req.body?.language, 16) || 'en-US',
+      participants,
+      transcript: transcriptHistory,
+      workspaceContext: sanitizeVoiceContext(req.body?.workspaceContext),
+      requestId: `live-ai-${Date.now()}`,
+      userId: caller.uid,
+      workspaceId,
+    });
+    const added = [];
+    for (const turn of result.turns || []) {
+      const msg = appendMeetingChatMessage({
+        workspaceId,
+        meetingId: meeting.id,
+        senderType: 'ai_agent',
+        senderId: turn.agentId || 'ai-agent',
+        senderName: `${turn.speakerName} (AI Text)`,
+        senderRole: turn.agentRole || 'AI Agent',
+        text: turn.text,
+      });
+      if (msg) added.push(msg);
+    }
+    res.json({ replies: added, aiAudioMode: 'text_only' });
+  } catch (err) {
+    const mapped = mapUpstreamError(err);
+    res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+  }
+});
+
+app.post('/api/rtc/meetings/:meetingId/ai-summary', requireVerifiedAuth, async (req: Request, res: Response) => {
+  const caller = getRequestCaller(req);
+  const workspaceId = cleanRtcText(req.body?.workspaceId, 80);
+  if (!caller || !workspaceId) {
+    res.status(400).json({ error: 'workspaceId is required.' });
+    return;
+  }
+  const membership = await verifyWorkspaceMembership(workspaceId, caller);
+  if (!membership.allowed) {
+    res.status(403).json({ code: 'WORKSPACE_FORBIDDEN', error: membership.reason });
+    return;
+  }
+  const actor = toRtcActor(req, workspaceId)!;
+  const meeting = getLiveMeeting(workspaceId, req.params.meetingId);
+  if (!meeting || !canAccessLiveMeeting(meeting, actor)) {
+    res.status(meeting ? 403 : 404).json({ error: meeting ? 'Not authorized.' : 'Meeting not found.' });
+    return;
+  }
+  const transcript = meeting.chat.map((m) => ({
+    speakerName: m.senderName,
+    speakerType: m.senderType === 'user' ? ('user' as const) : ('agent' as const),
+    text: m.text,
+  }));
+  try {
+    const intel = await extractMeetingIntelligence({
+      objective: `${meeting.title}${meeting.notes ? ` | Notes: ${meeting.notes.slice(0, 400)}` : ''}`,
+      language: safeText(req.body?.language, 16) || 'en-US',
+      transcript,
+      workspaceContext: sanitizeVoiceContext(req.body?.workspaceContext),
+      userId: caller.uid,
+      workspaceId,
+    });
+    const summaryText = intel.summary || 'Summary could not be extracted from current discussion.';
+    const updated = updateMeetingNotes(workspaceId, meeting.id, meeting.notes, summaryText);
+    res.json({ meeting: updated, summary: summaryText, decisions: intel.decisions || [], suggestedActionItems: intel.actionItems || [] });
+  } catch (err) {
+    const mapped = mapUpstreamError(err);
+    res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+  }
+});
 
 // Ensure unmatched API routes always return JSON 404 instead of SPA HTML
 app.use('/api', (_req: Request, res: Response) => {

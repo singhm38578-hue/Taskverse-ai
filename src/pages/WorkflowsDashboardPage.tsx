@@ -35,6 +35,7 @@ import {
   toFriendlyError,
 } from '../lib/uxCopy';
 import { GuidedAutomationModal } from '../components/GuidedAutomationModal';
+import { BusinessMarketingPanels } from '../components/BusinessMarketingPanels';
 import {
   EmptyState,
   ErrorState,
@@ -122,7 +123,7 @@ export function WorkflowsDashboardPage({
   onRegisterSecretMeta: (name: string, scope: string) => Promise<string | null>;
   onNavigate: (route: PageRoute) => void;
 }) {
-  const [tab, setTab] = useState<'overview' | 'templates' | 'approvals' | 'schedules' | 'secrets'>('overview');
+  const [tab, setTab] = useState<'overview' | 'business' | 'marketing' | 'templates' | 'approvals' | 'schedules' | 'secrets'>('overview');
   const [selectedExecId, setSelectedExecId] = useState<string | null>(null);
   const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
   const [errorState, setErrorState] = useState<{ summary: string; guidance: string } | null>(null);
@@ -344,6 +345,8 @@ export function WorkflowsDashboardPage({
         {(
           [
             ['overview', 'My Automations'],
+            ['business', 'Business & CRM'],
+            ['marketing', 'Marketing'],
             ['templates', `Templates (${WORKFLOW_TEMPLATES.length})`],
             ['approvals', `Approvals (${pendingApprovals.length})`],
             ['schedules', `Schedules (${schedules.length})`],
@@ -364,6 +367,28 @@ export function WorkflowsDashboardPage({
           </button>
         ))}
       </div>
+
+      {/* BUSINESS & CRM TAB */}
+      {tab === 'business' && (
+        <BusinessMarketingPanels
+          mode="business"
+          workspaceId={workspaceId}
+          actorRole={actorRole}
+          getAuthHeaders={getAuthHeaders}
+          onNavigate={onNavigate}
+        />
+      )}
+
+      {/* MARKETING TAB */}
+      {tab === 'marketing' && (
+        <BusinessMarketingPanels
+          mode="marketing"
+          workspaceId={workspaceId}
+          actorRole={actorRole}
+          getAuthHeaders={getAuthHeaders}
+          onNavigate={onNavigate}
+        />
+      )}
 
       {/* OVERVIEW TAB */}
       {tab === 'overview' && (

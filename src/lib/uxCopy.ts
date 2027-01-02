@@ -5,9 +5,15 @@ export const TRIGGER_LABELS: Record<string, string> = {
   scheduled: 'On a schedule (manual run until background cron is connected)',
   task_created: 'When a new task is created',
   task_status_changed: 'When a task status changes',
+  task_overdue: 'When a task becomes overdue',
   project_created: 'When a new project is created',
   agent_task_completed: 'When an AI agent finishes a task',
   human_approval_received: 'When a human reviewer approves',
+  customer_created: 'When a new customer/contact is added',
+  customer_followup_due: 'When a customer follow-up is due',
+  order_status_changed: 'When a sales order stage changes',
+  social_post_published: 'When a social post is published',
+  campaign_launched: 'When a marketing campaign is launched',
   workspace_event: 'When a workspace event occurs',
 };
 
@@ -23,10 +29,17 @@ export const ACTION_LABELS: Record<WorkflowActionKind | string, string> = {
   request_human_approval: 'Pause for human approval',
   create_notification: 'Send an in-app notification',
   send_internal_message: 'Post a message in Team Chat',
+  create_social_draft: 'Save a social post draft (requires approval before publishing)',
+  upsert_customer_record: 'Save or update a customer contact & follow-up draft',
+  create_sales_order: 'Create a sales order record',
+  update_order_status: 'Update a sales order stage',
+  create_marketing_campaign: 'Create a marketing campaign draft (budget approval required)',
+  generate_business_report: 'Generate a live business & marketing snapshot report',
   external_email: 'Send an external email (blocked until configured)',
   external_slack: 'Post to Slack (blocked until configured)',
   external_webhook: 'Call an external webhook (blocked until configured)',
   external_payment: 'Trigger a payment action (blocked until configured)',
+  external_social_publish: 'Publish externally via Social Center (approval required)',
 };
 
 export const ROLE_SUMMARY: Record<
@@ -117,6 +130,7 @@ const EXTERNAL_ACTION_KINDS = new Set<string>([
   'external_slack',
   'external_webhook',
   'external_payment',
+  'external_social_publish',
 ]);
 
 const MESSAGE_ACTION_KINDS = new Set<string>([
@@ -132,6 +146,11 @@ const DATA_WRITE_ACTION_KINDS = new Set<string>([
   'add_task_comment',
   'create_project',
   'update_project',
+  'create_social_draft',
+  'upsert_customer_record',
+  'create_sales_order',
+  'update_order_status',
+  'create_marketing_campaign',
 ]);
 
 /**

@@ -74,6 +74,7 @@ import {
   tryByokTextChain,
 } from '../lib/byokClient';
 import { BusinessRoastPanel } from '../components/BusinessRoastPanel';
+import { LiveRoomMeetingsPanel } from '../components/LiveRoomMeetingsPanel';
 import { ViralShareCardButton } from '../components/ViralShareCardModal';
 import type {
   DiscussionConclusion,
@@ -332,6 +333,9 @@ export function MeetingRoomPage({
     actorRole === 'Contributor' ||
     actorRole === 'Reviewer';
   const maxParticipants = 6;
+  const [roomViewMode, setRoomViewMode] = useState<'live' | 'ai_fallback'>(
+    autoOpenRoast ? 'ai_fallback' : 'live'
+  );
   const [showRoastPanel, setShowRoastPanel] = useState(Boolean(autoOpenRoast));
   const [meetingMode, setMeetingMode] = useState<'room' | 'debate'>('room');
   const [roomMode, setRoomMode] = useState<MeetingRoomMode>('business');
@@ -2659,6 +2663,62 @@ export function MeetingRoomPage({
   // -------------------------------------------------------------------------
   // PRE-MEETING LOBBY
   // -------------------------------------------------------------------------
+  if (!meetingActive && roomViewMode === 'live') {
+    return (
+      <div className="space-y-6 pb-8">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-[#1E2942] pb-4">
+          <div className="space-y-1 max-w-2xl">
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
+              Meetings &amp; Voice Calls
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Collaborate with teammates in real time over WebRTC audio/video, share notes, assign tasks, or switch to the turn-based AI Avatar Studio fallback.
+            </p>
+          </div>
+          <div
+            role="tablist"
+            aria-label="Meeting mode"
+            className="inline-flex rounded-xl border border-slate-200 dark:border-[#23314F] bg-slate-100 dark:bg-[#0B1221] p-1 shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              onClick={() => setRoomViewMode('live')}
+              className="min-h-[40px] rounded-lg bg-white dark:bg-[#17223B] text-slate-900 dark:text-white px-3.5 py-2 text-xs font-semibold shadow-sm whitespace-nowrap cursor-pointer"
+            >
+              Live Room Meetings
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              onClick={() => setRoomViewMode('ai_fallback')}
+              className="min-h-[40px] rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-3.5 py-2 text-xs font-medium whitespace-nowrap cursor-pointer"
+            >
+              AI Avatar Studio (Fallback)
+            </button>
+          </div>
+        </div>
+
+        <LiveRoomMeetingsPanel
+          workspaceId={workspace.id}
+          actorRole={actorRole}
+          isAuthenticated={Boolean(user)}
+          agents={agents}
+          members={members}
+          projects={projects}
+          tasks={tasks}
+          onCreateTask={onCreateTask}
+          onNotify={onNotify}
+        />
+      </div>
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // PRE-MEETING LOBBY (TURN-BASED AI AVATAR FALLBACK)
+  // -------------------------------------------------------------------------
   if (!meetingActive) {
     const micPermLabel =
       speech.permissionState === 'granted'
@@ -2679,17 +2739,47 @@ export function MeetingRoomPage({
 
     return (
       <div className="space-y-6 pb-8">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-[#1E2942] bg-slate-50 dark:bg-[#0B1221] px-4 py-3">
+          <div className="text-xs text-slate-600 dark:text-slate-300">
+            <strong className="text-slate-900 dark:text-slate-100">AI Avatar Studio (Turn-Based Fallback)</strong> — Single-user scripted/TTS meeting with AI avatars. For real-time multi-human audio/video calls, switch to Live Room Meetings.
+          </div>
+          <div
+            role="tablist"
+            aria-label="Meeting mode"
+            className="inline-flex rounded-xl border border-slate-200 dark:border-[#23314F] bg-white dark:bg-[#0F1629] p-1 shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              onClick={() => setRoomViewMode('live')}
+              className="min-h-[40px] rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-3.5 py-2 text-xs font-medium whitespace-nowrap cursor-pointer"
+            >
+              Live Room Meetings
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              onClick={() => setRoomViewMode('ai_fallback')}
+              className="min-h-[40px] rounded-lg bg-violet-600 text-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              AI Avatar Studio (Fallback)
+            </button>
+          </div>
+        </div>
+
         {/* Clean Pre-Meeting Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-slate-200 dark:border-[#1E2942] pb-4">
           <div className="space-y-1 max-w-2xl">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              AI Team Meeting
+              AI Team Meeting (Turn-Based Fallback)
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Meet with your AI Manager and selected team using voice or text. Only text transcripts and decisions are saved.
+              Meet with your AI Manager and selected team using turn-based voice or text. Only text transcripts and decisions are saved.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              AI Voice Collaboration (Single-user ↔ AI Team) · Engine: AI Engine ({statusInfo?.ttsModel || 'ai-voice'}) with Browser Speech fallback · Multi-human WebRTC calling requires signaling &amp; STUN/TURN infrastructure (not included).
+              Single-user AI Avatar Studio · Engine: AI Engine ({statusInfo?.ttsModel || 'ai-voice'}) with Browser Speech fallback · Use Live Room Meetings above for multi-user WebRTC calls.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">

@@ -92,15 +92,23 @@ export type TriggerEventType =
   | 'scheduled'
   | 'task_created'
   | 'task_status_changed'
+  | 'task_overdue'
   | 'project_created'
   | 'agent_task_completed'
   | 'human_approval_received'
+  | 'customer_created'
+  | 'customer_followup_due'
+  | 'order_status_changed'
+  | 'social_post_published'
+  | 'campaign_launched'
   | 'workspace_event';
 
 export type ConditionOperator =
   | 'equals'
   | 'not_equals'
   | 'contains'
+  | 'not_contains'
+  | 'starts_with'
   | 'greater_than'
   | 'less_than'
   | 'is_empty'
@@ -125,10 +133,17 @@ export type WorkflowActionKind =
   | 'request_human_approval'
   | 'create_notification'
   | 'send_internal_message'
+  | 'create_social_draft'
+  | 'upsert_customer_record'
+  | 'create_sales_order'
+  | 'update_order_status'
+  | 'create_marketing_campaign'
+  | 'generate_business_report'
   | 'external_email'
   | 'external_slack'
   | 'external_webhook'
-  | 'external_payment';
+  | 'external_payment'
+  | 'external_social_publish';
 
 export type ProjectStatus = 'Planning' | 'Active' | 'On Hold' | 'Completed';
 

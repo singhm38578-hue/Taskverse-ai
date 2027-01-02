@@ -1,6 +1,142 @@
 {
   "workflows": [
     {
+      "id": "wf_5487ea95c4",
+      "workspaceId": "ws-biz-test-alpha",
+      "name": "Cross-Domain Upgrade Check",
+      "description": "Connects social drafts, CRM, orders, campaigns, and reports",
+      "status": "Validated Draft",
+      "isTemplate": false,
+      "triggerType": "manual",
+      "version": 1,
+      "maxRetries": 2,
+      "timeoutSeconds": 55,
+      "executionMode": "demo_simulated",
+      "executionStrategy": "sequential",
+      "nodes": [
+        {
+          "id": "n1",
+          "type": "trigger",
+          "label": "Start",
+          "description": "",
+          "configSummary": "manual",
+          "triggerType": "manual",
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "n2",
+          "type": "action",
+          "label": "Save Social Draft",
+          "description": "Creates draft only",
+          "configSummary": "create_social_draft",
+          "actionKind": "create_social_draft",
+          "actionPayload": {
+            "title": "Launch Update Post",
+            "description": "Excited to share our launch update!"
+          },
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "n3",
+          "type": "action",
+          "label": "Save Contact",
+          "description": "Creates CRM contact",
+          "configSummary": "upsert_customer_record",
+          "actionKind": "upsert_customer_record",
+          "actionPayload": {
+            "title": "Rahul Verma",
+            "description": "Follow up draft only"
+          },
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "n4",
+          "type": "action",
+          "label": "Create Order",
+          "description": "Creates tracked order",
+          "configSummary": "create_sales_order",
+          "actionKind": "create_sales_order",
+          "actionPayload": {
+            "title": "Starter Package",
+            "status": "Draft"
+          },
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "n5",
+          "type": "action",
+          "label": "Draft Campaign",
+          "description": "Creates unapproved campaign",
+          "configSummary": "create_marketing_campaign",
+          "actionKind": "create_marketing_campaign",
+          "actionPayload": {
+            "title": "Spring Promo Campaign",
+            "description": "Test objective"
+          },
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "n6",
+          "type": "action",
+          "label": "Generate Report",
+          "description": "Live snapshot",
+          "configSummary": "generate_business_report",
+          "actionKind": "generate_business_report",
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "n7",
+          "type": "end",
+          "label": "Done",
+          "description": "",
+          "configSummary": "Logged",
+          "workflowId": "wf_5487ea95c4"
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "from": "n1",
+          "to": "n2",
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "e2",
+          "from": "n2",
+          "to": "n3",
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "e3",
+          "from": "n3",
+          "to": "n4",
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "e4",
+          "from": "n4",
+          "to": "n5",
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "e5",
+          "from": "n5",
+          "to": "n6",
+          "workflowId": "wf_5487ea95c4"
+        },
+        {
+          "id": "e6",
+          "from": "n6",
+          "to": "n7",
+          "workflowId": "wf_5487ea95c4"
+        }
+      ],
+      "ownerName": "Owner User",
+      "lastValidationMessage": "Graph passed structural validation.",
+      "createdAt": "2027-01-02T16:23:17.309Z",
+      "updatedAt": "2027-01-02T16:23:17.309Z"
+    },
+    {
       "id": "wf-order-followup-starter",
       "workspaceId": "ws-northstar",
       "name": "High-Priority Task Triage",
@@ -130,6 +266,54 @@
     }
   ],
   "workflow_versions": [
+    {
+      "id": "wv_690d3ca367",
+      "workflowId": "wf_63dce04911",
+      "workspaceId": "ws-biz-test-alpha",
+      "version": 1,
+      "name": "Cross-Domain Upgrade Check",
+      "nodesCount": 7,
+      "edgesCount": 6,
+      "savedBy": "Owner User",
+      "snapshotSummary": "Validated v1 (7 nodes, 6 connections)",
+      "createdAt": "2027-01-02T16:24:02.041Z"
+    },
+    {
+      "id": "wv_629b41d8d4",
+      "workflowId": "wf_a5f9de318b",
+      "workspaceId": "ws-biz-test-alpha",
+      "version": 1,
+      "name": "Cross-Domain Upgrade Check",
+      "nodesCount": 7,
+      "edgesCount": 6,
+      "savedBy": "Owner User",
+      "snapshotSummary": "Validated v1 (7 nodes, 6 connections)",
+      "createdAt": "2027-01-02T16:23:51.430Z"
+    },
+    {
+      "id": "wv_ee18a8d925",
+      "workflowId": "wf_76fb55133c",
+      "workspaceId": "ws-biz-test-alpha",
+      "version": 1,
+      "name": "Cross-Domain Upgrade Check",
+      "nodesCount": 7,
+      "edgesCount": 6,
+      "savedBy": "Owner User",
+      "snapshotSummary": "Validated v1 (7 nodes, 6 connections)",
+      "createdAt": "2027-01-02T16:23:37.347Z"
+    },
+    {
+      "id": "wv_392e1a25c6",
+      "workflowId": "wf_5487ea95c4",
+      "workspaceId": "ws-biz-test-alpha",
+      "version": 1,
+      "name": "Cross-Domain Upgrade Check",
+      "nodesCount": 7,
+      "edgesCount": 6,
+      "savedBy": "Owner User",
+      "snapshotSummary": "Validated v1 (7 nodes, 6 connections)",
+      "createdAt": "2027-01-02T16:23:17.309Z"
+    },
     {
       "id": "wv_a42edc4817",
       "workflowId": "wf-f-1798473715654",
@@ -374,6 +558,84 @@
       "label": "Workflow Complete",
       "description": "Records final status and duration.",
       "configSummary": "Audit outcome saved"
+    },
+    {
+      "id": "n1",
+      "type": "trigger",
+      "label": "Start",
+      "description": "",
+      "configSummary": "manual",
+      "triggerType": "manual",
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "n2",
+      "type": "action",
+      "label": "Save Social Draft",
+      "description": "Creates draft only",
+      "configSummary": "create_social_draft",
+      "actionKind": "create_social_draft",
+      "actionPayload": {
+        "title": "Launch Update Post",
+        "description": "Excited to share our launch update!"
+      },
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "n3",
+      "type": "action",
+      "label": "Save Contact",
+      "description": "Creates CRM contact",
+      "configSummary": "upsert_customer_record",
+      "actionKind": "upsert_customer_record",
+      "actionPayload": {
+        "title": "Rahul Verma",
+        "description": "Follow up draft only"
+      },
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "n4",
+      "type": "action",
+      "label": "Create Order",
+      "description": "Creates tracked order",
+      "configSummary": "create_sales_order",
+      "actionKind": "create_sales_order",
+      "actionPayload": {
+        "title": "Starter Package",
+        "status": "Draft"
+      },
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "n5",
+      "type": "action",
+      "label": "Draft Campaign",
+      "description": "Creates unapproved campaign",
+      "configSummary": "create_marketing_campaign",
+      "actionKind": "create_marketing_campaign",
+      "actionPayload": {
+        "title": "Spring Promo Campaign",
+        "description": "Test objective"
+      },
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "n6",
+      "type": "action",
+      "label": "Generate Report",
+      "description": "Live snapshot",
+      "configSummary": "generate_business_report",
+      "actionKind": "generate_business_report",
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "n7",
+      "type": "end",
+      "label": "Done",
+      "description": "",
+      "configSummary": "Logged",
+      "workflowId": "wf_5487ea95c4"
     }
   ],
   "workflow_connections": [
@@ -409,9 +671,276 @@
       "workflowId": "wf-order-followup-starter",
       "from": "wn-5",
       "to": "wn-6"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3",
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4",
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5",
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6",
+      "workflowId": "wf_5487ea95c4"
+    },
+    {
+      "id": "e6",
+      "from": "n6",
+      "to": "n7",
+      "workflowId": "wf_5487ea95c4"
     }
   ],
   "workflow_executions": [
+    {
+      "id": "wxe_41179a91ba",
+      "workspaceId": "ws-biz-test-alpha",
+      "workflowId": "wf_63dce04911",
+      "workflowName": "Cross-Domain Upgrade Check",
+      "workflowVersion": 1,
+      "triggerEvent": "manual",
+      "triggerPayload": {
+        "title": "Launch Update Post",
+        "budgetAmount": 250,
+        "amount": 499,
+        "customerEmail": "rahul@acme.test"
+      },
+      "idempotencyKey": "wf_63dce04911-manual-1798907042045",
+      "executionMode": "demo_simulated",
+      "executionStrategy": "sequential",
+      "status": "Completed",
+      "retryCount": 0,
+      "maxRetries": 2,
+      "actorName": "Owner User",
+      "actorRole": "Owner",
+      "internalEffects": [
+        {
+          "type": "create_social_draft",
+          "label": "Social Draft (linkedin): Launch Update Post",
+          "data": {
+            "title": "Launch Update Post",
+            "detail": "Created linkedin post draft (spost-1798907042050-7a8c85) in Social Media Center awaiting approval (NOT auto-published).",
+            "targetRoute": "social-command-center",
+            "targetId": "spost-1798907042050-7a8c85"
+          }
+        },
+        {
+          "type": "upsert_customer_record",
+          "label": "Contact saved: Rahul Verma",
+          "data": {
+            "title": "Rahul Verma",
+            "detail": "Saved contact \"Rahul Verma\" (cust_5b4a68243c, stage: Lead). Draft only — no external email sent.",
+            "targetRoute": "workflows",
+            "targetId": "cust_5b4a68243c"
+          }
+        },
+        {
+          "type": "create_sales_order",
+          "label": "Order created: ORD-5939",
+          "data": {
+            "title": "Starter Package",
+            "detail": "Created sales order ORD-5939 (\"Starter Package\", USD 499, stage: Draft).",
+            "targetRoute": "workflows",
+            "targetId": "ord_e2b10b3222"
+          }
+        },
+        {
+          "type": "create_marketing_campaign",
+          "label": "Campaign draft: Spring Promo Campaign",
+          "data": {
+            "title": "Spring Promo Campaign",
+            "detail": "Created marketing campaign \"Spring Promo Campaign\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.",
+            "targetRoute": "workflows",
+            "targetId": "cmp_9379150811"
+          }
+        },
+        {
+          "type": "generate_business_report",
+          "label": "Business Report Generated",
+          "data": {
+            "title": "Business & Marketing Snapshot",
+            "detail": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+            "body": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+            "targetRoute": "workflows"
+          }
+        }
+      ],
+      "durationMs": 4,
+      "startedAt": "2027-01-02T16:24:02.046Z",
+      "completedAt": "2027-01-02T16:24:02.053Z"
+    },
+    {
+      "id": "wxe_e59c3d7d61",
+      "workspaceId": "ws-biz-test-alpha",
+      "workflowId": "wf_a5f9de318b",
+      "workflowName": "Cross-Domain Upgrade Check",
+      "workflowVersion": 1,
+      "triggerEvent": "manual",
+      "triggerPayload": {
+        "title": "Launch Update Post",
+        "budgetAmount": 250,
+        "amount": 499,
+        "customerEmail": "rahul@acme.test"
+      },
+      "idempotencyKey": "wf_a5f9de318b-manual-1798907031433",
+      "executionMode": "demo_simulated",
+      "executionStrategy": "sequential",
+      "status": "Completed",
+      "retryCount": 0,
+      "maxRetries": 2,
+      "actorName": "Owner User",
+      "actorRole": "Owner",
+      "internalEffects": [
+        {
+          "type": "create_social_draft",
+          "label": "Social Draft (linkedin): Launch Update Post",
+          "data": {
+            "title": "Launch Update Post",
+            "detail": "Created linkedin post draft (spost-1798907031436-3ebb46) in Social Media Center awaiting approval (NOT auto-published).",
+            "targetRoute": "social-command-center",
+            "targetId": "spost-1798907031436-3ebb46"
+          }
+        },
+        {
+          "type": "upsert_customer_record",
+          "label": "Contact saved: Rahul Verma",
+          "data": {
+            "title": "Rahul Verma",
+            "detail": "Saved contact \"Rahul Verma\" (cust_d407cbc714, stage: Lead). Draft only — no external email sent.",
+            "targetRoute": "workflows",
+            "targetId": "cust_d407cbc714"
+          }
+        },
+        {
+          "type": "create_sales_order",
+          "label": "Order created: ORD-9521",
+          "data": {
+            "title": "Starter Package",
+            "detail": "Created sales order ORD-9521 (\"Starter Package\", USD 499, stage: Draft).",
+            "targetRoute": "workflows",
+            "targetId": "ord_913ce2e0d8"
+          }
+        },
+        {
+          "type": "create_marketing_campaign",
+          "label": "Campaign draft: Spring Promo Campaign",
+          "data": {
+            "title": "Spring Promo Campaign",
+            "detail": "Created marketing campaign \"Spring Promo Campaign\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.",
+            "targetRoute": "workflows",
+            "targetId": "cmp_0f529c648f"
+          }
+        },
+        {
+          "type": "generate_business_report",
+          "label": "Business Report Generated",
+          "data": {
+            "title": "Business & Marketing Snapshot",
+            "detail": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+            "body": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+            "targetRoute": "workflows"
+          }
+        }
+      ],
+      "durationMs": 3,
+      "startedAt": "2027-01-02T16:23:51.433Z",
+      "completedAt": "2027-01-02T16:23:51.438Z"
+    },
+    {
+      "id": "wxe_0356ed848d",
+      "workspaceId": "ws-biz-test-alpha",
+      "workflowId": "wf_76fb55133c",
+      "workflowName": "Cross-Domain Upgrade Check",
+      "workflowVersion": 1,
+      "triggerEvent": "manual",
+      "triggerPayload": {
+        "title": "Launch Update Post",
+        "budgetAmount": 250,
+        "amount": 499,
+        "customerEmail": "rahul@acme.test"
+      },
+      "idempotencyKey": "wf_76fb55133c-manual-1798907017349",
+      "executionMode": "demo_simulated",
+      "executionStrategy": "sequential",
+      "status": "Completed",
+      "retryCount": 0,
+      "maxRetries": 2,
+      "actorName": "Owner User",
+      "actorRole": "Owner",
+      "internalEffects": [
+        {
+          "type": "create_social_draft",
+          "label": "Social Draft (linkedin): Launch Update Post",
+          "data": {
+            "title": "Launch Update Post",
+            "detail": "Created linkedin post draft (spost-1798907017353-a24ea3) in Social Media Center awaiting approval (NOT auto-published).",
+            "targetRoute": "social-command-center",
+            "targetId": "spost-1798907017353-a24ea3"
+          }
+        },
+        {
+          "type": "upsert_customer_record",
+          "label": "Contact saved: Rahul Verma",
+          "data": {
+            "title": "Rahul Verma",
+            "detail": "Saved contact \"Rahul Verma\" (cust_10562d86b0, stage: Lead). Draft only — no external email sent.",
+            "targetRoute": "workflows",
+            "targetId": "cust_10562d86b0"
+          }
+        },
+        {
+          "type": "create_sales_order",
+          "label": "Order created: ORD-8501",
+          "data": {
+            "title": "Starter Package",
+            "detail": "Created sales order ORD-8501 (\"Starter Package\", USD 499, stage: Draft).",
+            "targetRoute": "workflows",
+            "targetId": "ord_3b4f47d9ae"
+          }
+        },
+        {
+          "type": "create_marketing_campaign",
+          "label": "Campaign draft: Spring Promo Campaign",
+          "data": {
+            "title": "Spring Promo Campaign",
+            "detail": "Created marketing campaign \"Spring Promo Campaign\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.",
+            "targetRoute": "workflows",
+            "targetId": "cmp_d005df1710"
+          }
+        },
+        {
+          "type": "generate_business_report",
+          "label": "Business Report Generated",
+          "data": {
+            "title": "Business & Marketing Snapshot",
+            "detail": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+            "body": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+            "targetRoute": "workflows"
+          }
+        }
+      ],
+      "durationMs": 3,
+      "startedAt": "2027-01-02T16:23:37.350Z",
+      "completedAt": "2027-01-02T16:23:37.355Z"
+    },
     {
       "id": "wxe_5ec87a151a",
       "workspaceId": "ws-hub-1798473716033-a7be",
@@ -1037,6 +1566,384 @@
       "inputSnapshot": "{\"payload\":{},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: none.\"}",
       "outputSnapshot": "All preceding steps finished successfully.",
       "completedAt": "2026-12-28T16:01:56.221Z"
+    },
+    {
+      "id": "wxs_91b2ed63f5",
+      "executionId": "wxe_0356ed848d",
+      "workflowId": "wf_76fb55133c",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n1",
+      "nodeLabel": "Start",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:37.352Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: title, budgetAmount, amount, customerEmail.",
+      "completedAt": "2027-01-02T16:23:37.352Z"
+    },
+    {
+      "id": "wxs_0f786e1ed1",
+      "executionId": "wxe_0356ed848d",
+      "workflowId": "wf_76fb55133c",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n2",
+      "nodeLabel": "Save Social Draft",
+      "nodeType": "action",
+      "orderIndex": 2,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 1,
+      "startedAt": "2027-01-02T16:23:37.352Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, budgetAmount, amount, customerEmail.\"}",
+      "outputSnapshot": "Created linkedin post draft (spost-1798907017353-a24ea3) in Social Media Center awaiting approval (NOT auto-published).",
+      "completedAt": "2027-01-02T16:23:37.353Z"
+    },
+    {
+      "id": "wxs_cf5a43341c",
+      "executionId": "wxe_0356ed848d",
+      "workflowId": "wf_76fb55133c",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n3",
+      "nodeLabel": "Save Contact",
+      "nodeType": "action",
+      "orderIndex": 3,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:37.353Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created linkedin post draft (spost-1798907017353-a24ea3) in Social Media Center awaiting approval (NOT auto-published).\"}",
+      "outputSnapshot": "Saved contact \"Rahul Verma\" (cust_10562d86b0, stage: Lead). Draft only — no external email sent.",
+      "completedAt": "2027-01-02T16:23:37.353Z"
+    },
+    {
+      "id": "wxs_ca35164a37",
+      "executionId": "wxe_0356ed848d",
+      "workflowId": "wf_76fb55133c",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n4",
+      "nodeLabel": "Create Order",
+      "nodeType": "action",
+      "orderIndex": 4,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 1,
+      "startedAt": "2027-01-02T16:23:37.353Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Saved contact \\\"Rahul Verma\\\" (cust_10562d86b0, stage: Lead). Draft only — no external email sent.\"}",
+      "outputSnapshot": "Created sales order ORD-8501 (\"Starter Package\", USD 499, stage: Draft).",
+      "completedAt": "2027-01-02T16:23:37.354Z"
+    },
+    {
+      "id": "wxs_9f3d0e66d8",
+      "executionId": "wxe_0356ed848d",
+      "workflowId": "wf_76fb55133c",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n5",
+      "nodeLabel": "Draft Campaign",
+      "nodeType": "action",
+      "orderIndex": 5,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:37.354Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created sales order ORD-8501 (\\\"Starter Package\\\", USD 499, stage: Draft).\"}",
+      "outputSnapshot": "Created marketing campaign \"Spring Promo Campaign\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.",
+      "completedAt": "2027-01-02T16:23:37.354Z"
+    },
+    {
+      "id": "wxs_756af8ce1b",
+      "executionId": "wxe_0356ed848d",
+      "workflowId": "wf_76fb55133c",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n6",
+      "nodeLabel": "Generate Report",
+      "nodeType": "action",
+      "orderIndex": 6,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:37.354Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created marketing campaign \\\"Spring Promo Campaign\\\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.\"}",
+      "outputSnapshot": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+      "completedAt": "2027-01-02T16:23:37.354Z"
+    },
+    {
+      "id": "wxs_4e84c61800",
+      "executionId": "wxe_0356ed848d",
+      "workflowId": "wf_76fb55133c",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n7",
+      "nodeLabel": "Done",
+      "nodeType": "end",
+      "orderIndex": 7,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:37.355Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).\"}",
+      "outputSnapshot": "All preceding steps finished successfully.",
+      "completedAt": "2027-01-02T16:23:37.355Z"
+    },
+    {
+      "id": "wxs_0613451994",
+      "executionId": "wxe_e59c3d7d61",
+      "workflowId": "wf_a5f9de318b",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n1",
+      "nodeLabel": "Start",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:51.435Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: title, budgetAmount, amount, customerEmail.",
+      "completedAt": "2027-01-02T16:23:51.436Z"
+    },
+    {
+      "id": "wxs_7f9114c8c8",
+      "executionId": "wxe_e59c3d7d61",
+      "workflowId": "wf_a5f9de318b",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n2",
+      "nodeLabel": "Save Social Draft",
+      "nodeType": "action",
+      "orderIndex": 2,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:51.436Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, budgetAmount, amount, customerEmail.\"}",
+      "outputSnapshot": "Created linkedin post draft (spost-1798907031436-3ebb46) in Social Media Center awaiting approval (NOT auto-published).",
+      "completedAt": "2027-01-02T16:23:51.436Z"
+    },
+    {
+      "id": "wxs_a346657bf1",
+      "executionId": "wxe_e59c3d7d61",
+      "workflowId": "wf_a5f9de318b",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n3",
+      "nodeLabel": "Save Contact",
+      "nodeType": "action",
+      "orderIndex": 3,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 1,
+      "startedAt": "2027-01-02T16:23:51.436Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created linkedin post draft (spost-1798907031436-3ebb46) in Social Media Center awaiting approval (NOT auto-published).\"}",
+      "outputSnapshot": "Saved contact \"Rahul Verma\" (cust_d407cbc714, stage: Lead). Draft only — no external email sent.",
+      "completedAt": "2027-01-02T16:23:51.437Z"
+    },
+    {
+      "id": "wxs_b3ef2cf450",
+      "executionId": "wxe_e59c3d7d61",
+      "workflowId": "wf_a5f9de318b",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n4",
+      "nodeLabel": "Create Order",
+      "nodeType": "action",
+      "orderIndex": 4,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:51.437Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Saved contact \\\"Rahul Verma\\\" (cust_d407cbc714, stage: Lead). Draft only — no external email sent.\"}",
+      "outputSnapshot": "Created sales order ORD-9521 (\"Starter Package\", USD 499, stage: Draft).",
+      "completedAt": "2027-01-02T16:23:51.437Z"
+    },
+    {
+      "id": "wxs_4f3b7964c1",
+      "executionId": "wxe_e59c3d7d61",
+      "workflowId": "wf_a5f9de318b",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n5",
+      "nodeLabel": "Draft Campaign",
+      "nodeType": "action",
+      "orderIndex": 5,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:51.437Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created sales order ORD-9521 (\\\"Starter Package\\\", USD 499, stage: Draft).\"}",
+      "outputSnapshot": "Created marketing campaign \"Spring Promo Campaign\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.",
+      "completedAt": "2027-01-02T16:23:51.437Z"
+    },
+    {
+      "id": "wxs_21d253e921",
+      "executionId": "wxe_e59c3d7d61",
+      "workflowId": "wf_a5f9de318b",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n6",
+      "nodeLabel": "Generate Report",
+      "nodeType": "action",
+      "orderIndex": 6,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:51.437Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created marketing campaign \\\"Spring Promo Campaign\\\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.\"}",
+      "outputSnapshot": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+      "completedAt": "2027-01-02T16:23:51.437Z"
+    },
+    {
+      "id": "wxs_dcae18ea2b",
+      "executionId": "wxe_e59c3d7d61",
+      "workflowId": "wf_a5f9de318b",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n7",
+      "nodeLabel": "Done",
+      "nodeType": "end",
+      "orderIndex": 7,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:23:51.438Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).\"}",
+      "outputSnapshot": "All preceding steps finished successfully.",
+      "completedAt": "2027-01-02T16:23:51.438Z"
+    },
+    {
+      "id": "wxs_448608c345",
+      "executionId": "wxe_41179a91ba",
+      "workflowId": "wf_63dce04911",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n1",
+      "nodeLabel": "Start",
+      "nodeType": "trigger",
+      "orderIndex": 1,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:24:02.049Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"\"}",
+      "outputSnapshot": "Triggered via \"manual\". Payload keys: title, budgetAmount, amount, customerEmail.",
+      "completedAt": "2027-01-02T16:24:02.049Z"
+    },
+    {
+      "id": "wxs_5b63a7fd2f",
+      "executionId": "wxe_41179a91ba",
+      "workflowId": "wf_63dce04911",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n2",
+      "nodeLabel": "Save Social Draft",
+      "nodeType": "action",
+      "orderIndex": 2,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 3,
+      "startedAt": "2027-01-02T16:24:02.049Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Triggered via \\\"manual\\\". Payload keys: title, budgetAmount, amount, customerEmail.\"}",
+      "outputSnapshot": "Created linkedin post draft (spost-1798907042050-7a8c85) in Social Media Center awaiting approval (NOT auto-published).",
+      "completedAt": "2027-01-02T16:24:02.052Z"
+    },
+    {
+      "id": "wxs_18dc1589b2",
+      "executionId": "wxe_41179a91ba",
+      "workflowId": "wf_63dce04911",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n3",
+      "nodeLabel": "Save Contact",
+      "nodeType": "action",
+      "orderIndex": 3,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:24:02.052Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created linkedin post draft (spost-1798907042050-7a8c85) in Social Media Center awaiting approval (NOT auto-published).\"}",
+      "outputSnapshot": "Saved contact \"Rahul Verma\" (cust_5b4a68243c, stage: Lead). Draft only — no external email sent.",
+      "completedAt": "2027-01-02T16:24:02.052Z"
+    },
+    {
+      "id": "wxs_02b637c11f",
+      "executionId": "wxe_41179a91ba",
+      "workflowId": "wf_63dce04911",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n4",
+      "nodeLabel": "Create Order",
+      "nodeType": "action",
+      "orderIndex": 4,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:24:02.052Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Saved contact \\\"Rahul Verma\\\" (cust_5b4a68243c, stage: Lead). Draft only — no external email sent.\"}",
+      "outputSnapshot": "Created sales order ORD-5939 (\"Starter Package\", USD 499, stage: Draft).",
+      "completedAt": "2027-01-02T16:24:02.052Z"
+    },
+    {
+      "id": "wxs_4a450b402b",
+      "executionId": "wxe_41179a91ba",
+      "workflowId": "wf_63dce04911",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n5",
+      "nodeLabel": "Draft Campaign",
+      "nodeType": "action",
+      "orderIndex": 5,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:24:02.052Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created sales order ORD-5939 (\\\"Starter Package\\\", USD 499, stage: Draft).\"}",
+      "outputSnapshot": "Created marketing campaign \"Spring Promo Campaign\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.",
+      "completedAt": "2027-01-02T16:24:02.052Z"
+    },
+    {
+      "id": "wxs_a9c28ae6e2",
+      "executionId": "wxe_41179a91ba",
+      "workflowId": "wf_63dce04911",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n6",
+      "nodeLabel": "Generate Report",
+      "nodeType": "action",
+      "orderIndex": 6,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 1,
+      "startedAt": "2027-01-02T16:24:02.052Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Created marketing campaign \\\"Spring Promo Campaign\\\" (Pending Approval, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.\"}",
+      "outputSnapshot": "Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).",
+      "completedAt": "2027-01-02T16:24:02.053Z"
+    },
+    {
+      "id": "wxs_0aef4972b1",
+      "executionId": "wxe_41179a91ba",
+      "workflowId": "wf_63dce04911",
+      "workspaceId": "ws-biz-test-alpha",
+      "nodeId": "n7",
+      "nodeLabel": "Done",
+      "nodeType": "end",
+      "orderIndex": 7,
+      "status": "Completed",
+      "costClass": "internal_free",
+      "attempts": 1,
+      "durationMs": 0,
+      "startedAt": "2027-01-02T16:24:02.053Z",
+      "inputSnapshot": "{\"payload\":{\"title\":\"Launch Update Post\",\"budgetAmount\":250,\"amount\":499,\"customerEmail\":\"rahul@acme.test\"},\"previousOutputPreview\":\"Business Report (2027-01-02): 2 contacts (1 overdue follow-ups), 3 orders (USD 1999 pipeline / 300 paid), 2 campaigns (2 awaiting budget approval), 1 social posts (0 published, 1 drafts).\"}",
+      "outputSnapshot": "All preceding steps finished successfully.",
+      "completedAt": "2027-01-02T16:24:02.053Z"
     }
   ],
   "workflow_schedules": [],
@@ -1074,6 +1981,61 @@
     }
   ],
   "workflow_events": [
+    {
+      "id": "wev_c7c8784232",
+      "workspaceId": "ws-biz-test-alpha",
+      "eventType": "task_overdue",
+      "idempotencyKey": "dup-check-overdue-1798907042066",
+      "summary": "Overdue check",
+      "matchedWorkflowIds": [],
+      "triggeredExecutionIds": [],
+      "duplicateSkipped": true,
+      "timestamp": "2027-01-02T16:24:02.068Z"
+    },
+    {
+      "id": "wev_7722546ec5",
+      "workspaceId": "ws-biz-test-alpha",
+      "eventType": "task_overdue",
+      "idempotencyKey": "dup-check-overdue-1798907042066",
+      "summary": "Overdue check",
+      "matchedWorkflowIds": [],
+      "triggeredExecutionIds": [],
+      "duplicateSkipped": false,
+      "timestamp": "2027-01-02T16:24:02.066Z"
+    },
+    {
+      "id": "wev_beac878351",
+      "workspaceId": "ws-biz-test-alpha",
+      "eventType": "task_overdue",
+      "idempotencyKey": "dup-check-overdue-1",
+      "summary": "Overdue check",
+      "matchedWorkflowIds": [],
+      "triggeredExecutionIds": [],
+      "duplicateSkipped": true,
+      "timestamp": "2027-01-02T16:23:51.448Z"
+    },
+    {
+      "id": "wev_4e9de8ef9c",
+      "workspaceId": "ws-biz-test-alpha",
+      "eventType": "task_overdue",
+      "idempotencyKey": "dup-check-overdue-1",
+      "summary": "Overdue check",
+      "matchedWorkflowIds": [],
+      "triggeredExecutionIds": [],
+      "duplicateSkipped": true,
+      "timestamp": "2027-01-02T16:23:37.365Z"
+    },
+    {
+      "id": "wev_c91346ccf3",
+      "workspaceId": "ws-biz-test-alpha",
+      "eventType": "task_overdue",
+      "idempotencyKey": "dup-check-overdue-1",
+      "summary": "Overdue check",
+      "matchedWorkflowIds": [],
+      "triggeredExecutionIds": [],
+      "duplicateSkipped": false,
+      "timestamp": "2027-01-02T16:23:37.365Z"
+    },
     {
       "id": "wev_8072b71c6b",
       "workspaceId": "ws-northstar",
@@ -1125,6 +2087,11 @@
     "wf_60bf1dceee-manual-1798294324127",
     "wf_c7d8a3bc8a-manual-1798294358068",
     "wf-ok-1798472182169-manual-1798472182264",
-    "wf-f-1798473715654-manual-1798473716218"
+    "wf-f-1798473715654-manual-1798473716218",
+    "wf_76fb55133c-manual-1798907017349",
+    "dup-check-overdue-1",
+    "wf_a5f9de318b-manual-1798907031433",
+    "wf_63dce04911-manual-1798907042045",
+    "dup-check-overdue-1798907042066"
   ]
 }

@@ -4,6 +4,16 @@ import path from 'node:path';
 import { executeAgentTask, executeGeminiInteraction, getProviderStatus } from './aiEngine.ts';
 import { formatAgentMemoryContext } from './agentMemoryStore.ts';
 import { getFullIntegrationCatalog } from './integrationsCenter.ts';
+import {
+  createMarketingCampaign,
+  createSalesOrder,
+  generateBusinessReport,
+  updateSalesOrder,
+  upsertCustomer,
+  type CustomerStage,
+  type OrderStage,
+} from './businessAutomationStore.ts';
+import { createSocialPost, isValidSocialPlatform, type SocialPlatformId } from './socialMediaStore.ts';
 
 const MAX_WORKFLOW_NODES = 40;
 const MAX_WORKFLOW_EDGES = 80;
@@ -24,15 +34,23 @@ export type TriggerEventType =
   | 'scheduled'
   | 'task_created'
   | 'task_status_changed'
+  | 'task_overdue'
   | 'project_created'
   | 'agent_task_completed'
   | 'human_approval_received'
+  | 'customer_created'
+  | 'customer_followup_due'
+  | 'order_status_changed'
+  | 'social_post_published'
+  | 'campaign_launched'
   | 'workspace_event';
 
 export type ConditionOperator =
   | 'equals'
   | 'not_equals'
   | 'contains'
+  | 'not_contains'
+  | 'starts_with'
   | 'greater_than'
   | 'less_than'
   | 'is_empty'
@@ -56,13 +74,20 @@ export type InternalActionType =
   | 'generate_ai_content'
   | 'request_human_approval'
   | 'create_notification'
-  | 'send_internal_message';
+  | 'send_internal_message'
+  | 'create_social_draft'
+  | 'upsert_customer_record'
+  | 'create_sales_order'
+  | 'update_order_status'
+  | 'create_marketing_campaign'
+  | 'generate_business_report';
 
 export type ExternalActionType =
   | 'external_email'
   | 'external_slack'
   | 'external_webhook'
-  | 'external_payment';
+  | 'external_payment'
+  | 'external_social_publish';
 
 export interface WorkflowNodeRecord {
   id: string;
@@ -312,12 +337,15 @@ const EXTERNAL_ACTION_KEYS = new Set<string>([
   'external_slack',
   'external_webhook',
   'external_payment',
+  'external_social_publish',
 ]);
 
 const VALID_OPERATORS = new Set<ConditionOperator>([
   'equals',
   'not_equals',
   'contains',
+  'not_contains',
+  'starts_with',
   'greater_than',
   'less_than',
   'is_empty',
@@ -782,6 +810,12 @@ export function evaluateConditionGroup(
         break;
       case 'contains':
         pass = actualStr.toLowerCase().includes(expectedStr.toLowerCase());
+        break;
+      case 'not_contains':
+        pass = !actualStr.toLowerCase().includes(expectedStr.toLowerCase());
+        break;
+      case 'starts_with':
+        pass = actualStr.toLowerCase().startsWith(expectedStr.toLowerCase());
         break;
       case 'greater_than': {
         const a = Number(raw);
@@ -1933,6 +1967,152 @@ function computeTopologicalWaves(
           continue;
         }
 
+        if (kind === 'create_social_draft') {
+          const rawPlatform = String(payload.platform || (p as Record<string, unknown>).platform || 'linkedin').toLowerCase();
+          const platform: SocialPlatformId = isValidSocialPlatform(rawPlatform) ? rawPlatform : 'linkedin';
+          const socialRes = createSocialPost({
+            workspaceId: execution.workspaceId,
+            platform,
+            title,
+            content: body || title,
+            requiresApproval: true,
+            createdBy: execution.actorName || 'Workflow Engine',
+          });
+          if (socialRes.duplicateOf) {
+            step.status = 'Completed';
+            step.outputSnapshot = `Duplicate social draft skipped (existing post ${socialRes.duplicateOf.id} on ${platform}).`;
+          } else {
+            step.status = 'Completed';
+            step.outputSnapshot = `Created ${platform} post draft (${socialRes.post?.id}) in Social Media Center awaiting approval (NOT auto-published).`;
+            execution.internalEffects.push({
+              type: 'create_social_draft',
+              label: `Social Draft (${platform}): ${title}`,
+              data: {
+                title,
+                detail: step.outputSnapshot,
+                targetRoute: 'social-command-center',
+                targetId: socialRes.post?.id,
+              },
+            });
+          }
+          lastOutputText = step.outputSnapshot;
+          step.durationMs = Date.now() - stepStart;
+          step.completedAt = new Date().toISOString();
+          continue;
+        }
+
+        if (kind === 'upsert_customer_record') {
+          const extra = p as Record<string, unknown>;
+          const customer = upsertCustomer({
+            workspaceId: execution.workspaceId,
+            name: String(payload.customerName || payload.name || title),
+            email: String(payload.customerEmail || payload.email || extra.email || ''),
+            company: String(payload.company || extra.company || ''),
+            stage: (String(payload.stage || extra.stage || 'Lead') as CustomerStage),
+            ownerName: p.assigneeName || execution.actorName,
+            followUpDueAt: String(payload.followUpDueAt || extra.followUpDueAt || ''),
+            followUpDraft: body,
+            notes: `Updated by workflow "${workflow.name}".`,
+          });
+          step.status = 'Completed';
+          step.outputSnapshot = `Saved contact "${customer.name}" (${customer.id}, stage: ${customer.stage}). Draft only — no external email sent.`;
+          execution.internalEffects.push({
+            type: 'upsert_customer_record',
+            label: `Contact saved: ${customer.name}`,
+            data: { title: customer.name, detail: step.outputSnapshot, targetRoute: 'workflows', targetId: customer.id },
+          });
+          lastOutputText = step.outputSnapshot;
+          step.durationMs = Date.now() - stepStart;
+          step.completedAt = new Date().toISOString();
+          continue;
+        }
+
+        if (kind === 'create_sales_order') {
+          const extra = p as Record<string, unknown>;
+          const order = createSalesOrder({
+            workspaceId: execution.workspaceId,
+            title,
+            customerName: String(payload.customerName || extra.customerName || 'Workspace Lead'),
+            amount: Number(payload.amount ?? extra.amount ?? 0),
+            currency: String(payload.currency || extra.currency || 'USD'),
+            stage: (String(p.status || 'Draft') as OrderStage),
+            notes: body,
+            actorName: execution.actorName,
+          });
+          step.status = 'Completed';
+          step.outputSnapshot = `Created sales order ${order.reference} ("${order.title}", ${order.currency} ${order.amount}, stage: ${order.stage}).`;
+          execution.internalEffects.push({
+            type: 'create_sales_order',
+            label: `Order created: ${order.reference}`,
+            data: { title: order.title, detail: step.outputSnapshot, targetRoute: 'workflows', targetId: order.id },
+          });
+          lastOutputText = step.outputSnapshot;
+          step.durationMs = Date.now() - stepStart;
+          step.completedAt = new Date().toISOString();
+          continue;
+        }
+
+        if (kind === 'update_order_status') {
+          const targetId = String(payload.orderId || payload.id || '');
+          const updated = targetId
+            ? updateSalesOrder({
+                workspaceId: execution.workspaceId,
+                id: targetId,
+                stage: (String(p.status || payload.stage || 'Confirmed') as OrderStage),
+                actorName: execution.actorName,
+              })
+            : null;
+          step.status = 'Completed';
+          step.outputSnapshot = updated
+            ? `Updated order ${updated.reference} stage to ${updated.stage}.`
+            : 'No matching orderId supplied — logged without modifying records.';
+          lastOutputText = step.outputSnapshot;
+          step.durationMs = Date.now() - stepStart;
+          step.completedAt = new Date().toISOString();
+          continue;
+        }
+
+        if (kind === 'create_marketing_campaign') {
+          const extra = p as Record<string, unknown>;
+          const budgetNum = Number(payload.budgetAmount ?? extra.budgetAmount ?? 0);
+          const campaign = createMarketingCampaign({
+            workspaceId: execution.workspaceId,
+            name: title,
+            objective: body,
+            channels: Array.isArray(extra.channels) ? extra.channels.map(String) : ['LinkedIn'],
+            budgetAmount: Number.isFinite(budgetNum) ? budgetNum : 0,
+            currency: String(payload.currency || extra.currency || 'USD'),
+            notes: `Created by workflow "${workflow.name}". Budget approval required before launch.`,
+          });
+          step.status = 'Completed';
+          step.outputSnapshot = `Created marketing campaign "${campaign.name}" (${campaign.status}, budgetApproved: false). Explicit Manager/Admin/Owner approval required before spend or launch.`;
+          execution.internalEffects.push({
+            type: 'create_marketing_campaign',
+            label: `Campaign draft: ${campaign.name}`,
+            data: { title: campaign.name, detail: step.outputSnapshot, targetRoute: 'workflows', targetId: campaign.id },
+          });
+          lastOutputText = step.outputSnapshot;
+          step.durationMs = Date.now() - stepStart;
+          step.completedAt = new Date().toISOString();
+          continue;
+        }
+
+        if (kind === 'generate_business_report') {
+          const report = generateBusinessReport(execution.workspaceId);
+          const summary = `Business Report (${report.generatedAt.slice(0, 10)}): ${report.contacts.total} contacts (${report.contacts.overdueFollowUps} overdue follow-ups), ${report.orders.total} orders (${report.orders.currency} ${report.orders.pipelineAmount} pipeline / ${report.orders.paidOrFulfilledAmount} paid), ${report.campaigns.total} campaigns (${report.campaigns.pendingApproval} awaiting budget approval), ${report.social.totalPosts} social posts (${report.social.publishedPosts} published, ${report.social.draftPosts} drafts).`;
+          step.status = 'Completed';
+          step.outputSnapshot = summary;
+          execution.internalEffects.push({
+            type: 'generate_business_report',
+            label: 'Business Report Generated',
+            data: { title: 'Business & Marketing Snapshot', detail: summary, body: summary, targetRoute: 'workflows' },
+          });
+          lastOutputText = summary;
+          step.durationMs = Date.now() - stepStart;
+          step.completedAt = new Date().toISOString();
+          continue;
+        }
+
         execution.internalEffects.push({
           type: kind as InternalActionType,
           label: `${kind}: ${title}`,
@@ -2480,9 +2660,15 @@ const VALID_TRIGGER_TYPES = new Set<TriggerEventType>([
   'scheduled',
   'task_created',
   'task_status_changed',
+  'task_overdue',
   'project_created',
   'agent_task_completed',
   'human_approval_received',
+  'customer_created',
+  'customer_followup_due',
+  'order_status_changed',
+  'social_post_published',
+  'campaign_launched',
   'workspace_event',
 ]);
 
@@ -2835,7 +3021,7 @@ export async function generateWorkflowFromPrompt(input: {
       schema,
     },
     systemInstruction:
-      'You are the TASKVERSE AI Workflow Architect. Return strictly valid JSON matching the schema. Allowed node types: trigger, schedule, condition, agent, approval, action, notification, delay, end. Allowed triggerType: manual, scheduled, task_created, task_status_changed, project_created, agent_task_completed, human_approval_received, workspace_event. Allowed internal actionKind: create_task, update_task, assign_task, assign_ai_agent, add_task_comment, create_project, update_project, generate_ai_content, request_human_approval, create_notification, send_internal_message. NEVER use external_email/external_slack/external_webhook/external_payment unless explicitly asked. Always start with a trigger or schedule node and end with an end node. No cycles. For condition nodes, emit edges with branch "true" and optionally "false".',
+      'You are the TASKVERSE AI Workflow Architect. Return strictly valid JSON matching the schema. Allowed node types: trigger, schedule, condition, agent, approval, action, notification, delay, end. Allowed triggerType: manual, scheduled, task_created, task_status_changed, task_overdue, project_created, agent_task_completed, human_approval_received, customer_created, customer_followup_due, order_status_changed, social_post_published, campaign_launched, workspace_event. Allowed internal actionKind: create_task, update_task, assign_task, assign_ai_agent, add_task_comment, create_project, update_project, generate_ai_content, request_human_approval, create_notification, send_internal_message, create_social_draft, upsert_customer_record, create_sales_order, update_order_status, create_marketing_campaign, generate_business_report. NEVER use external_email/external_slack/external_webhook/external_payment/external_social_publish unless explicitly asked. Always start with a trigger or schedule node and end with an end node. Put approval nodes before external publishing or campaign spending. No cycles. For condition nodes, emit edges with branch "true" and optionally "false".',
     input: `Design a safe, practical automation workflow for this request:\n"${prompt}"\n\nAvailable workspace AI agents:\n${agentList}`,
     label: 'Prompt-to-workflow generation',
   });

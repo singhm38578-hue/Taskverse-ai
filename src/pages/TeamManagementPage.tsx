@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { UserPlus, Trash2 } from 'lucide-react';
+import { Phone, UserPlus, Trash2 } from 'lucide-react';
 import { HumanMember, WorkspaceRole } from '../types';
 import { ROLE_SUMMARY } from '../lib/uxCopy';
+import { useRealtimeRtc } from '../lib/realtimeRtcClient';
 import {
   EmptyState,
   MetaLine,
@@ -17,17 +18,22 @@ const ROLES: WorkspaceRole[] = ['Owner', 'Admin', 'Manager', 'Member', 'Contribu
 
 export function TeamManagementPage({
   members,
+  currentUserEmail,
+  isAuthenticated = false,
   onInviteMember,
   onUpdateMemberRole,
   onToggleExternalApproval,
   onRemoveMember,
 }: {
   members: HumanMember[];
+  currentUserEmail?: string;
+  isAuthenticated?: boolean;
   onInviteMember: (data: { name: string; email: string; role: WorkspaceRole; title: string }) => void;
   onUpdateMemberRole: (id: string, role: WorkspaceRole) => void;
   onToggleExternalApproval: (id: string) => void;
   onRemoveMember: (id: string) => void;
 }) {
+  const rtc = useRealtimeRtc();
   const [showInvite, setShowInvite] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -172,19 +178,24 @@ export function TeamManagementPage({
           </div>
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-[#1E2942]">
-            {members.map((member) => (
+            {members.map((member) => {
+              const isSelf =
+                Boolean(currentUserEmail) &&
+                member.email.toLowerCase() === currentUserEmail!.toLowerCase();
+              const isOnline = rtc.isUserOnline(member.email);
+              return (
               <div
                 key={member.id}
                 className="px-5 sm:px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {member.name}
+                    {member.name}{isSelf ? ' (You)' : ''}
                   </div>
                   <MetaLine
                     items={[
                       member.email,
-                      member.status,
+                      isOnline ? 'Online now' : member.status,
                       `Joined ${formatShortDate(member.joinedAt)}`,
                     ]}
                   />
@@ -194,6 +205,30 @@ export function TeamManagementPage({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  {!isSelf && (
+                    <button
+                      type="button"
+                      disabled={!isAuthenticated}
+                      title={
+                        !isAuthenticated
+                          ? 'Sign in to place voice calls'
+                          : isOnline
+                          ? `Voice call ${member.name}`
+                          : `${member.name} appears offline — tap to try ringing`
+                      }
+                      onClick={() =>
+                        void rtc.startCall({
+                          calleeEmail: member.email,
+                          calleeName: member.name,
+                        })
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700/70 bg-emerald-50 dark:bg-emerald-950/35 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 px-3 py-2 min-h-[40px] text-xs font-semibold text-emerald-800 dark:text-emerald-200 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Phone className="h-3.5 w-3.5" />
+                      Voice Call
+                    </button>
+                  )}
+
                   <select
                     aria-label={`Role for ${member.name}`}
                     value={member.role}
@@ -231,7 +266,8 @@ export function TeamManagementPage({
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
